@@ -122,7 +122,7 @@ Pressing `ESC` cancels the picker and prints the corresponding
   match, `'neovim` for an exact name or `neovim$` for a suffix.
 - The picker follows the omarchy picker layout: it uses fzf's full-screen
   default (no `--height`), the preview sits **below** the list
-  (`--preview-window=down:65%:wrap`) with a bottom key-hint label, and fzf
+  (`--preview-window=down:50%:wrap`) with a bottom key-hint label, and fzf
   receives **no `--color` option**, so pointer, marker, prompt and list colors
   come from `FZF_DEFAULT_OPTS`/`fzf` config and the terminal theme.
 - The preview is `fzpm __preview <key>` (field 2). It runs the backend's info
@@ -388,7 +388,7 @@ Covered end to end:
   "extra" (such as `extra-cmake-modules`), not every package in the extra
   repository; description-only text such as "Fork of Vim" returns nothing.
   `fzpm search` applies the same field rule;
-- the picker uses the omarchy layout (preview below at 65%, bottom key-hint
+- the picker uses the omarchy layout (preview below at 50%, bottom key-hint
   label) and passes no `--color`, so it inherits the fzf/terminal theme;
 - exact names rank first: with `--tiebreak=begin,index`, `discord` is the first
   result ahead of `discord-account-manager-git` and other fuzzy matches (a

@@ -66,7 +66,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .arg(&preview_cmd)
         .arg("--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select")
         .arg("--preview-label-pos=bottom")
-        .arg("--preview-window=down:65%:wrap")
+        .arg("--preview-window=down:50%:wrap")
         .arg("--bind=alt-p:toggle-preview")
         .arg("--bind=alt-d:preview-half-page-down,alt-u:preview-half-page-up")
         .arg("--bind=alt-k:preview-up,alt-j:preview-down")

@@ -403,7 +403,7 @@ fn picker_launches_instantly_and_streams_late_results() {
         "fzf must show/search only the name and preview field 2: {log}"
     );
     assert!(
-        log.contains("--preview-window=down:65%:wrap")
+        log.contains("--preview-window=down:50%:wrap")
             && log.contains(
                 "--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
             )
