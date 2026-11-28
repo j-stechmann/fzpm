@@ -182,21 +182,41 @@ impl TestEnv {
             "pacman",
             r#"#!/bin/sh
 case "$1" in
-  -Slq) cat "$FZPM_TEST_SL" 2>/dev/null; exit 0 ;;
+  -Slq) echo "pacman $*" >> "$FZPM_TEST_LOG"; cat "$FZPM_TEST_SL" 2>/dev/null; exit 0 ;;
   -Sp|-Si) exit 0 ;;
   -Sii)
-    printf 'Repository      : extra\nName            : %s\nVersion         : 0.0-1\nDescription     : fake pacman stanza\nDepends On      : glibc\n' "$2"
+    for last; do :; done
+    printf 'Repository      : extra\nName            : %s\nVersion         : 0.0-1\nDescription     : fake pacman stanza\nDepends On      : glibc\n' "$last"
     exit 0
     ;;
   -Qi)
-    printf 'Name            : %s\nVersion         : 0.0-1\nInstalled Size  : 1.00 MiB\n' "$2"
+    for last; do :; done
+    printf 'Name            : %s\nVersion         : 0.0-1\nInstalled Size  : 1.00 MiB\n' "$last"
     exit 0
     ;;
-  -Qu) cat "$FZPM_TEST_QU" 2>/dev/null; exit 0 ;;
+  -Qu) echo "pacman $*" >> "$FZPM_TEST_LOG"; cat "$FZPM_TEST_QU" 2>/dev/null; exit 0 ;;
 esac
 echo "pacman $*" >> "$FZPM_TEST_LOG"
 exit 0
 "#,
+        )
+    }
+
+    /// Fake `checkupdates` for the pacman backend. It links the test
+    /// database into the scratch directory and returns `exit_code`:
+    /// 0 = updates, 2 = none, anything else = failure.
+    pub fn checkupdates_script(&self, exit_code: &str) -> PathBuf {
+        self.script(
+            "checkupdates",
+            &format!(
+                r#"#!/bin/sh
+echo "checkupdates $*" >> "$FZPM_TEST_LOG"
+mkdir -p "$CHECKUPDATES_DB"
+ln -sfn "$FZPM_TEST_DB/local" "$CHECKUPDATES_DB/local"
+ln -sfn "$FZPM_TEST_DB/sync" "$CHECKUPDATES_DB/sync"
+exit {exit_code}
+"#
+            ),
         )
     }
 
@@ -248,7 +268,9 @@ exit 0
             .env("FZPM_TEST_QU", &self.qu_path)
             .env("FZPM_BACKENDS", "pacman")
             .env("FZPM_PACMAN_CMD", self.bin.join("pacman"))
+            .env("FZPM_CHECKUPDATES_CMD", self.bin.join("checkupdates"))
             .env("FZPM_NO_SUDO", "1")
+            .env("FZPM_TEST_DB", &self.db)
             .env("FZPM_TEST_LOG", &self.log)
             .env("NO_COLOR", "1")
             .env(

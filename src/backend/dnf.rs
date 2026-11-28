@@ -53,8 +53,12 @@ impl Dnf {
         let format = "%{name}\t%{evr}\t%{summary}\t%{repoid}\t%{size}\t%{installsize}\t%{url}\t%{license}\t%{arch}\n";
         // dnf decides the candidate with --latest-limit=1. We store exactly
         // what it reports; there is no local version comparison.
+        // `-C` makes an unprivileged dnf read the root/system cache instead of
+        // a separate per-user cache. The system cache is what dnf-makecache or
+        // our explicit `sudo dnf makecache --refresh` maintains.
         let output = self.run(&[
             "-q",
+            "-C",
             "repoquery",
             "--available",
             "--latest-limit=1",
@@ -122,7 +126,11 @@ impl Dnf {
         // means "updates available").
         let output = run_capture(
             &self.cfg.dnf_cmd,
-            &["-q".to_string(), "check-update".to_string()],
+            &[
+                "-q".to_string(),
+                "-C".to_string(),
+                "check-update".to_string(),
+            ],
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() && output.status.code() != Some(100) {
@@ -190,7 +198,7 @@ impl Backend for Dnf {
         names.sort();
         names.dedup();
         let cmd = self.cfg.dnf_cmd.clone();
-        let (label, sub, with_names) = match action {
+        let (label, sub, with_names, refresh) = match action {
             Action::Install => {
                 if names.is_empty() {
                     return Ok(Vec::new());
@@ -199,9 +207,15 @@ impl Backend for Dnf {
                     format!("dnf — install {} package(s)", names.len()),
                     "install",
                     true,
+                    true,
                 )
             }
-            Action::Update if all => ("dnf — upgrade all packages".to_string(), "upgrade", false),
+            Action::Update if all => (
+                "dnf — upgrade all packages".to_string(),
+                "upgrade",
+                false,
+                true,
+            ),
             Action::Update => {
                 if names.is_empty() {
                     return Ok(Vec::new());
@@ -209,6 +223,7 @@ impl Backend for Dnf {
                 (
                     format!("dnf — update {} package(s)", names.len()),
                     "upgrade",
+                    true,
                     true,
                 )
             }
@@ -220,10 +235,15 @@ impl Backend for Dnf {
                     format!("dnf — remove {} package(s)", names.len()),
                     "remove",
                     true,
+                    false,
                 )
             }
         };
-        let mut argv = vec![cmd, "-y".into(), sub.into()];
+        let mut argv = vec![cmd, "-y".into()];
+        if refresh {
+            argv.push("--refresh".into());
+        }
+        argv.push(sub.into());
         if with_names {
             argv.push("--".into());
             argv.extend(names);
@@ -232,5 +252,21 @@ impl Backend for Dnf {
         plan.sudo = true;
         plan.needs_auth = true;
         Ok(vec![plan])
+    }
+
+    fn root_refresh(&self, mode: Mode) -> Option<super::RefreshRequest> {
+        if !matches!(mode, Mode::Available | Mode::Updates) {
+            return None;
+        }
+        Some(super::RefreshRequest {
+            backend: BackendId::Dnf,
+            label: "dnf — refresh package metadata".to_string(),
+            argv: vec![
+                self.cfg.dnf_cmd.clone(),
+                "makecache".into(),
+                "--refresh".into(),
+            ],
+            needs_root: true,
+        })
     }
 }

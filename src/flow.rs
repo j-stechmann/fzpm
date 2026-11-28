@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-use crate::backend::{Action, Config, Manager, Plan};
+use crate::backend::{Action, Config, Manager, Plan, RefreshRequest};
 use crate::cache::{self, Mode};
 use crate::error::{AppError, Result};
 use crate::model::{BackendId, Package, Status};
@@ -22,6 +22,18 @@ pub struct Options {
     pub quiet: bool,
     pub no_refresh: bool,
     pub refresh_timeout: u64,
+}
+
+/// How much network work a cache rebuild may do on its own.
+///
+/// Automatic refreshes (background picker refresh, implicit cache builds) only
+/// run rootless metadata queries. Explicit refreshes (`cache refresh`,
+/// `--refresh`, and the empty/missing update case) may explain that some
+/// backends need sudo and ask for it once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshPolicy {
+    Automatic,
+    Explicit,
 }
 
 pub struct App {
@@ -130,12 +142,8 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
 
     if all {
         let force = !app.opts.no_refresh;
-        let (packages, refreshed) = load_updates(app, force)?;
-        if packages.is_empty() {
-            app.out.info("No updates available.");
-            return Ok(0);
-        }
-        let _ = refreshed;
+        let policy = refresh_policy_for(app, mode);
+        let (packages, _) = load_updates(app, force, policy)?;
         return run_action(app, action, mode, packages, true);
     }
 
@@ -144,11 +152,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
             Some(packages) => {
                 let all = packages.iter().any(|p| p.is_all_marker());
                 if all {
-                    let (updates, _) = load_updates(app, false)?;
-                    if updates.is_empty() {
-                        app.out.info("No updates available.");
-                        return Ok(0);
-                    }
+                    let (updates, _) = load_updates(app, false, RefreshPolicy::Automatic)?;
                     return run_action(app, action, mode, updates, true);
                 }
                 run_action(app, action, mode, packages, false)
@@ -202,7 +206,12 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
                 mode.name()
             )));
         }
-        refresh_and_cache(app, mode)?;
+        let policy = if mode == Mode::Updates {
+            refresh_policy_for(app, mode)
+        } else {
+            RefreshPolicy::Automatic
+        };
+        refresh_and_cache(app, mode, policy)?;
         refreshed = true;
         let new_len = cache::load_index(mode).len();
         if new_len == 0 {
@@ -285,7 +294,11 @@ fn print_cancelled(app: &App, action: Action) {
 }
 
 /// Load the full update list, optionally refreshing first.
-fn load_updates(app: &App, force_refresh: bool) -> Result<(Vec<Package>, bool)> {
+fn load_updates(
+    app: &App,
+    force_refresh: bool,
+    policy: RefreshPolicy,
+) -> Result<(Vec<Package>, bool)> {
     let mut refreshed = false;
     let needs_refresh = force_refresh || !cache::has_index(Mode::Updates);
     if needs_refresh {
@@ -295,7 +308,7 @@ fn load_updates(app: &App, force_refresh: bool) -> Result<(Vec<Package>, bool)> 
             ));
         }
         if !app.opts.no_refresh {
-            refresh_and_cache(app, Mode::Updates)?;
+            refresh_and_cache(app, Mode::Updates, policy)?;
             refreshed = true;
         }
     }
@@ -304,7 +317,24 @@ fn load_updates(app: &App, force_refresh: bool) -> Result<(Vec<Package>, bool)> 
     Ok((packages, refreshed))
 }
 
-fn refresh_and_cache(app: &App, mode: Mode) -> Result<usize> {
+/// Choose whether an implicit rebuild should offer to escalate. The
+/// empty/missing update cache is the one implicit case where we ask: without
+/// the root-requiring data the command cannot answer the question it was
+/// given. Other implicit rebuilds stay rootless.
+fn refresh_policy_for(app: &App, mode: Mode) -> RefreshPolicy {
+    if app.opts.no_refresh {
+        return RefreshPolicy::Automatic;
+    }
+    let has_cache = cache::has_index(mode);
+    let empty = !has_cache || cache::load_index(mode).is_empty();
+    if mode == Mode::Updates && empty {
+        RefreshPolicy::Explicit
+    } else {
+        RefreshPolicy::Automatic
+    }
+}
+
+fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) -> Result<usize> {
     if app.manager.ids().is_empty() {
         return Err(AppError::new(
             "no supported package manager backends were found",
@@ -315,7 +345,62 @@ fn refresh_and_cache(app: &App, mode: Mode) -> Result<usize> {
         mode.name(),
         app.manager.labels().join(", ")
     ));
-    let result = app.manager.refresh_blocking(mode);
+
+    let requests = if app.opts.no_refresh {
+        Vec::new()
+    } else {
+        app.manager.root_refreshes(mode)
+    };
+    let mut root_refreshed: Vec<String> = Vec::new();
+    match policy {
+        RefreshPolicy::Explicit => {
+            run_root_refreshes(app, &requests, &mut root_refreshed);
+        }
+        RefreshPolicy::Automatic => {
+            for request in &requests {
+                app.out.warn(format!(
+                    "{} metadata was not refreshed (requires sudo); run `fzpm cache refresh` to update it",
+                    request.backend.label()
+                ));
+            }
+        }
+    }
+
+    let mut result = app.manager.refresh_blocking(mode);
+    for stat in &mut result.stats {
+        if let Some(id) = BackendId::parse(&stat.backend)
+            && let Some(note) = app.manager.metadata_note(&id, mode)
+        {
+            stat.note = Some(note);
+        }
+        if root_refreshed
+            .iter()
+            .any(|backend| backend == &stat.backend)
+        {
+            stat.note = Some(
+                match stat.backend.as_str() {
+                    "pacman" => "fresh via pacman -Sy (sudo)",
+                    "apt" => "fresh via apt-get update (sudo)",
+                    "dnf" => "fresh via dnf makecache --refresh (sudo)",
+                    _ => "fresh via a privileged metadata refresh",
+                }
+                .to_string(),
+            );
+        }
+        if requests
+            .iter()
+            .any(|request| request.backend.as_str() == stat.backend)
+            && !root_refreshed
+                .iter()
+                .any(|backend| backend == &stat.backend)
+        {
+            let note = "metadata not refreshed (needs sudo or failed)";
+            stat.note = Some(match stat.note.take() {
+                Some(existing) => format!("{existing}; {note}"),
+                None => note.to_string(),
+            });
+        }
+    }
     for error in &result.errors {
         app.out.warn(error);
     }
@@ -329,6 +414,135 @@ fn refresh_and_cache(app: &App, mode: Mode) -> Result<usize> {
         mode.name()
     ));
     Ok(count)
+}
+
+/// Explain why an explicit refresh is about to ask for sudo, authenticate
+/// once, and then run the privileged metadata refreshes.
+fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Vec<String>) {
+    if requests.is_empty() {
+        return;
+    }
+    let labels: Vec<&str> = requests
+        .iter()
+        .map(|request| request.backend.label())
+        .collect();
+    app.out.info(format!(
+        "Refreshing {} metadata {} administrator privileges. Without sudo, fzpm can only use the metadata your system last refreshed, which may be out of date.",
+        labels.join(", "),
+        if labels.len() == 1 {
+            "requires"
+        } else {
+            "require"
+        }
+    ));
+
+    if app.opts.dry_run {
+        for request in requests {
+            let mut argv = request.argv.clone();
+            if request.needs_root && !is_root() && !app.config.no_sudo {
+                argv.insert(0, "sudo".into());
+                argv.insert(1, "--".into());
+            }
+            app.out
+                .info(format!("==> {}\n$ {}", request.label, render_argv(&argv)));
+        }
+        return;
+    }
+
+    let needs_sudo = requests
+        .iter()
+        .any(|request| request.needs_root && !is_root() && !app.config.no_sudo);
+    if needs_sudo && !try_preauthorize_sudo(app) {
+        app.out.warn(
+            "skipping the privileged metadata refresh because sudo is unavailable (non-interactive session or authentication failed)",
+        );
+        return;
+    }
+
+    for request in requests {
+        if request.needs_root && !is_root() && app.config.no_sudo {
+            app.out.warn(format!(
+                "skipping {} metadata refresh because sudo is disabled (FZPM_NO_SUDO)",
+                request.backend.label()
+            ));
+            continue;
+        }
+        let use_sudo = request.needs_root && !is_root() && !app.config.no_sudo;
+        match execute_refresh(app, request, use_sudo) {
+            Ok(()) => refreshed.push(request.backend.as_str().to_string()),
+            Err(err) => app.out.warn(format!("{}: {err}", request.backend.label())),
+        }
+    }
+}
+
+fn try_preauthorize_sudo(app: &App) -> bool {
+    if is_root() {
+        return true;
+    }
+    if app.config.no_sudo {
+        return false;
+    }
+    let cached = Command::new("sudo")
+        .args(["-n", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if matches!(cached, Ok(status) if status.success()) {
+        return true;
+    }
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    app.out.info(
+        "Administrator privileges are required to refresh package metadata; authenticating with sudo…",
+    );
+    matches!(
+        Command::new("sudo").arg("-v").status(),
+        Ok(status) if status.success()
+    )
+}
+
+fn execute_refresh(
+    app: &App,
+    request: &RefreshRequest,
+    use_sudo: bool,
+) -> std::result::Result<(), String> {
+    let mut argv = request.argv.clone();
+    if use_sudo {
+        argv.insert(0, "sudo".into());
+        argv.insert(1, "--".into());
+    }
+    let rendered = render_argv(&argv);
+    app.out
+        .info(format!("==> {}\n$ {}", request.label, rendered));
+
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]).stdin(Stdio::null());
+    if app.opts.json {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = command
+            .output()
+            .map_err(|e| format!("failed to start {}: {e}", argv[0]))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stdout.is_empty() {
+            eprint!("{stdout}");
+        }
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        if !output.status.success() {
+            return Err(format!("command failed ({})", output.status));
+        }
+    } else {
+        let status = command
+            .status()
+            .map_err(|e| format!("failed to start {}: {e}", argv[0]))?;
+        if !status.success() {
+            return Err(format!("command failed ({status})"));
+        }
+    }
+    Ok(())
 }
 
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
@@ -349,7 +563,12 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     let mut index = cache::load_index(mode);
     let mut already_refreshed = false;
     if index.is_empty() && !app.opts.no_refresh {
-        refresh_and_cache(app, mode)?;
+        let policy = if mode == Mode::Updates {
+            refresh_policy_for(app, mode)
+        } else {
+            RefreshPolicy::Automatic
+        };
+        refresh_and_cache(app, mode, policy)?;
         index = cache::load_index(mode);
         already_refreshed = true;
     }
@@ -362,7 +581,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     }
 
     if !unresolved.is_empty() && !app.opts.no_refresh && !already_refreshed {
-        refresh_and_cache(app, mode)?;
+        refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
         let index = cache::load_index(mode);
         let mut still_unresolved = Vec::new();
         for name in unresolved {
@@ -453,13 +672,23 @@ fn run_action(
     mut packages: Vec<Package>,
     all: bool,
 ) -> Result<i32> {
-    if packages.is_empty() {
+    if packages.is_empty() && !all {
         app.out.info("Nothing to do.");
         return Ok(0);
     }
     if action != Action::Remove {
         resolve_pacman_details(app, &mut packages);
         resolve_flatpak_details(app, &mut packages);
+    }
+    if action == Action::Update
+        && !all
+        && packages
+            .iter()
+            .any(|pkg| matches!(pkg.backend, BackendId::Pacman | BackendId::Aur))
+    {
+        app.out.warn(
+            "selective upgrades leave a rolling-release system partially upgraded; selecting ALL is safer",
+        );
     }
     let plans = app.manager.plans(action, &packages, all)?;
 
@@ -475,6 +704,10 @@ fn run_action(
             if packages.len() == 1 { "" } else { "s" },
             verb
         ));
+    } else if packages.is_empty() {
+        app.out.info(
+            "No cached updates; running a full upgrade so the package managers can refresh their metadata and apply anything new:",
+        );
     } else {
         app.out.info(format!(
             "All {} available update{} will be applied:",
@@ -482,8 +715,10 @@ fn run_action(
             if packages.len() == 1 { "" } else { "s" }
         ));
     }
-    app.out.info(picker::selection_table(&packages, action));
-    app.out.info("");
+    if !packages.is_empty() {
+        app.out.info(picker::selection_table(&packages, action));
+        app.out.info("");
+    }
 
     if plans.is_empty() {
         app.out.info("No commands to run. Nothing to do.");
@@ -572,6 +807,7 @@ fn run_action(
                 packages.len(),
                 if packages.len() == 1 { "" } else { "s" }
             ),
+            Action::Update if all => "Full upgrade complete.".to_string(),
             Action::Update => format!(
                 "Update complete ({} package{}).",
                 packages.len(),
@@ -608,29 +844,47 @@ fn run_action(
 /// the version/source shown in the confirmation table. This is a manager query,
 /// not a local resolution.
 fn resolve_pacman_details(app: &App, packages: &mut [Package]) {
+    let dbpath = crate::backend::pacman::fresh_sync_db();
     for pkg in packages.iter_mut() {
         if pkg.backend != BackendId::Pacman || pkg.is_all_marker() {
             continue;
         }
-        let args = vec![
-            "-Sp".to_string(),
-            "--print-format".to_string(),
-            "%r\t%n\t%v".to_string(),
-            pkg.name.clone(),
-        ];
+        let is_update = matches!(pkg.status, Status::Upgrade { .. });
+        // `-Si` reports the repository's stanza without running a transaction.
+        // `-Sp` would fail here whenever the fresh scratch DB and the stale
+        // local DB disagree about dependencies, which is exactly the update
+        // scenario this table is for.
+        let mut args = vec!["-Si".to_string()];
+        if let Some(dbpath) = &dbpath {
+            args.push("--dbpath".into());
+            args.push(dbpath.display().to_string());
+        }
+        args.push(pkg.name.clone());
         let Ok(output) = run_capture(&app.config.pacman_cmd, &args) else {
             continue;
         };
         if !output.status.success() {
             continue;
         }
+        let mut repo = None;
+        let mut version = None;
         for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() >= 3 && fields[1] == pkg.name {
-                pkg.repo = fields[0].to_string();
-                pkg.version = fields[2].to_string();
-                break;
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            match key.trim() {
+                "Repository" => repo = Some(value.trim().to_string()),
+                "Version" => version = Some(value.trim().to_string()),
+                _ => {}
             }
+        }
+        if let Some(repo) = repo {
+            pkg.repo = repo;
+        }
+        if let Some(version) = version
+            && (!is_update || dbpath.is_some())
+        {
+            pkg.version = version;
         }
     }
 }
@@ -838,7 +1092,12 @@ pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> R
             ));
         }
         if !app.opts.no_refresh {
-            refresh_and_cache(app, mode)?;
+            let policy = if refresh {
+                RefreshPolicy::Explicit
+            } else {
+                RefreshPolicy::Automatic
+            };
+            refresh_and_cache(app, mode, policy)?;
         }
     }
     let mut packages = cache::load_packages(mode);
@@ -879,7 +1138,12 @@ pub fn search(
             ));
         }
         if !app.opts.no_refresh {
-            refresh_and_cache(app, mode)?;
+            let policy = if refresh {
+                RefreshPolicy::Explicit
+            } else {
+                RefreshPolicy::Automatic
+            };
+            refresh_and_cache(app, mode, policy)?;
         }
     }
     // Matching is intentionally name-only: descriptions and repositories are
@@ -938,7 +1202,7 @@ pub fn cache_refresh(app: &App, modes: &[Mode], backends: &[String]) -> Result<i
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     let mut total = 0usize;
     for mode in modes {
-        let count = refresh_and_cache(app, *mode)?;
+        let count = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
         summary.insert(mode.name().to_string(), count);
         total += count;
     }
@@ -999,11 +1263,17 @@ pub fn cache_info(app: &App) -> Result<i32> {
                     Some(err) => format!("error: {}", truncate(err, 80)),
                     None => format!("{} packages", backend.count),
                 };
+                let note = backend
+                    .note
+                    .as_ref()
+                    .map(|note| format!(" — {note}"))
+                    .unwrap_or_default();
                 crate::outln!(
-                    "      {:<10} {} ({} ms)",
+                    "      {:<10} {} ({} ms){}",
                     backend.backend,
                     status,
-                    backend.duration_ms
+                    backend.duration_ms,
+                    note
                 );
             }
         }

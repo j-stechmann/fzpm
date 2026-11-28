@@ -214,7 +214,7 @@ impl Backend for Aur {
                     names.len(),
                     if names.len() == 1 { "" } else { "s" }
                 );
-                let mut argv = vec![helper, "-S".into(), "--sudoloop".into()];
+                let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
                 if all_known_aur {
                     argv.push("--aur".into());
                 }
@@ -241,7 +241,7 @@ impl Backend for Aur {
                     names.len(),
                     if names.len() == 1 { "" } else { "s" }
                 );
-                let mut argv = vec![helper, "-S".into(), "--sudoloop".into()];
+                let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
                 if all_known_aur {
                     argv.push("--aur".into());
                 }

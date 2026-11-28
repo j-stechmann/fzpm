@@ -18,6 +18,10 @@ pub struct BackendStat {
     pub duration_ms: u64,
     #[serde(default)]
     pub error: Option<String>,
+    /// How fresh this backend's data is, e.g. "fresh via checkupdates" or
+    /// "metadata not refreshed (needs sudo)".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

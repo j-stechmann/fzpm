@@ -195,18 +195,27 @@ pub fn paint(enabled: bool, code: &str, value: &str) -> String {
 }
 
 pub fn run_capture<S: AsRef<OsStr>>(program: S, args: &[String]) -> Result<Output> {
+    run_capture_env(program, args, &[])
+}
+
+pub fn run_capture_env<S: AsRef<OsStr>>(
+    program: S,
+    args: &[String],
+    envs: &[(&str, String)],
+) -> Result<Output> {
     let program = program.as_ref();
-    let output = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            AppError::new(format!(
-                "failed to run {}: {}",
-                Path::new(program).display(),
-                e
-            ))
-        })?;
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command.output().map_err(|e| {
+        AppError::new(format!(
+            "failed to run {}: {}",
+            Path::new(program).display(),
+            e
+        ))
+    })?;
     Ok(output)
 }
 

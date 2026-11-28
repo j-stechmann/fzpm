@@ -4,20 +4,26 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use flate2::read::GzDecoder;
 use tar::Archive;
 
-use super::{Action, Backend, Config, Plan};
+use super::{Action, Backend, Config, Plan, RefreshRequest};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{format_timestamp, run_capture, truncate};
+use crate::util::{command_exists, format_timestamp, run_capture, run_capture_env, truncate};
+
+#[derive(Clone, Debug)]
+struct ScratchState {
+    dbpath: Option<PathBuf>,
+    note: String,
+}
 
 /// All active sync databases. This is only used to look up metadata for the
 /// names the package manager reports; no repository precedence is applied.
-pub fn sync_dbs(cfg: &Config) -> Vec<(String, PathBuf)> {
-    let dir = cfg.pacman_db.join("sync");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+fn sync_dbs_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut dbs: Vec<(String, PathBuf)> = entries
@@ -39,13 +45,136 @@ pub fn sync_dbs(cfg: &Config) -> Vec<(String, PathBuf)> {
     dbs
 }
 
+fn sync_dir_has_dbs(dir: &Path) -> bool {
+    !sync_dbs_in(&dir.join("sync")).is_empty()
+}
+
+/// The scratch database populated by the last successful `checkupdates` run,
+/// if it is safe to use. Previews and detail lookups use this so they show the
+/// same fresh versions as the list instead of the system's stale sync DBs.
+pub fn fresh_sync_db() -> Option<PathBuf> {
+    let dir = crate::cache::pacman_sync_dir();
+    (dir.join("fresh").is_file() && sync_dir_has_dbs(&dir)).then_some(dir)
+}
+
 pub struct Pacman {
     cfg: Config,
+    scratch: OnceLock<ScratchState>,
 }
 
 impl Pacman {
     pub fn new(cfg: Config) -> Self {
-        Self { cfg }
+        Self {
+            cfg,
+            scratch: OnceLock::new(),
+        }
+    }
+
+    fn scratch(&self) -> &ScratchState {
+        self.scratch.get_or_init(|| self.sync_scratch())
+    }
+
+    /// CachyOS's updater does the same thing: run `checkupdates` (pacman-contrib)
+    /// so pacman itself refreshes a scratch database without touching the system
+    /// one. Exit 0 means updates were listed, exit 2 means the fresh DB is up to
+    /// date; anything else leaves us on the local sync databases.
+    fn sync_scratch(&self) -> ScratchState {
+        let dir = crate::cache::pacman_sync_dir();
+        let marker = dir.join("fresh");
+
+        if !command_exists(&self.cfg.checkupdates_cmd) {
+            let _ = std::fs::remove_file(&marker);
+            return ScratchState {
+                dbpath: None,
+                note:
+                    "checkupdates (pacman-contrib) is not installed; using the local sync databases"
+                        .to_string(),
+            };
+        }
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            let _ = std::fs::remove_file(&marker);
+            return ScratchState {
+                dbpath: None,
+                note: format!(
+                    "cannot create {}: {err}; using the local sync databases",
+                    dir.display()
+                ),
+            };
+        }
+
+        // Several fzpm instances can share this scratch database. checkupdates
+        // takes a pacman lock, so a concurrent run can fail transiently; retry
+        // a few times before falling back to the local databases.
+        let mut last_detail = String::new();
+        let mut last_status = None;
+        for attempt in 0..3 {
+            let output = match run_capture_env(
+                &self.cfg.checkupdates_cmd,
+                &["--nocolor".to_string()],
+                &[("CHECKUPDATES_DB", dir.display().to_string())],
+            ) {
+                Ok(output) => output,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&marker);
+                    return ScratchState {
+                        dbpath: None,
+                        note: format!(
+                            "checkupdates could not start: {err}; using the local sync databases"
+                        ),
+                    };
+                }
+            };
+            let fresh = matches!(output.status.code(), Some(0) | Some(2)) && sync_dir_has_dbs(&dir);
+            if fresh {
+                // The marker is what previews and -Si lookups trust. It is
+                // removed only if every attempt fails, so a failed refresh can
+                // never leave a half-written scratch database looking fresh.
+                let _ = std::fs::write(&marker, b"ok\n");
+                return ScratchState {
+                    dbpath: Some(dir),
+                    note: if output.status.code() == Some(2) {
+                        "no updates (fresh via checkupdates)".to_string()
+                    } else {
+                        "fresh via checkupdates".to_string()
+                    },
+                };
+            }
+            last_detail = truncate(String::from_utf8_lossy(&output.stderr).trim(), 160);
+            last_status = Some(output.status);
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(200 * (attempt as u64 + 1)));
+            }
+        }
+
+        let _ = std::fs::remove_file(&marker);
+        let note = if !last_detail.is_empty() {
+            format!("checkupdates failed: {last_detail}; using the local sync databases")
+        } else if let Some(status) = last_status {
+            format!("checkupdates failed ({status}); using the local sync databases")
+        } else {
+            "checkupdates produced no sync databases; using the local sync databases".to_string()
+        };
+        ScratchState { dbpath: None, note }
+    }
+
+    fn with_dbpath(&self, args: &[&str]) -> Vec<String> {
+        let mut argv: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        if let Some(dbpath) = &self.scratch().dbpath {
+            argv.push("--dbpath".into());
+            argv.push(dbpath.display().to_string());
+        }
+        argv
+    }
+
+    fn sync_plan(&self) -> Plan {
+        let mut plan = Plan::new(
+            BackendId::Pacman,
+            format!("{} — refresh package databases", self.cfg.pacman_cmd),
+            vec![self.cfg.pacman_cmd.clone(), "-Sy".into()],
+        );
+        plan.sudo = true;
+        plan.needs_auth = true;
+        plan
     }
 
     fn installed_packages(&self) -> std::result::Result<Vec<Package>, String> {
@@ -56,8 +185,8 @@ impl Pacman {
         // `pacman -Slq` gives pacman's package names (repeated per repository).
         // The package identity is the name; cache one row per name. Repository
         // resolution is left to pacman and is shown on demand with -Sp.
-        let output =
-            run_capture(&self.cfg.pacman_cmd, &["-Slq".to_string()]).map_err(|e| e.to_string())?;
+        let args = self.with_dbpath(&["-Slq"]);
+        let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err(format!(
                 "{} -Slq failed: {}",
@@ -73,11 +202,17 @@ impl Pacman {
         names.sort();
         names.dedup();
 
-        // Descriptive metadata for the list/cache. The authoritative resolved
-        // package is queried lazily with `pacman -Sp` for the info card.
+        // Descriptive metadata for the list/cache. The confirmation table and
+        // preview ask the same scratch database with `-Si`/`-Sii`.
+        let scratch = self.scratch();
+        let sync_dir = scratch
+            .dbpath
+            .as_ref()
+            .map(|dbpath| dbpath.join("sync"))
+            .unwrap_or_else(|| self.cfg.pacman_db.join("sync"));
         let mut entries: HashMap<String, DescEntry> = HashMap::new();
         let mut errors = Vec::new();
-        for (repo, path) in sync_dbs(&self.cfg) {
+        for (repo, path) in sync_dbs_in(&sync_dir) {
             match read_db(&path) {
                 Ok(db_entries) => {
                     for entry in db_entries {
@@ -128,9 +263,10 @@ impl Pacman {
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         // `pacman -Qu` is pacman's authoritative update answer. We do not
-        // compare repository versions ourselves.
-        let output =
-            run_capture(&self.cfg.pacman_cmd, &["-Qu".to_string()]).map_err(|e| e.to_string())?;
+        // compare repository versions ourselves. When checkupdates synced a
+        // scratch database, ask pacman against that database instead.
+        let args = self.with_dbpath(&["-Qu"]);
+        let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
         // pacman exits 1 when there are no updates.
         if !output.status.success() && output.status.code() != Some(1) {
             return Err(format!(
@@ -143,6 +279,11 @@ impl Pacman {
         let installed = self.installed_packages().unwrap_or_default();
         let mut packages = Vec::new();
         for line in String::from_utf8_lossy(&output.stdout).lines() {
+            // `checkupdates` filters IgnorePkg entries; match that so the list
+            // shows only packages pacman would actually upgrade.
+            if line.contains('[') {
+                continue;
+            }
             let fields: Vec<&str> = line.split_whitespace().collect();
             if fields.len() < 4 || fields[2] != "->" {
                 continue;
@@ -207,7 +348,11 @@ impl Backend for Pacman {
         names.dedup();
         let cmd = self.cfg.pacman_cmd.clone();
 
-        let (label, argv) = match action {
+        // A full sysupgrade syncs itself. Anything narrower (install, or a
+        // selected update) must refresh the real database first, otherwise
+        // pacman would reinstall the stale version. That is a partial upgrade
+        // on a rolling release, which the flow warns about.
+        let (label, argv, sync_first) = match action {
             Action::Install => {
                 if names.is_empty() {
                     return Ok(Vec::new());
@@ -220,11 +365,12 @@ impl Backend for Pacman {
                 let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
                 argv.push("--".into());
                 argv.extend(names);
-                (label, argv)
+                (label, argv, true)
             }
             Action::Update if all => (
                 "pacman — full system upgrade".to_string(),
                 vec![cmd, "-Syu".into(), "--noconfirm".into()],
+                false,
             ),
             Action::Update => {
                 if names.is_empty() {
@@ -238,7 +384,7 @@ impl Backend for Pacman {
                 let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
                 argv.push("--".into());
                 argv.extend(names);
-                (label, argv)
+                (label, argv, true)
             }
             Action::Remove => {
                 if names.is_empty() {
@@ -252,14 +398,41 @@ impl Backend for Pacman {
                 let mut argv = vec![cmd, "-R".into(), "--noconfirm".into()];
                 argv.push("--".into());
                 argv.extend(names);
-                (label, argv)
+                (label, argv, false)
             }
         };
 
+        let mut plans = Vec::new();
+        if sync_first {
+            plans.push(self.sync_plan());
+        }
         let mut plan = Plan::new(BackendId::Pacman, label, argv);
         plan.sudo = true;
         plan.needs_auth = true;
-        Ok(vec![plan])
+        plans.push(plan);
+        Ok(plans)
+    }
+
+    fn root_refresh(&self, mode: Mode) -> Option<RefreshRequest> {
+        if !matches!(mode, Mode::Available | Mode::Updates) {
+            return None;
+        }
+        if command_exists(&self.cfg.checkupdates_cmd) {
+            return None;
+        }
+        Some(RefreshRequest {
+            backend: BackendId::Pacman,
+            label: format!("{} — refresh package databases", self.cfg.pacman_cmd),
+            argv: vec![self.cfg.pacman_cmd.clone(), "-Sy".into()],
+            needs_root: true,
+        })
+    }
+
+    fn metadata_note(&self, mode: Mode) -> Option<String> {
+        if !matches!(mode, Mode::Available | Mode::Updates) {
+            return None;
+        }
+        self.scratch.get().map(|scratch| scratch.note.clone())
     }
 }
 

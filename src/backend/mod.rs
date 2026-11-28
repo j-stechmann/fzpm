@@ -21,6 +21,7 @@ use crate::util::{command_exists, env_flag};
 pub struct Config {
     pub pacman_db: PathBuf,
     pub pacman_cmd: String,
+    pub checkupdates_cmd: String,
     pub aur_helper: Option<String>,
     pub flatpak_cmd: String,
     pub apt_get: String,
@@ -62,6 +63,8 @@ impl Config {
         Self {
             pacman_db,
             pacman_cmd: std::env::var("FZPM_PACMAN_CMD").unwrap_or_else(|_| "pacman".into()),
+            checkupdates_cmd: std::env::var("FZPM_CHECKUPDATES_CMD")
+                .unwrap_or_else(|_| "checkupdates".into()),
             aur_helper,
             flatpak_cmd: std::env::var("FZPM_FLATPAK_CMD").unwrap_or_else(|_| "flatpak".into()),
             apt_get: std::env::var("FZPM_APT_GET").unwrap_or_else(|_| "apt-get".into()),
@@ -128,6 +131,19 @@ impl Action {
     }
 }
 
+/// A metadata refresh that must run before a backend can list fresh data.
+///
+/// Backends whose listing command already contacts the network (flatpak,
+/// AUR helpers, pacman's `checkupdates`) return `None`. Backends that need
+/// root to refresh use this so the flow can decide whether to ask for sudo.
+#[derive(Clone, Debug)]
+pub struct RefreshRequest {
+    pub backend: BackendId,
+    pub label: String,
+    pub argv: Vec<String>,
+    pub needs_root: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub backend: BackendId,
@@ -166,6 +182,19 @@ pub trait Backend: Send + Sync {
         packages: &[Package],
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String>;
+
+    /// A refresh that requires root before `list` can return fresh data.
+    /// Rootless refreshes belong inside `list`; this is only for the cases
+    /// where the package manager would otherwise read a stale local cache.
+    fn root_refresh(&self, _mode: Mode) -> Option<RefreshRequest> {
+        None
+    }
+
+    /// Human-readable explanation of how fresh this backend's data is,
+    /// recorded in the cache metadata after a refresh.
+    fn metadata_note(&self, _mode: Mode) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -247,6 +276,22 @@ impl Manager {
         self.backends.iter().any(|b| &b.id() == id)
     }
 
+    /// Refreshes that need root before this mode's cache can be fresh.
+    pub fn root_refreshes(&self, mode: Mode) -> Vec<RefreshRequest> {
+        self.backends
+            .iter()
+            .filter_map(|backend| backend.root_refresh(mode))
+            .collect()
+    }
+
+    /// How fresh the backend's data is after a refresh (for cache metadata).
+    pub fn metadata_note(&self, id: &BackendId, mode: Mode) -> Option<String> {
+        self.backends
+            .iter()
+            .find(|backend| &backend.id() == id)
+            .and_then(|backend| backend.metadata_note(mode))
+    }
+
     /// Used for unresolved explicit package names: prefer a native repository
     /// manager, then the AUR helper (which can resolve both repos and AUR),
     /// then flatpak.
@@ -290,6 +335,7 @@ impl Manager {
                         count,
                         duration_ms,
                         error,
+                        note: None,
                     });
                 }
                 RefreshMsg::AllDone => break,
@@ -344,21 +390,10 @@ impl Manager {
                 .cloned()
                 .collect();
             if all {
-                let has_own = packages.iter().any(|p| p.backend == id);
-                // A paru/yay sysupgrade already covers official repository
-                // packages, so avoid running a redundant pacman -Syu.
-                if id == BackendId::Pacman && aur_available && !has_own {
-                    continue;
-                }
+                // `ALL` means a full upgrade. A paru/yay sysupgrade already
+                // covers official repository packages, so skip the redundant
+                // pacman -Syu when the AUR helper is available.
                 if id == BackendId::Pacman && aur_available {
-                    continue;
-                }
-                if id == BackendId::Aur {
-                    let pacman_updates = packages.iter().any(|p| p.backend == BackendId::Pacman);
-                    if !has_own && !pacman_updates {
-                        continue;
-                    }
-                } else if !has_own {
                     continue;
                 }
             } else if subset.is_empty() {

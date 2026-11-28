@@ -40,10 +40,15 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
 fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
     let name = pkg.name.clone();
     let (program, args) = match pkg.backend {
-        BackendId::Pacman => (
-            cfg.pacman_cmd.clone(),
-            vec![if installed { "-Qi" } else { "-Sii" }.to_string(), name],
-        ),
+        BackendId::Pacman => {
+            let mut args = vec![if installed { "-Qi" } else { "-Sii" }.to_string()];
+            if !installed && let Some(dbpath) = crate::backend::pacman::fresh_sync_db() {
+                args.push("--dbpath".into());
+                args.push(dbpath.display().to_string());
+            }
+            args.push(name);
+            (cfg.pacman_cmd.clone(), args)
+        }
         BackendId::Aur => match &cfg.aur_helper {
             Some(helper) => (
                 helper.clone(),

@@ -308,7 +308,7 @@ impl Backend for Apt {
         let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
         names.sort();
         names.dedup();
-        let (label, args): (String, Vec<&str>) = match action {
+        let (label, args, refresh_first): (String, Vec<&str>, bool) = match action {
             Action::Install => {
                 if names.is_empty() {
                     return Ok(Vec::new());
@@ -316,11 +316,13 @@ impl Backend for Apt {
                 (
                     format!("apt — install {} package(s)", names.len()),
                     vec!["install", "-y"],
+                    true,
                 )
             }
             Action::Update if all => (
                 "apt — upgrade all packages".to_string(),
                 vec!["upgrade", "-y"],
+                true,
             ),
             Action::Update => {
                 if names.is_empty() {
@@ -329,6 +331,7 @@ impl Backend for Apt {
                 (
                     format!("apt — update {} package(s)", names.len()),
                     vec!["install", "-y", "--only-upgrade"],
+                    true,
                 )
             }
             Action::Remove => {
@@ -338,9 +341,29 @@ impl Backend for Apt {
                 (
                     format!("apt — remove {} package(s)", names.len()),
                     vec!["remove", "-y"],
+                    false,
                 )
             }
         };
+
+        let mut plans = Vec::new();
+        if refresh_first {
+            // apt-get does not refresh the package lists by itself. Since the
+            // action already needs root, fetch fresh indexes before resolving
+            // the install/upgrade.
+            let mut plan = Plan::new(
+                BackendId::Apt,
+                "apt — refresh package metadata",
+                self.apt_args(&["update"], &[]),
+            );
+            plan.env
+                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            plan.env
+                .push(("APT_LISTCHANGES_FRONTEND".into(), "none".into()));
+            plan.sudo = true;
+            plan.needs_auth = true;
+            plans.push(plan);
+        }
         let argv = self.apt_args(&args, &names);
         let mut plan = Plan::new(BackendId::Apt, label, argv);
         plan.env
@@ -349,7 +372,20 @@ impl Backend for Apt {
             .push(("APT_LISTCHANGES_FRONTEND".into(), "none".into()));
         plan.sudo = true;
         plan.needs_auth = true;
-        Ok(vec![plan])
+        plans.push(plan);
+        Ok(plans)
+    }
+
+    fn root_refresh(&self, mode: Mode) -> Option<super::RefreshRequest> {
+        if !matches!(mode, Mode::Available | Mode::Updates) {
+            return None;
+        }
+        Some(super::RefreshRequest {
+            backend: BackendId::Apt,
+            label: "apt — refresh package metadata".to_string(),
+            argv: vec![self.cfg.apt_get.clone(), "update".into()],
+            needs_root: true,
+        })
     }
 }
 

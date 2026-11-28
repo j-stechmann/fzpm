@@ -56,6 +56,13 @@ pub fn root() -> PathBuf {
     cache_root().join(format!("v{CACHE_VERSION}"))
 }
 
+/// Scratch pacman database populated by `checkupdates` for this user.
+/// The marker file `fresh` is written only after a successful sync, so
+/// previews and detail lookups never trust a half-written or failed one.
+pub fn pacman_sync_dir() -> PathBuf {
+    root().join("pacman-sync")
+}
+
 pub fn mode_dir(mode: Mode) -> PathBuf {
     root().join(mode.name())
 }

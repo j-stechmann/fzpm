@@ -165,6 +165,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
                         count,
                         duration_ms,
                         error,
+                        note: None,
                     });
                 }
                 RefreshMsg::AllDone => break,

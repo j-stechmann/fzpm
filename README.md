@@ -17,19 +17,26 @@ $ fzpm remove           # pick installed packages, confirm, remove
    their results are streamed into the running picker as they arrive, and the
    cache is rewritten for the next launch.
 2. **A frontend to any package manager.** Backends implement a small trait
-   (`list` + `plans`). pacman/AUR, flatpak, apt and dnf are included.
+   (`list` + `plans`, with optional metadata-refresh hooks). pacman/AUR,
+   flatpak, apt and dnf are included.
 3. **Automation first.** Explicit package names skip the picker, `--yes` skips
    confirmation, `--json` produces machine-readable output, and every command
    has a stable exit code. `--dry-run` shows exactly what would run.
-4. **Cache the managers' answers.** Backends ask the package manager for its
-   package names and updates (`pacman -Slq`/`-Qu`, `paru -Sl`/`-Qua`, flatpak
-   app IDs from `remote-ls`/`--updates`, `apt list`, `dnf repoquery
-   --latest-limit=1`/`check-update`). The cache stores one row per package
-   identity per manager; fzpm does not deduplicate, choose a repository/remote,
-   or compare versions itself. The preview runs the manager's own info command
-   (`pacman -Sii`, `<helper> -Siia`, `flatpak search`, `apt show`, `dnf info`),
-   so the manager decides what is shown, and the install command lets the
-   manager resolve. Different package managers remain separate.
+4. **Cache the managers' answers, refreshed by the managers.** Backends ask the
+   package manager for its package names and updates (`pacman -Slq`/`-Qu` and
+   `checkupdates`, `paru -Sl`/`-Qua`, flatpak app IDs from
+   `remote-ls`/`--updates`, `apt list`, `dnf repoquery
+   --latest-limit=1`/`check-update`). Rootless sources refresh automatically:
+   pacman uses `checkupdates`, AUR helpers and flatpak query their servers.
+   apt and dnf need root to refresh, so fzpm uses their existing metadata
+   automatically, explains and asks for sudo on an explicit refresh, and
+   refreshes as part of a confirmed install/update. The cache stores one row
+   per package identity per manager; fzpm does not deduplicate, choose a
+   repository/remote, or compare versions itself. The preview runs the
+   manager's own info command (`pacman -Sii`, `<helper> -Siia`,
+   `flatpak search`, `apt show`, `dnf info`), so the manager decides what is
+   shown, and the install command lets the manager resolve. Different package
+   managers remain separate.
 
 ## Requirements
 
@@ -74,25 +81,31 @@ Package names may be prefixed with a backend to disambiguate duplicates:
 4. fzpm prints the selected packages with backend, version and source.
 5. It asks `Proceed with installation? [y/N]`.
 6. If accepted, it authenticates with sudo **only if** a selected backend needs
-   root, then runs each backend without asking again
-   (`pacman -S --needed --noconfirm`, `paru -S --sudoloop --noconfirm`,
-   `flatpak install -y --noninteractive`, …). The package-manager output is
-   shown live.
+   root, then runs each backend without asking again. When root is already
+   needed, fzpm first refreshes that manager's metadata if the manager does not
+   do it itself (`pacman -Sy` then `-S --needed --noconfirm`, `apt-get update`,
+   `dnf --refresh`, `flatpak` resolving against the remote). The
+   package-manager output is shown live.
 7. If declined, it prints `Installation declined. Nothing was installed.` and
    exits without touching the system.
 
 ### Update
 
 1. Launch `fzpm update`.
-2. Only packages that actually have updates are listed, taken directly from the
-   package managers (`pacman -Qu`, `paru -Qua`, `flatpak remote-ls --updates`,
-   `apt list --upgradable`, `dnf check-update`). The first entry, `ALL`, updates
-   every backend (including a full `paru -Syu` when an AUR helper is
-   available).
+2. Only packages that actually have updates are listed. pacman is asked via
+   `checkupdates` (a rootless scratch database), AUR via `paru -Qua`, flatpak
+   via `remote-ls --updates`, apt via `apt list --upgradable`, and dnf via
+   `check-update`. If `checkupdates` is unavailable or fails, fzpm falls back
+   to `pacman -Qu`. The first entry, `ALL`, updates every backend (including a
+   full `paru -Syu` when an AUR helper is available).
 3. Select updates (or `ALL`), confirm.
 4. As with install, sudo is requested once after acceptance and every backend is
-   run non-interactively. Output is shown.
-5. Declining prints `Update aborted. Nothing was changed.`
+   run non-interactively. Selective pacman updates refresh the real database
+   first (`pacman -Sy`), so they are still a partial upgrade; `ALL` uses the
+   manager's full sysupgrade. Output is shown.
+5. Without cached update data, fzpm explains that apt/dnf need administrator
+   privileges to refresh and asks for sudo once (when run interactively).
+6. Declining prints `Update aborted. Nothing was changed.`
 
 ### Remove
 
@@ -147,32 +160,50 @@ Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 
 | Backend | Data source | Non-interactive action |
 | --- | --- | --- |
-| pacman | `pacman -Slq` package names and `pacman -Qu` updates; `pacman -Sii` for the preview stanza | `pacman -S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
-| AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
+| pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
+| AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
 | flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the preview | `flatpak install -y --noninteractive [--system|--user]`, `update`, `uninstall` |
-| apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get install/remove -y`, `apt-get upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
-| dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf install/remove/upgrade -y` |
+| apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/remove/upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
+| dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` |
 
 Backends are detected automatically; `--backend` limits the set. pacman,
 AUR/paru and flatpak are exercised on Arch Linux. apt is covered by end-to-end
 tests using real `Packages` and `dpkg status` fixture files. dnf is covered by
 fixture tests with a fake `dnf` executable; its real CLI/`check-update` behavior
-is delegated to dnf when present.
+is delegated to dnf when present. On Arch/CachyOS, install pacman-contrib for
+rootless update checks; without `checkupdates`, fzpm falls back to `pacman -Qu`
+and only refreshes the real database with sudo on an explicit refresh.
 
 Backend details that matter for correctness:
 
-- pacman is asked for its package names (`pacman -Slq`) and its update set
-  (`pacman -Qu`). The cache holds one row per name; fzpm does not apply
-  repository precedence, repository-row deduplication, or version comparison.
-  The confirmation table uses `pacman -Sp <name>` to show what pacman would
-  install, while the preview shows pacman's own `pacman -Sii <name>` stanza.
-  `pacman -S <name>` performs the same resolution at install time.
+- pacman is asked for its package names (`pacman -Slq`) and its update set. The
+  update check runs `checkupdates` (pacman-contrib) with a scratch database
+  under fzpm's cache (`CHECKUPDATES_DB`), exactly like CachyOS's package
+  installer: exit 0 means updates were listed, exit 2 means the fresh database
+  is up to date, and any other status falls back to the local `pacman -Qu`
+  view. If `checkupdates` is not installed, fzpm uses `pacman -Qu` and, on an
+  explicit refresh, offers to run `pacman -Sy` with sudo instead.
+  `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
+  database with `--dbpath`, so the list, confirmation table and preview agree.
+  The cache holds one row per name; fzpm does not apply repository precedence,
+  repository-row deduplication, or version comparison.
+- apt and dnf need root to download fresh metadata, so automatic cache
+  rebuilds use the metadata the system already has. `fzpm cache refresh`,
+  `list --refresh`, `search --refresh`, and an empty/missing update cache
+  explain which backends need sudo and ask once. After acceptance, installs
+  and updates prepend `apt-get update` / `dnf --refresh` because sudo is
+  already being used for the action.
+- Selective pacman installs and updates run `pacman -Sy` first, because the
+  real sync database may lag the fresh scratch one. That remains a partial
+  upgrade on a rolling-release system; `ALL` uses the manager's full
+  sysupgrade.
 - AUR helpers must run as the user (they invoke sudo for the install phase), so
   fzpm never wraps `paru`/`yay` in sudo. It primes sudo once and passes
   `--sudoloop` so long builds do not prompt again.
 - The AUR list is paru's list, used as given. A name can therefore appear from
   both pacman and the AUR; the preview shows the source. `fzpm install
-  aur:<name>` forces the AUR build with `--aur`.
+  aur:<name>` forces the AUR build with `--aur`. Selected AUR installs and
+  updates pass `--refresh` so paru's repository databases are current too.
 - Flatpak stores one row per app ID; it does not choose a remote. The preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
   `flatpak install <app>` lets flatpak resolve. System and user installations
@@ -182,7 +213,9 @@ Backend details that matter for correctness:
   `Packages` files. Its preview is `apt show <name>`. dnf uses
   `repoquery --latest-limit=1` and the authoritative `dnf check-update` output;
   its preview is `dnf info <name>`. Neither backend performs a local version
-  comparison. dnf/Copr repository selection stays with dnf.
+  comparison. dnf/Copr repository selection stays with dnf. Both managers
+  refresh their metadata as part of a confirmed action, because the action
+  already needs root.
 - The AUR `-Qua` command exits with status 1 when there are no AUR updates; that
   is treated as "no updates", not as an error.
 - Flatpak system installations need root; user installations do not, so sudo is
@@ -196,23 +229,35 @@ Backend details that matter for correctness:
 $XDG_CACHE_HOME/fzpm/v8/
   available/index.tsv        # name<TAB>key lines fed to fzf
   available/records/NNN.tsv  # full records, 128 shards
-  available/meta.json        # timestamp, counts, per-backend stats
+  available/meta.json        # timestamp, counts, per-backend stats + notes
   installed/…                # same layout, installed-only view
   updates/…                  # same layout, updatable-only view
+  pacman-sync/               # checkupdates scratch DB + `fresh` marker
   session-<pid>.tsv          # live entries for previews during a run
 ```
 
 - Index and record files are written atomically (temp file + rename), so a crash
   never leaves a half-written file behind. Concurrent instances may race on the
-  final snapshot, but each individual file is always complete.
+  final snapshot, but each individual file is always complete. checkupdates
+  runs are retried briefly if another instance holds the scratch database.
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.
+- Rootless sources refresh on every rebuild. Root-requiring sources (apt, dnf,
+  and pacman when `checkupdates` is unavailable) are left on the system's
+  existing metadata; the cache records `metadata not refreshed (needs sudo)`
+  in that backend's note.
 - If a backend fails, its previous records are preserved instead of being
   dropped.
-- If no cache exists yet, fzpm builds it once synchronously (a few seconds on
-  Arch for ~147k packages) and then opens the picker.
-- `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly.
+- If no cache exists yet, fzpm builds it once synchronously (including the
+  rootless metadata refresh) and then opens the picker.
+- `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly
+  and is the place where fzpm will explain and ask for sudo for root-requiring
+  backends. `list --refresh` and `search --refresh` do the same.
+- Per-backend freshness is recorded as a note in `meta.json` and shown by
+  `cache info`. An empty/missing update cache asks for sudo each time it is
+  rebuilt, because the point of that prompt is to make sure the root-requiring
+  view is current.
 - Cache version is part of the path (`v8`), so format changes never read
   incompatible files.
 
@@ -241,8 +286,9 @@ fzpm cache info --json
   with code 2 instead of hanging on a prompt.
 - `--json` writes exactly one JSON object (or array for `list`/`search`) to
   stdout; all human output, including package-manager output, goes to stderr.
-- `--dry-run` never prompts, never authenticates with sudo, and never executes a
-  backend command.
+- `--dry-run` never prompts, never authenticates with sudo, and never executes an
+  install/update/remove command. Privileged metadata refresh commands are printed
+  instead of run.
 - Exit codes: `0` success (also a declined prompt or nothing to do), `1` a
   backend command failed or `search` found nothing, `2` usage error or
   confirmation required without a terminal, `130` the picker was cancelled.
@@ -271,6 +317,13 @@ Example JSON result:
   "commands": [
     {
       "backend": "pacman",
+      "label": "pacman — refresh package databases",
+      "command": "sudo -- pacman -Sy",
+      "success": true,
+      "exit_code": 0
+    },
+    {
+      "backend": "pacman",
       "label": "pacman — install 1 package",
       "command": "sudo -- pacman -S --needed --noconfirm -- neovim",
       "success": true,
@@ -294,8 +347,12 @@ sudo is handled explicitly and once:
    primed sudo credentials themselves (`--sudoloop`).
 5. Flatpak user installations, `--dry-run`, and commands that need no root never
    trigger a sudo prompt.
-6. In a non-interactive session with no cached sudo credentials, fzpm exits with
-   a clear error instead of hanging.
+6. On an explicit cache refresh, fzpm first reports which backends need root,
+   explains why, and asks once before refreshing them. In a non-interactive
+   session it tries `sudo -n` and skips those backends with a warning instead
+   of hanging.
+7. In a non-interactive session with no cached sudo credentials, an action that
+   needs root exits with a clear error instead of hanging.
 
 For testing or unusual setups, `FZPM_NO_SUDO=1` disables both the pre-auth check
 and the sudo prefix.
@@ -309,6 +366,7 @@ and the sudo prefix.
 | `FZPM_PACMAN_CONF` | pacman configuration used for the default `DBPath` when `FZPM_DB_PATH` is unset (default `/etc/pacman.conf`) |
 | `FZPM_DB_PATH` | pacman database root (default `DBPath` from the active `pacman.conf`, else `/var/lib/pacman`) |
 | `FZPM_PACMAN_CMD` | pacman executable (default `pacman`) |
+| `FZPM_CHECKUPDATES_CMD` | checkupdates executable (default `checkupdates`; from pacman-contrib) |
 | `FZPM_AUR_HELPER` | AUR helper executable (default: `paru`, then `yay`) |
 | `FZPM_FLATPAK_CMD` | flatpak executable (default `flatpak`) |
 | `FZPM_APT_GET` / `FZPM_APT_LIST` | apt executables (defaults `apt-get` / `apt`) |
@@ -320,9 +378,13 @@ and the sudo prefix.
 | `FZPM_SESSION_INDEX` | Internal: live session records used by the preview process |
 | `FZPM_PICKER_MODE` | Internal: which cache mode the picker is showing (used for previews) |
 
-fzpm performs no network operations itself. Previews and actions run the
-package manager's own commands, so any network access (repository syncs, AUR
-lookups, Flatpak remotes) is done by that manager.
+fzpm does not download package databases or metadata itself. It runs the
+package managers' own refresh tools: `checkupdates` (which drives pacman against
+a scratch database), `paru`/`yay`, `flatpak`, `apt-get update`, and
+`dnf makecache --refresh`. Rootless refreshes happen automatically; root-requiring
+ones are surfaced on explicit refresh and included in confirmed actions. Previews
+and actions likewise run the manager's own commands, so repository syncs, AUR
+lookups, and Flatpak remote access are always done by that manager.
 
 ## Source layout
 
@@ -368,13 +430,21 @@ Covered end to end:
 
 - pacman names come from `pacman -Slq`; one row per name, and the preview shows
   the manager's own `pacman -Sii` stanza (`-Qi` for remove);
-- pacman updates come from `pacman -Qu`; the manager's answer wins over the
-  local sync DBs;
+- pacman updates come from `checkupdates` when available (exit 0 updates, exit
+  2 none, other statuses fall back to `pacman -Qu`); the list, confirmation and
+  preview use the scratch database via `--dbpath`; the manager's answer still
+  wins over the local sync DBs;
+- automatic refreshes never ask for sudo; explicit refreshes explain which
+  backends need it and ask once (or skip with a warning when non-interactive);
+- installs and selective updates refresh metadata first (`pacman -Sy`,
+  `apt-get update`, `dnf --refresh`), while `update --all` runs the full
+  manager sysupgrade even when the cache is empty;
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;
 - the apt and dnf backends use their native candidate/update queries;
 - install dry-run does not execute anything;
-- install executes `pacman -S --needed --noconfirm -- <pkg>`;
+- install executes `pacman -Sy` and then
+  `pacman -S --needed --noconfirm -- <pkg>`;
 - accepting with `y` in a pty runs the install;
 - declining with `n` in a pty prints the decline message and invokes nothing;
 - a non-interactive session without `--yes` exits with code 2;
@@ -413,8 +483,10 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 - The interactive UI requires a terminal. Without one, pass package names and
   use `--yes` (or use `list`/`search`/`cache` which are fully non-interactive).
 - fzpm is not a dependency solver: it delegates to the package managers.
-  Selecting a single pacman update is still a partial upgrade, and pacman's
-  output may warn about it. Use `fzpm update --all` for a full upgrade.
+  Selecting a single pacman update runs `pacman -Sy` first so the selected
+  version is installable, but that is still a partial upgrade and pacman's
+  output may warn about it. fzpm prints a warning too. Use `fzpm update --all`
+  for a full upgrade.
 - `pacman -R` removes only the selected packages, not orphaned dependencies.
 - AUR packages have no local version/description index; the preview runs the
   AUR helper's `-Siia` (and therefore needs the network the helper needs).

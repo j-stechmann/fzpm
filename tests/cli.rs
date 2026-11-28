@@ -127,7 +127,7 @@ exit 0
     let forced = env.run_with_env(&["--yes", "--dry-run", "install", "aur:foo"], &backends);
     assert_success(&forced);
     assert!(
-        stdout(&forced).contains("paru -S --sudoloop --aur --needed --noconfirm -- foo"),
+        stdout(&forced).contains("paru -S --refresh --sudoloop --aur --needed --noconfirm -- foo"),
         "stdout:\n{}",
         stdout(&forced)
     );
@@ -164,11 +164,15 @@ fn updates_come_from_pacman_qu() {
     let all = env.run(&["--yes", "update", "--all"]);
     assert_success(&all);
     assert!(
-        stdout(&all).contains("No updates available."),
+        stdout(&all).contains("No cached updates; running a full upgrade"),
         "{}",
         stdout(&all)
     );
-    assert!(env.log_contents().is_empty());
+    assert!(
+        env.log_contents().contains("pacman -Syu --noconfirm"),
+        "ALL must still run the full upgrade when the cache is empty:\n{}",
+        env.log_contents()
+    );
 
     // The manager's answer wins: -Qu says 1.1-1 even though the sync DB has
     // 2.0-1. The cache/backend must not second-guess it.
@@ -189,6 +193,174 @@ fn updates_come_from_pacman_qu() {
             .contains("pacman -S --needed --noconfirm -- foo"),
         "log:\n{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn checkupdates_supplies_fresh_updates_and_scratch_db() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("0");
+    env.add_installed("foo", "1.0-1", "Installed foo");
+    env.add_sync("extra", "foo", "1.1-1", "Foo from extra");
+    env.add_update("foo", "1.0-1", "1.1-1");
+
+    refresh(&env, "updates");
+    let list = env.run(&["list", "--updates", "--json"]);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(json[0]["version"], "1.1-1");
+
+    let log = env.log_contents();
+    assert!(log.contains("checkupdates --nocolor"), "log:\n{log}");
+    assert!(log.contains("pacman -Qu --dbpath"), "log:\n{log}");
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let info = json_array(&info);
+    let updates = info
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .unwrap();
+    let pacman = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|backend| backend["backend"] == "pacman")
+        .unwrap();
+    assert!(
+        pacman["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fresh via checkupdates"),
+        "{pacman}"
+    );
+}
+
+#[test]
+fn checkupdates_exit_two_means_no_updates() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("2");
+    env.add_installed("foo", "1.0-1", "Installed foo");
+    env.add_sync("extra", "foo", "2.0-1", "Foo from extra");
+
+    refresh(&env, "updates");
+    let list = env.run(&["list", "--updates", "--json"]);
+    assert_success(&list);
+    assert_eq!(json_array(&list).as_array().unwrap().len(), 0);
+
+    let info = env.run(&["cache", "info", "--json"]);
+    let info = json_array(&info);
+    let updates = info
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .unwrap();
+    let pacman = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|backend| backend["backend"] == "pacman")
+        .unwrap();
+    assert!(
+        pacman["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no updates (fresh via checkupdates)"),
+        "{pacman}"
+    );
+}
+
+#[test]
+fn failed_checkupdates_falls_back_to_local_qu() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("1");
+    env.add_installed("foo", "1.0-1", "Installed foo");
+    env.add_sync("extra", "foo", "1.1-1", "Foo from extra");
+    env.add_update("foo", "1.0-1", "1.1-1");
+
+    refresh(&env, "updates");
+    let list = env.run(&["list", "--updates", "--json"]);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(json[0]["version"], "1.1-1");
+
+    let log = env.log_contents();
+    assert!(log.contains("checkupdates --nocolor"), "log:\n{log}");
+    assert!(log.contains("pacman -Qu"), "log:\n{log}");
+    assert!(!log.contains("pacman -Qu --dbpath"), "log:\n{log}");
+}
+
+#[test]
+fn checkupdates_refreshes_the_available_cache_from_the_scratch_db() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("0");
+    env.add_sync("extra", "foo", "2.0-1", "Fresh foo");
+
+    refresh(&env, "available");
+    let list = env.run(&["list", "--available", "--json"]);
+    assert_success(&list);
+    assert_eq!(json_array(&list).as_array().unwrap().len(), 1);
+    assert!(
+        env.log_contents().contains("pacman -Slq --dbpath"),
+        "the available cache must read pacman's fresh scratch DB:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn automatic_refresh_does_not_ask_for_sudo() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_installed("foo", "1.0-1", "Installed foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+
+    // No cache and no --refresh: this is an implicit rebuild.
+    let output = env.run(&["list", "--updates", "--json"]);
+    assert_success(&output);
+    let log = env.log_contents();
+    assert!(!log.contains("sudo -n true"), "log:\n{log}");
+    assert!(!log.contains("pacman -Sy"), "log:\n{log}");
+    assert!(log.contains("pacman -Qu"), "log:\n{log}");
+}
+
+#[test]
+fn explicit_refresh_asks_for_sudo_when_checkupdates_is_missing() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.script(
+        "sudo",
+        r#"#!/bin/sh
+echo "sudo $*" >> "$FZPM_TEST_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break;;
+    *) shift;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    env.add_update("foo", "1.0-1", "1.1-1");
+
+    let output = env.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &[("FZPM_NO_SUDO", "")],
+    );
+    assert_success(&output);
+    let log = env.log_contents();
+    assert!(log.contains("sudo -n true"), "log:\n{log}");
+    assert!(
+        log.contains("sudo --") && log.contains("pacman -Sy"),
+        "explicit refresh must sync pacman with sudo:\n{log}"
     );
 }
 
@@ -392,7 +564,7 @@ fn picker_launches_instantly_and_streams_late_results() {
         "log:\n{log}"
     );
     assert!(
-        log.contains("paru -S --sudoloop --aur --needed --noconfirm -- slow-aur"),
+        log.contains("paru -S --refresh --sudoloop --aur --needed --noconfirm -- slow-aur"),
         "log:\n{log}"
     );
     assert!(
@@ -529,13 +701,20 @@ fn json_install_result_and_sudo_command_shape() {
     assert_eq!(json["accepted"], true);
     assert_eq!(json["success"], true);
     assert_eq!(json["packages"][0]["name"], "foo");
+    let commands = json["commands"].as_array().expect("commands");
     assert!(
-        json["commands"][0]["command"]
+        commands
+            .iter()
+            .any(|command| command["command"].as_str().unwrap().ends_with("pacman -Sy")),
+        "installing must refresh the real database first: {json}"
+    );
+    assert!(
+        commands.iter().any(|command| command["command"]
             .as_str()
             .unwrap()
-            .ends_with("pacman -S --needed --noconfirm -- foo"),
+            .ends_with("pacman -S --needed --noconfirm -- foo")),
         "{}",
-        json["commands"][0]["command"]
+        json["commands"]
     );
 }
 
@@ -611,7 +790,11 @@ fn no_updates_exits_cleanly_without_a_picker() {
         "{}",
         stdout(&output)
     );
-    assert!(env.log_contents().is_empty());
+    let log = env.log_contents();
+    assert!(
+        !log.contains("pacman -S ") && !log.contains("pacman -Sy") && !log.contains("pacman -Syu"),
+        "checking for updates must not run an action:\n{log}"
+    );
 }
 
 #[test]
@@ -701,7 +884,7 @@ exec "$@"
     let log = env.log_contents();
     assert!(log.contains("sudo -n true"), "AUR needs sudo auth:\n{log}");
     assert!(
-        log.contains("paru -S --sudoloop --aur --needed --noconfirm -- slow-aur"),
+        log.contains("paru -S --refresh --sudoloop --aur --needed --noconfirm -- slow-aur"),
         "paru must run as the user:\n{log}"
     );
     assert!(
@@ -970,10 +1153,14 @@ exit 0
     env.clear_log();
     let install = env.run_with_env(&["--yes", "install", "foo"], &extra);
     assert_success(&install);
+    let log = env.log_contents();
     assert!(
-        env.log_contents().contains("apt-get install -y -- foo"),
-        "log:\n{}",
-        env.log_contents()
+        log.contains("apt-get update") && log.contains("apt-get install -y -- foo"),
+        "apt must refresh its indexes before installing:\n{log}"
+    );
+    assert!(
+        log.find("apt-get update") < log.find("apt-get install -y -- foo"),
+        "the apt-get update plan must run first:\n{log}"
     );
 
     env.clear_log();
@@ -994,6 +1181,87 @@ exit 0
             .contains("apt-get install -y --only-upgrade -- foo"),
         "log:\n{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn explicit_refresh_prompts_and_refreshes_apt_with_sudo() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.script(
+        "sudo",
+        r#"#!/bin/sh
+echo "sudo $*" >> "$FZPM_TEST_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break;;
+    *) shift;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    let apt_get = env.script(
+        "apt-get",
+        "#!/bin/sh\necho \"apt-get $*\" >> \"$FZPM_TEST_LOG\"\nexit 0\n",
+    );
+    let apt = env.script(
+        "apt",
+        r#"#!/bin/sh
+echo "apt $*" >> "$FZPM_TEST_LOG"
+case "$*" in
+  *--upgradable*) echo "foo/trixie 2.0 amd64 [upgradable from: 1.0]" ;;
+esac
+exit 0
+"#,
+    );
+    let lists = env.dir.path().join("apt-lists");
+    fs::create_dir_all(&lists).unwrap();
+    let status = env.dir.path().join("dpkg-status");
+    fs::write(&status, "").unwrap();
+
+    let extra = [
+        ("FZPM_BACKENDS", "apt"),
+        ("FZPM_APT_GET", apt_get.to_str().unwrap()),
+        ("FZPM_APT_LIST", apt.to_str().unwrap()),
+        ("FZPM_APT_LISTS", lists.to_str().unwrap()),
+        ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
+        ("FZPM_NO_SUDO", ""),
+    ];
+
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &extra);
+    assert_success(&refreshed);
+    let summary = json_array(&refreshed);
+    assert_eq!(summary["total"], 1, "{summary}");
+
+    let log = env.log_contents();
+    assert!(log.contains("sudo -n true"), "log:\n{log}");
+    assert!(
+        log.contains("sudo --") && log.contains("apt-get update"),
+        "apt metadata must be refreshed with sudo:\n{log}"
+    );
+
+    let info = env.run_with_env(&["cache", "info", "--json"], &extra);
+    assert_success(&info);
+    let info = json_array(&info);
+    let updates = info
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .unwrap();
+    let apt = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|backend| backend["backend"] == "apt")
+        .unwrap();
+    assert!(
+        apt["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fresh via apt-get update (sudo)"),
+        "{apt}"
     );
 }
 
@@ -1115,7 +1383,8 @@ exit 0
     let install = env.run_with_env(&["--yes", "install", "foo"], &envs);
     assert_success(&install);
     assert!(
-        env.log_contents().contains("dnf -y install -- foo"),
+        env.log_contents()
+            .contains("dnf -y --refresh install -- foo"),
         "log:\n{}",
         env.log_contents()
     );
@@ -1134,7 +1403,8 @@ exit 0
     let update = env.run_with_env(&["--yes", "update", "foo"], &envs);
     assert_success(&update);
     assert!(
-        env.log_contents().contains("dnf -y upgrade -- foo"),
+        env.log_contents()
+            .contains("dnf -y --refresh upgrade -- foo"),
         "log:\n{}",
         env.log_contents()
     );
