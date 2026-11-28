@@ -277,7 +277,8 @@ fn cache_info_clear_and_refresh_modes() {
     assert!(text.contains("fzpm cache:"), "{text}");
     assert!(text.contains("available"), "{text}");
     assert!(text.contains("pacman"), "{text}");
-    assert!(text.contains("packages"), "{text}");
+    assert!(text.contains("1 package"), "{text}");
+    assert!(!text.contains("1 packages"), "pluralization: {text}");
 
     let path = env.run(&["cache", "path"]);
     assert_success(&path);
@@ -773,6 +774,11 @@ exit 0
     let remove = env.run_with_env(&["--yes", "remove", "bar"], &extra);
     assert_success(&remove);
     assert!(
+        stdout(&remove).contains("Removal complete (1 package)."),
+        "{}",
+        stdout(&remove)
+    );
+    assert!(
         env.log_contents().contains("apt-get remove -y -- bar"),
         "{}",
         env.log_contents()
@@ -878,6 +884,11 @@ exit 0
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "foo"], &envs);
     assert_success(&remove);
+    assert!(
+        stdout(&remove).contains("Removal complete (1 package)."),
+        "{}",
+        stdout(&remove)
+    );
     assert!(
         env.log_contents().contains("dnf -y remove -- foo"),
         "{}",
@@ -1132,6 +1143,11 @@ exit 0
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "flatpak:org.example.App"], &envs);
     assert_success(&remove);
+    assert!(
+        stdout(&remove).contains("Removal complete (1 package)."),
+        "{}",
+        stdout(&remove)
+    );
     assert!(
         env.log_contents()
             .contains("flatpak uninstall -y --noninteractive --user org.example.App"),

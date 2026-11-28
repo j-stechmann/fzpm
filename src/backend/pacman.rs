@@ -12,7 +12,9 @@ use tar::Archive;
 use super::{Action, Backend, Config, Plan, RefreshRequest};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{command_exists, format_timestamp, run_capture, run_capture_env, truncate};
+use crate::util::{
+    command_exists, count_label, format_timestamp, run_capture, run_capture_env, truncate,
+};
 
 #[derive(Clone, Debug)]
 struct ScratchState {
@@ -167,14 +169,12 @@ impl Pacman {
     }
 
     fn sync_plan(&self) -> Plan {
-        let mut plan = Plan::new(
+        Plan::new(
             BackendId::Pacman,
             format!("{} — refresh package databases", self.cfg.pacman_cmd),
             vec![self.cfg.pacman_cmd.clone(), "-Sy".into()],
-        );
-        plan.sudo = true;
-        plan.needs_auth = true;
-        plan
+        )
+        .requiring_root()
     }
 
     fn installed_packages(&self) -> std::result::Result<Vec<Package>, String> {
@@ -331,9 +331,7 @@ impl Backend for Pacman {
         packages: &[Package],
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
-        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
-        names.sort();
-        names.dedup();
+        let names = super::unique_names(packages);
         let cmd = self.cfg.pacman_cmd.clone();
 
         // A full sysupgrade syncs itself. Anything narrower (install, or a
@@ -346,9 +344,8 @@ impl Backend for Pacman {
                     return Ok(Vec::new());
                 }
                 let label = format!(
-                    "pacman — install {} package{}",
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
+                    "pacman — install {}",
+                    count_label(names.len(), "package", "packages")
                 );
                 let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
                 argv.push("--".into());
@@ -365,9 +362,8 @@ impl Backend for Pacman {
                     return Ok(Vec::new());
                 }
                 let label = format!(
-                    "pacman — update {} package{}",
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
+                    "pacman — update {}",
+                    count_label(names.len(), "package", "packages")
                 );
                 let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
                 argv.push("--".into());
@@ -379,9 +375,8 @@ impl Backend for Pacman {
                     return Ok(Vec::new());
                 }
                 let label = format!(
-                    "pacman — remove {} package{}",
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
+                    "pacman — remove {}",
+                    count_label(names.len(), "package", "packages")
                 );
                 let mut argv = vec![cmd, "-R".into(), "--noconfirm".into()];
                 argv.push("--".into());
@@ -394,10 +389,7 @@ impl Backend for Pacman {
         if sync_first {
             plans.push(self.sync_plan());
         }
-        let mut plan = Plan::new(BackendId::Pacman, label, argv);
-        plan.sudo = true;
-        plan.needs_auth = true;
-        plans.push(plan);
+        plans.push(Plan::new(BackendId::Pacman, label, argv).requiring_root());
         Ok(plans)
     }
 

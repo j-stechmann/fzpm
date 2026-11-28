@@ -6,7 +6,7 @@ use super::pacman;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::run_capture;
+use crate::util::{count_label, run_capture};
 
 pub struct Aur {
     cfg: Config,
@@ -19,28 +19,13 @@ impl Aur {
         Self { cfg, helper }
     }
 
-    fn run(&self, args: &[&str]) -> std::result::Result<String, String> {
-        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let output = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "{} {} failed: {}",
-                self.helper,
-                args.join(" "),
-                stderr.trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
     fn installed(&self) -> HashMap<String, String> {
         pacman::installed_versions(&self.cfg.pacman_db)
     }
 
     fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let installed = self.installed();
-        let (output, names_only) = match self.run(&["-Sl", "aur"]) {
+        let (output, names_only) = match super::run_text(&self.helper, &["-Sl", "aur"]) {
             Ok(output) => (output, false),
             Err(primary_err) => {
                 // Fallback for paru's own name cache if `-Sl aur` is unsupported.
@@ -211,9 +196,7 @@ impl Backend for Aur {
         packages: &[Package],
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
-        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
-        names.sort();
-        names.dedup();
+        let names = super::unique_names(packages);
         let helper = self.helper.clone();
         let helper_name = self.cfg.aur_helper_name().unwrap_or_else(|| helper.clone());
 
@@ -228,10 +211,9 @@ impl Backend for Aur {
                     return Ok(Vec::new());
                 }
                 let label = format!(
-                    "{} — install {} package{} from the AUR",
+                    "{} — install {} from the AUR",
                     helper_name,
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
+                    count_label(names.len(), "package", "packages")
                 );
                 let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
                 if all_known_aur {
@@ -255,10 +237,9 @@ impl Backend for Aur {
                     return Ok(Vec::new());
                 }
                 let label = format!(
-                    "{} — update {} AUR package{}",
+                    "{} — update {}",
                     helper_name,
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
+                    count_label(names.len(), "AUR package", "AUR packages")
                 );
                 let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
                 if all_known_aur {
@@ -273,10 +254,9 @@ impl Backend for Aur {
                     return Ok(Vec::new());
                 }
                 let label = format!(
-                    "{} — remove {} package{}",
+                    "{} — remove {}",
                     helper_name,
-                    names.len(),
-                    if names.len() == 1 { "" } else { "s" }
+                    count_label(names.len(), "package", "packages")
                 );
                 let mut argv = vec![
                     helper,
@@ -290,10 +270,8 @@ impl Backend for Aur {
             }
         };
 
-        let mut plan = Plan::new(BackendId::Aur, label, argv);
         // AUR helpers run as the user but invoke sudo for the install phase.
-        plan.sudo = false;
-        plan.needs_auth = true;
+        let plan = Plan::new(BackendId::Aur, label, argv).requiring_auth();
         Ok(vec![plan])
     }
 }

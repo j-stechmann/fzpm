@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Cache rebuild orchestration, including the sudo policy for root-requiring
+//! metadata refreshes.
+
+use std::collections::HashSet;
+use std::process::{Command, Stdio};
+
+use crate::backend::RefreshRequest;
+use crate::cache::{self, Mode};
+use crate::error::{AppError, Result};
+use crate::model::BackendId;
+use crate::sudo;
+use crate::util::{is_root, render_argv};
+
+use super::{App, RefreshPolicy};
+
+/// Rebuild `mode` from every enabled backend and persist it atomically.
+///
+/// `policy` decides whether root-requiring metadata refreshes may prompt for
+/// sudo (`Explicit`) or must be skipped with an explanation (`Automatic`).
+pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) -> Result<usize> {
+    if app.manager.ids().is_empty() {
+        return Err(AppError::new(
+            "no supported package manager backends were found",
+        ));
+    }
+    // Record the generation this refresh observed. If a successful action
+    // bumps it while the refresh is in flight, the snapshot is stored as
+    // stale instead of hiding the change.
+    let generation = cache::generation();
+    app.out.info(format!(
+        "Building {} cache from {}…",
+        mode.name(),
+        app.manager.labels().join(", ")
+    ));
+
+    let requests = if app.opts.no_refresh {
+        Vec::new()
+    } else {
+        app.manager.root_refreshes(mode)
+    };
+    let mut root_refreshed = HashSet::new();
+    match policy {
+        RefreshPolicy::Explicit => run_root_refreshes(app, &requests, &mut root_refreshed),
+        RefreshPolicy::Automatic => {
+            for request in &requests {
+                app.out.warn(format!(
+                    "{} metadata was not refreshed (requires sudo); run `fzpm cache refresh` to update it",
+                    request.backend.label()
+                ));
+            }
+        }
+    }
+
+    let mut result = app.manager.refresh_blocking(mode);
+    annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
+    for error in &result.errors {
+        app.out.warn(error);
+    }
+    let count = cache::write_cache_at(mode, &result.packages, &result.stats, &generation)?;
+    let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
+    app.out.info(format!(
+        "Cached {} in {}ms ({}).",
+        crate::util::count_label(count, "package", "packages"),
+        total_ms,
+        mode.name()
+    ));
+    Ok(count)
+}
+
+/// Choose whether an implicit rebuild should offer to escalate.
+///
+/// The empty/missing update cache is the one implicit case where we ask:
+/// without the root-requiring data the command cannot answer the question it
+/// was given. Other implicit rebuilds stay rootless.
+pub(super) fn refresh_policy_for(app: &App, mode: Mode) -> RefreshPolicy {
+    if app.opts.no_refresh {
+        return RefreshPolicy::Automatic;
+    }
+    let has_cache = cache::has_index(mode);
+    let empty = !has_cache || cache::load_index(mode).is_empty();
+    if mode == Mode::Updates && empty {
+        RefreshPolicy::Explicit
+    } else {
+        RefreshPolicy::Automatic
+    }
+}
+
+/// Record how fresh each backend's data is after the refresh.
+fn annotate_stats(
+    app: &App,
+    mode: Mode,
+    stats: &mut [crate::model::BackendStat],
+    requests: &[RefreshRequest],
+    root_refreshed: &HashSet<String>,
+) {
+    for stat in stats {
+        if let Some(id) = BackendId::parse(&stat.backend)
+            && let Some(note) = app.manager.metadata_note(&id, mode)
+        {
+            stat.note = Some(note);
+        }
+        if root_refreshed.contains(&stat.backend) {
+            stat.note = Some(refresh_note(&stat.backend));
+        }
+        if requests
+            .iter()
+            .any(|request| request.backend.as_str() == stat.backend)
+            && !root_refreshed.contains(&stat.backend)
+        {
+            let note = "metadata not refreshed (needs sudo or failed)";
+            stat.note = Some(match stat.note.take() {
+                Some(existing) => format!("{existing}; {note}"),
+                None => note.to_string(),
+            });
+        }
+    }
+}
+
+fn refresh_note(backend: &str) -> String {
+    match backend {
+        "pacman" => "fresh via pacman -Sy (sudo)",
+        "apt" => "fresh via apt-get update (sudo)",
+        "dnf" => "fresh via dnf makecache --refresh (sudo)",
+        _ => "fresh via a privileged metadata refresh",
+    }
+    .to_string()
+}
+
+/// Explain why an explicit refresh is about to ask for sudo, authenticate
+/// once, and then run the privileged metadata refreshes.
+fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut HashSet<String>) {
+    if requests.is_empty() {
+        return;
+    }
+    let labels: Vec<&str> = requests
+        .iter()
+        .map(|request| request.backend.label())
+        .collect();
+    app.out.info(format!(
+        "Refreshing {} metadata {} administrator privileges. Without sudo, fzpm can only use the metadata your system last refreshed, which may be out of date.",
+        labels.join(", "),
+        if labels.len() == 1 {
+            "requires"
+        } else {
+            "require"
+        }
+    ));
+
+    if app.opts.dry_run {
+        for request in requests {
+            let mut argv = request.argv.clone();
+            if request.needs_root && sudo::required(&app.config) {
+                argv.insert(0, "sudo".into());
+                argv.insert(1, "--".into());
+            }
+            app.out
+                .info(format!("==> {}\n$ {}", request.label, render_argv(&argv)));
+        }
+        return;
+    }
+
+    let needs_sudo = requests
+        .iter()
+        .any(|request| request.needs_root && sudo::required(&app.config));
+    if needs_sudo
+        && let Err(err) =
+            sudo::ensure_authenticated(&app.out, &app.config, "refresh package metadata")
+    {
+        app.out
+            .warn(format!("skipping the privileged metadata refresh: {err}"));
+        return;
+    }
+
+    for request in requests {
+        if request.needs_root && !is_root() && app.config.no_sudo {
+            app.out.warn(format!(
+                "skipping {} metadata refresh because sudo is disabled (FZPM_NO_SUDO)",
+                request.backend.label()
+            ));
+            continue;
+        }
+        let use_sudo = request.needs_root && sudo::required(&app.config);
+        match execute_refresh(app, request, use_sudo) {
+            Ok(()) => {
+                refreshed.insert(request.backend.as_str().to_string());
+            }
+            Err(err) => app.out.warn(format!("{}: {err}", request.backend.label())),
+        }
+    }
+}
+
+fn execute_refresh(
+    app: &App,
+    request: &RefreshRequest,
+    use_sudo: bool,
+) -> std::result::Result<(), String> {
+    let mut argv = request.argv.clone();
+    if use_sudo {
+        argv.insert(0, "sudo".into());
+        argv.insert(1, "--".into());
+    }
+    let rendered = render_argv(&argv);
+    app.out
+        .info(format!("==> {}\n$ {}", request.label, rendered));
+
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]).stdin(Stdio::null());
+    if app.opts.json {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = command
+            .output()
+            .map_err(|e| format!("failed to start {}: {e}", argv[0]))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stdout.is_empty() {
+            eprint!("{stdout}");
+        }
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        if !output.status.success() {
+            return Err(format!("command failed ({})", output.status));
+        }
+    } else {
+        let status = command
+            .status()
+            .map_err(|e| format!("failed to start {}: {e}", argv[0]))?;
+        if !status.success() {
+            return Err(format!("command failed ({status})"));
+        }
+    }
+    Ok(())
+}

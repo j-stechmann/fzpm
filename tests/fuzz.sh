@@ -15,7 +15,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-if ! command -v cargo-fuzz >/dev/null 2>&1; then
+# `cargo fuzz` finds the subcommand even when ~/.cargo/bin is not on PATH,
+# which is how many rustup setups work. Check the command we actually run
+# instead of requiring `cargo-fuzz` itself on PATH.
+if ! cargo fuzz --version >/dev/null 2>&1; then
   echo "error: cargo-fuzz is required; install it with 'cargo install cargo-fuzz'" >&2
   echo "       (or run this script inside the fuzz container described in tests/podman/README.md)" >&2
   exit 2

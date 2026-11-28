@@ -69,6 +69,11 @@ impl BackendId {
         }
     }
 
+    /// Whether this is one of the built-in backends (not a custom name).
+    pub fn is_builtin(&self) -> bool {
+        !matches!(self, BackendId::Custom(_))
+    }
+
     /// Order used when several backends provide a package with the same name.
     pub fn priority(&self) -> u8 {
         match self {
@@ -119,6 +124,16 @@ impl Status {
                 from: sanitize_field(&other[2..]),
             }),
             _ => None,
+        }
+    }
+
+    /// Label used by the machine-readable (`--json`) package objects.
+    pub fn json_label(&self) -> String {
+        match self {
+            Status::Available => "available".to_string(),
+            Status::Installed => "installed".to_string(),
+            Status::Upgrade { from } => format!("update:{from}"),
+            Status::Marker => "all".to_string(),
         }
     }
 
@@ -297,6 +312,11 @@ impl Package {
     }
 
     /// Full record, stored in the per-shard cache and the session index.
+    ///
+    /// Field order (tab-separated): key, name, version, backend, repo, scope,
+    /// status, installed version, description, URL, download size, installed
+    /// size, dependencies, provides, license, architecture, packager, build
+    /// date, extra metadata.
     pub fn record_line(&self) -> String {
         let sep = LIST_SEP.to_string();
         let deps = self
@@ -343,57 +363,79 @@ impl Package {
 
     pub fn from_record(line: &str) -> Option<Self> {
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 19 {
-            return None;
-        }
         // Cache files are normally written by fzpm itself, but a crashed or
         // edited cache is still untrusted input. Sanitize every string field
         // so parsing then re-serializing a record is stable and can never
         // smuggle control characters back into the tab-separated format.
-        let field = |index: usize| sanitize_field(fields[index]);
-        let backend = BackendId::parse(&field(3))?;
-        let status = Status::parse(&field(6))?;
-        let deps = if fields[12].is_empty() {
-            Vec::new()
-        } else {
-            fields[12].split(LIST_SEP).map(sanitize_field).collect()
+        let [
+            key,
+            name,
+            version,
+            backend,
+            repo,
+            scope,
+            status,
+            installed_version,
+            description,
+            url,
+            download_size,
+            installed_size,
+            deps,
+            provides,
+            license,
+            arch,
+            packager,
+            build_date,
+            extra,
+            ..,
+        ] = fields.as_slice()
+        else {
+            return None;
         };
-        let provides = if fields[13].is_empty() {
+        let field = |value: &str| sanitize_field(value);
+        let backend = BackendId::parse(&field(backend))?;
+        let status = Status::parse(&field(status))?;
+        let deps = if deps.is_empty() {
             Vec::new()
         } else {
-            fields[13].split(LIST_SEP).map(sanitize_field).collect()
+            deps.split(LIST_SEP).map(sanitize_field).collect()
         };
-        let extra = if fields[18].is_empty() {
+        let provides = if provides.is_empty() {
             Vec::new()
         } else {
-            fields[18]
+            provides.split(LIST_SEP).map(sanitize_field).collect()
+        };
+        let extra = if extra.is_empty() {
+            Vec::new()
+        } else {
+            extra
                 .split(LIST_SEP)
                 .filter_map(|entry| entry.split_once('='))
-                .map(|(k, v)| (sanitize_field(k), sanitize_field(v)))
+                .map(|(key, value)| (sanitize_field(key), sanitize_field(value)))
                 .collect()
         };
         Some(Self {
-            key: field(0),
-            name: field(1),
-            version: field(2),
+            key: field(key),
+            name: field(name),
+            version: field(version),
             backend,
-            repo: field(4),
-            scope: field(5),
+            repo: field(repo),
+            scope: field(scope),
             status,
             installed_version: {
-                let value = field(7);
+                let value = field(installed_version);
                 if value.is_empty() { None } else { Some(value) }
             },
-            description: field(8),
-            url: field(9),
-            download_size: fields[10].parse().unwrap_or(0),
-            installed_size: fields[11].parse().unwrap_or(0),
+            description: field(description),
+            url: field(url),
+            download_size: download_size.parse().unwrap_or(0),
+            installed_size: installed_size.parse().unwrap_or(0),
             deps,
             provides,
-            license: field(14),
-            arch: field(15),
-            packager: field(16),
-            build_date: fields[17].parse().unwrap_or(0),
+            license: field(license),
+            arch: field(arch),
+            packager: field(packager),
+            build_date: build_date.parse().unwrap_or(0),
             extra,
         })
     }
@@ -450,6 +492,29 @@ mod tests {
         assert!(display.contains("neovim"));
         assert!(display.contains("0.12.5-1 → 0.12.6-1"));
         assert!(display.contains("[extra]"));
+    }
+
+    #[test]
+    fn builtin_backends_are_distinct_from_custom_names() {
+        assert!(BackendId::Pacman.is_builtin());
+        assert!(BackendId::Aur.is_builtin());
+        assert!(BackendId::Flatpak.is_builtin());
+        assert!(BackendId::Apt.is_builtin());
+        assert!(BackendId::Dnf.is_builtin());
+        assert!(!BackendId::Custom("nix".into()).is_builtin());
+        assert!(!BackendId::parse("nix").unwrap().is_builtin());
+        assert!(BackendId::parse("debian").unwrap().is_builtin());
+    }
+
+    #[test]
+    fn status_json_labels_are_stable() {
+        assert_eq!(Status::Available.json_label(), "available");
+        assert_eq!(Status::Installed.json_label(), "installed");
+        assert_eq!(Status::Marker.json_label(), "all");
+        assert_eq!(
+            Status::Upgrade { from: "1.0".into() }.json_label(),
+            "update:1.0"
+        );
     }
 
     #[test]

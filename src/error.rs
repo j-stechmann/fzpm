@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// Application error with an exit code and optional machine-readable kind.
+/// Application error with a message and process exit code.
 #[derive(Debug, Clone)]
 pub struct AppError {
     pub message: String,

@@ -238,17 +238,22 @@ pub fn write_cache_at(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<usize> {
-    let dir = mode_dir(mode);
+    let packages = sorted_packages(packages);
+    write_records(mode, &packages)?;
+    write_index(mode, &packages)?;
+    write_meta(mode, packages.len(), stats, generation)?;
+    Ok(packages.len())
+}
+
+/// Persist package records sharded by key. The cache stores exactly what the
+/// backends (and therefore the package managers) reported; no deduplication
+/// happens here.
+fn write_records(mode: Mode, packages: &[&Package]) -> Result<()> {
     let records_dir = records_dir(mode);
     fs::create_dir_all(&records_dir)?;
 
-    let seen_index = sorted_packages(packages);
-
-    // Records: group by shard. The cache stores exactly what the backends
-    // (and therefore the package managers) reported; no deduplication happens
-    // here.
     let mut shard_lines: HashMap<u64, Vec<String>> = HashMap::new();
-    for pkg in &seen_index {
+    for pkg in packages {
         shard_lines
             .entry(shard_for(&pkg.key))
             .or_default()
@@ -274,34 +279,35 @@ pub fn write_cache_at(
             }
         }
     }
+    Ok(())
+}
 
-    // Index: visible display + key.
-    let mut index_lines = Vec::with_capacity(seen_index.len());
-    for pkg in &seen_index {
-        index_lines.push(pkg.index_line());
-    }
+/// Write the visible fzf index (`name<TAB>key`) in display order.
+fn write_index(mode: Mode, packages: &[&Package]) -> Result<()> {
+    let dir = mode_dir(mode);
+    let index_lines: Vec<String> = packages.iter().map(|pkg| pkg.index_line()).collect();
     let index_tmp = dir.join(format!(".index.tsv.{}.tmp", std::process::id()));
-    write_lines_atomic(&index_tmp, &index_path(mode), &index_lines)?;
+    write_lines_atomic(&index_tmp, &index_path(mode), &index_lines)
+}
 
+fn write_meta(mode: Mode, count: usize, stats: &[BackendStat], generation: &str) -> Result<()> {
     let meta = CacheMeta {
         version: CACHE_VERSION,
         mode: mode.name().to_string(),
         updated_at: now_secs(),
-        count: seen_index.len(),
+        count,
         generation: generation.to_string(),
         backends: stats.to_vec(),
     };
+    let dir = mode_dir(mode);
     let meta_tmp = dir.join(format!(".meta.json.{}.tmp", std::process::id()));
-    let meta_final = meta_path(mode);
     write_atomic_bytes(
         &meta_tmp,
-        &meta_final,
+        &meta_path(mode),
         serde_json::to_vec_pretty(&meta)
             .unwrap_or_default()
             .as_slice(),
-    )?;
-
-    Ok(seen_index.len())
+    )
 }
 
 fn sorted_packages(packages: &[Package]) -> Vec<&Package> {

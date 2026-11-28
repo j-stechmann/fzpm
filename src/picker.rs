@@ -33,11 +33,31 @@ pub struct PickOutcome {
     pub cache_written: bool,
 }
 
+#[derive(Default)]
 struct WriterOutcome {
     packages: HashMap<String, Package>,
     stats: Vec<BackendStat>,
     errors: Vec<String>,
     wrote_cache: bool,
+}
+
+/// Everything the background refresh writer needs to stream results, append
+/// preview records, persist the cache and reload fzf.
+struct RefreshWriter {
+    initial: Option<BufWriter<std::process::ChildStdin>>,
+    pipe_open: bool,
+    cached_keys: HashSet<String>,
+    cached_lines: Vec<String>,
+    session_file: std::fs::File,
+    snapshot_path: PathBuf,
+    socket_path: Option<PathBuf>,
+    mode: Mode,
+    show_all: bool,
+    do_refresh: bool,
+    cache_was_stale: bool,
+    generation: String,
+    done: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 fn fzf_binary() -> String {
@@ -121,8 +141,6 @@ impl Drop for PickerCleanup {
 
 pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     let cached = cache::load_index(options.mode);
-    let cached_keys: HashSet<String> = cached.iter().map(|e| e.key.clone()).collect();
-    let cached_lines: Vec<String> = cached.iter().map(|e| e.line.clone()).collect();
     let cache_was_stale = cache::is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
@@ -132,12 +150,112 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         socket: socket_path.clone(),
     };
 
-    let (session_file_path, mut session_file) = cache::create_session_file()?;
-    let session_file_env = session_file_path.to_string_lossy().to_string();
+    let (session_file_path, session_file) = cache::create_session_file()?;
+    let session_index = session_file_path.to_string_lossy().to_string();
     cache::prune_snapshots();
 
+    let mut command = picker_command(
+        options,
+        socket_path.as_deref(),
+        &snapshot_path,
+        &session_index,
+    );
+    let mut child = command.spawn().map_err(|e| {
+        AppError::new(format!(
+            "failed to launch fzf ({}): {e}. Install fzf or pass package names directly.",
+            fzf_binary()
+        ))
+    })?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AppError::new("fzf stdin unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::new("fzf stdout unavailable"))?;
+
+    // Send the pre-built snapshot before starting the backend refreshes. fzf
+    // can ingest the full cached list without competing with package-manager
+    // parsing/network work, which keeps the initial view complete and snappy.
+    let (initial, pipe_open) = write_initial_list(stdin, &cached, options.show_all);
+
+    let (tx, rx) = mpsc::channel::<RefreshMsg>();
+    let refresh_handle = if options.refresh {
+        Some(manager.spawn_refresh(options.mode, tx))
+    } else {
+        let _ = tx.send(RefreshMsg::AllDone);
+        None
+    };
+
+    let done = Arc::new(AtomicBool::new(false));
+    let closed = Arc::new(AtomicBool::new(false));
+    let writer = spawn_refresh_writer(
+        rx,
+        RefreshWriter {
+            initial: Some(initial),
+            pipe_open,
+            cached_keys: cached.iter().map(|entry| entry.key.clone()).collect(),
+            cached_lines: cached.into_iter().map(|entry| entry.line).collect(),
+            session_file,
+            snapshot_path,
+            socket_path,
+            mode: options.mode,
+            show_all: options.show_all,
+            do_refresh: options.refresh,
+            cache_was_stale,
+            generation,
+            done: done.clone(),
+            closed: closed.clone(),
+        },
+    );
+
+    // Read selections until fzf exits (user accepts, cancels or types no match).
+    let selected_lines = read_selection_lines(stdout);
+    let status = child.wait().map_err(|e| AppError::new(e.to_string()))?;
+    closed.store(true, Ordering::SeqCst);
+
+    let code = status.code().unwrap_or(130);
+    if code == 130 || code == 1 {
+        // The user cancelled: do not make them wait for slow backends.
+        let outcome = writer_if_done(&done, writer);
+        cache::remove_session_file(&session_file_path);
+        return Ok(cancelled_outcome(outcome));
+    }
+
+    // Give the refresh a moment to persist its cache before we continue.
+    let outcome = await_writer(&done, writer, options.refresh_timeout.max(1));
+    let _ = refresh_handle; // thread exits with the process if still running
+    cache::remove_session_file(&session_file_path);
+
+    if !status.success() {
+        return Err(AppError::new(format!(
+            "fzf exited with status {code}; an interactive terminal is required for the picker"
+        )));
+    }
+
+    let (selected_keys, all_selected) = parse_selection(&selected_lines);
+    Ok(PickOutcome {
+        selected_keys,
+        cancelled: false,
+        all_selected,
+        errors: outcome.errors,
+        packages: outcome.packages,
+        cache_written: outcome.wrote_cache,
+    })
+}
+
+/// Build the fzf invocation. The preview command receives the cache key from
+/// fzf's second tab-separated field.
+fn picker_command(
+    options: &PickerOptions,
+    socket_path: Option<&Path>,
+    snapshot_path: &Path,
+    session_index: &str,
+) -> Command {
     let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_else(|_| "fzpm".to_string());
     let preview_cmd = format!("{} __preview {{2}}", shell_quote(&exe));
 
@@ -159,43 +277,32 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        .env("FZPM_SESSION_INDEX", &session_file_env)
+        .env("FZPM_SESSION_INDEX", session_index)
         .env("FZPM_PICKER_MODE", options.mode.name())
         .env("FZPM_CACHE_DIR", cache_root());
 
-    if let Some(socket) = &socket_path {
+    if let Some(socket) = socket_path {
         command
             .arg(format!("--listen={}", socket.display()))
             .arg("--id-nth=-1")
             .env("FZPM_RELOAD_FILE", snapshot_path.as_os_str());
     }
+    command
+}
 
-    let mut child = command.spawn().map_err(|e| {
-        AppError::new(format!(
-            "failed to launch fzf ({}): {e}. Install fzf or pass package names directly.",
-            fzf_binary()
-        ))
-    })?;
-
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| AppError::new("fzf stdin unavailable"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| AppError::new("fzf stdout unavailable"))?;
-
-    // Send the pre-built snapshot before starting the backend refreshes. fzf
-    // can ingest the full cached list without competing with package-manager
-    // parsing/network work, which keeps the initial view complete and snappy.
+/// Write the cached rows to fzf and report whether its input pipe stayed open.
+fn write_initial_list(
+    stdin: std::process::ChildStdin,
+    cached: &[cache::IndexEntry],
+    show_all: bool,
+) -> (BufWriter<std::process::ChildStdin>, bool) {
     let mut initial = BufWriter::new(stdin);
     let mut pipe_open = true;
-    if options.show_all && writeln!(initial, "{}", Package::all_marker().index_line()).is_err() {
+    if show_all && writeln!(initial, "{}", Package::all_marker().index_line()).is_err() {
         pipe_open = false;
     }
     if pipe_open {
-        for entry in &cached {
+        for entry in cached {
             if writeln!(initial, "{}", entry.line).is_err() {
                 pipe_open = false;
                 break;
@@ -203,221 +310,178 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         }
     }
     let _ = initial.flush();
+    (initial, pipe_open)
+}
 
-    let (tx, rx) = mpsc::channel::<RefreshMsg>();
-    let refresh_handle = if options.refresh {
-        Some(manager.spawn_refresh(options.mode, tx))
-    } else {
-        let _ = tx.send(RefreshMsg::AllDone);
-        None
-    };
+fn read_selection_lines(stdout: std::process::ChildStdout) -> Vec<String> {
+    BufReader::new(stdout)
+        .lines()
+        .map_while(std::result::Result::ok)
+        .collect()
+}
 
-    let done = Arc::new(AtomicBool::new(false));
-    let done_flag = done.clone();
-    let closed = Arc::new(AtomicBool::new(false));
-    let closed_flag = closed.clone();
-    let mode = options.mode;
-    let do_refresh = options.refresh;
-    let show_all = options.show_all;
-    let writer = thread::spawn(move || {
-        let mut outcome = WriterOutcome {
-            packages: HashMap::new(),
-            stats: Vec::new(),
-            errors: Vec::new(),
-            wrote_cache: false,
-        };
-        let mut writer = initial;
-        let mut seen = cached_keys;
-        let mut displayed: HashSet<String> = cached_lines.into_iter().collect();
-        if show_all {
-            displayed.insert(Package::all_marker().index_line());
-        }
-        let mut pipe_open = pipe_open;
+fn spawn_refresh_writer(
+    rx: mpsc::Receiver<RefreshMsg>,
+    context: RefreshWriter,
+) -> thread::JoinHandle<WriterOutcome> {
+    thread::spawn(move || write_refresh_stream(rx, context))
+}
 
-        loop {
-            let msg = match rx.recv() {
-                Ok(msg) => msg,
-                Err(_) => break,
-            };
-            match msg {
-                RefreshMsg::Package(pkg) => {
-                    // Always keep the freshest record for previews.
-                    let _ = cache::append_session(&mut session_file, &pkg);
-                    if seen.insert(pkg.key.clone())
-                        && pipe_open
-                        && writeln!(writer, "{}", pkg.index_line()).is_err()
-                    {
-                        pipe_open = false;
-                    }
-                    displayed.insert(pkg.index_line());
-                    outcome.packages.insert(pkg.key.clone(), pkg);
+fn write_refresh_stream(
+    rx: mpsc::Receiver<RefreshMsg>,
+    mut context: RefreshWriter,
+) -> WriterOutcome {
+    let mut outcome = WriterOutcome::default();
+    let mut writer = context
+        .initial
+        .take()
+        .expect("initial writer is present while the refresh runs");
+    let mut seen = std::mem::take(&mut context.cached_keys);
+    let mut displayed: HashSet<String> = context.cached_lines.drain(..).collect();
+    if context.show_all {
+        displayed.insert(Package::all_marker().index_line());
+    }
+    let mut pipe_open = context.pipe_open;
+
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            RefreshMsg::Package(pkg) => {
+                // Always keep the freshest record for previews.
+                let _ = cache::append_session(&mut context.session_file, &pkg);
+                if seen.insert(pkg.key.clone())
+                    && pipe_open
+                    && writeln!(writer, "{}", pkg.index_line()).is_err()
+                {
+                    pipe_open = false;
                 }
-                RefreshMsg::Done {
-                    backend,
+                displayed.insert(pkg.index_line());
+                outcome.packages.insert(pkg.key.clone(), pkg);
+            }
+            RefreshMsg::Done {
+                backend,
+                count,
+                error,
+                duration_ms,
+            } => {
+                if let Some(err) = &error {
+                    outcome.errors.push(format!("{}: {}", backend.label(), err));
+                }
+                outcome.stats.push(BackendStat {
+                    backend: backend.as_str().to_string(),
                     count,
-                    error,
                     duration_ms,
-                } => {
-                    if let Some(err) = &error {
-                        outcome.errors.push(format!("{}: {}", backend.label(), err));
-                    }
-                    outcome.stats.push(BackendStat {
-                        backend: backend.as_str().to_string(),
-                        count,
-                        duration_ms,
-                        error,
-                        note: None,
-                    });
-                }
-                RefreshMsg::AllDone => break,
+                    error,
+                    note: None,
+                });
             }
-        }
-        let _ = writer.flush();
-        drop(writer);
-
-        if do_refresh {
-            let mut packages: Vec<Package> = outcome.packages.values().cloned().collect();
-            // Preserve the previous snapshot for backends that failed, so a
-            // transient network problem does not wipe their cached data. Do
-            // not do that for a stale update cache: its rows predate a
-            // successful action and would keep showing updates that are gone.
-            let failed: HashSet<&str> = outcome
-                .stats
-                .iter()
-                .filter(|s| s.error.is_some())
-                .map(|s| s.backend.as_str())
-                .collect();
-            let keep_old = !failed.is_empty() && !(cache_was_stale && mode == Mode::Updates);
-            if keep_old {
-                for old in cache::load_packages(mode) {
-                    if failed.contains(old.backend.as_str()) {
-                        packages.push(old);
-                    }
-                }
-            }
-            match cache::write_cache_at(mode, &packages, &outcome.stats, &generation) {
-                Ok(_) => outcome.wrote_cache = true,
-                Err(err) => outcome.errors.push(format!("cache write: {err}")),
-            }
-
-            // The streamed list can only grow, so rows that disappeared from
-            // the fresh snapshot (for example packages we just updated) would
-            // stay visible forever. Replace fzf's input with the authoritative
-            // snapshot when that happened. Only reload data built under the
-            // current generation: a successful action may have superseded it.
-            let lines = cache::snapshot_lines(&packages, show_all);
-            let fresh: HashSet<&str> = lines.iter().map(String::as_str).collect();
-            let shown: HashSet<&str> = displayed.iter().map(String::as_str).collect();
-            if fresh != shown
-                && !closed_flag.load(Ordering::SeqCst)
-                && cache::generation() == generation
-            {
-                match cache::write_snapshot(&snapshot_path, &lines) {
-                    Ok(()) => {
-                        if let Some(socket) = &socket_path {
-                            let _ = post_reload(socket);
-                        }
-                        // fzf may have exited while we were writing. Nothing
-                        // can consume the snapshot then, so do not leave it
-                        // behind for the age-based pruner.
-                        if closed_flag.load(Ordering::SeqCst) {
-                            let _ = std::fs::remove_file(&snapshot_path);
-                        }
-                    }
-                    Err(err) => outcome.errors.push(format!("snapshot write: {err}")),
-                }
-            }
-        }
-
-        done_flag.store(true, Ordering::SeqCst);
-        outcome
-    });
-
-    // Read selections until fzf exits (user accepts, cancels or types no match).
-    let mut selected_lines = Vec::new();
-    let reader = BufReader::new(stdout);
-    for line in reader.lines() {
-        match line {
-            Ok(line) => selected_lines.push(line),
-            Err(_) => break,
+            RefreshMsg::AllDone => break,
         }
     }
-    let status = child.wait().map_err(|e| AppError::new(e.to_string()))?;
-    closed.store(true, Ordering::SeqCst);
+    let _ = writer.flush();
+    drop(writer);
 
-    let code = status.code().unwrap_or(130);
-    if code == 130 || code == 1 {
-        // The user cancelled: do not make them wait for slow backends.
-        if done.load(Ordering::SeqCst) {
-            let outcome = writer.join().unwrap_or(WriterOutcome {
-                packages: HashMap::new(),
-                stats: Vec::new(),
-                errors: Vec::new(),
-                wrote_cache: false,
-            });
-            cache::remove_session_file(&session_file_path);
-            return Ok(PickOutcome {
-                selected_keys: Vec::new(),
-                cancelled: true,
-                all_selected: false,
-                errors: outcome.errors,
-                packages: outcome.packages,
-                cache_written: outcome.wrote_cache,
-            });
+    if context.do_refresh {
+        let mut packages: Vec<Package> = outcome.packages.values().cloned().collect();
+        // Preserve the previous snapshot for backends that failed, so a
+        // transient network problem does not wipe their cached data. Do not do
+        // that for a stale update cache: its rows predate a successful action
+        // and would keep showing updates that are gone.
+        let failed: HashSet<&str> = outcome
+            .stats
+            .iter()
+            .filter(|stat| stat.error.is_some())
+            .map(|stat| stat.backend.as_str())
+            .collect();
+        let keep_old =
+            !failed.is_empty() && !(context.cache_was_stale && context.mode == Mode::Updates);
+        if keep_old {
+            for old in cache::load_packages(context.mode) {
+                if failed.contains(old.backend.as_str()) {
+                    packages.push(old);
+                }
+            }
         }
-        cache::remove_session_file(&session_file_path);
-        return Ok(PickOutcome {
-            selected_keys: Vec::new(),
-            cancelled: true,
-            all_selected: false,
-            errors: Vec::new(),
-            packages: HashMap::new(),
-            cache_written: false,
-        });
+        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &context.generation) {
+            Ok(_) => outcome.wrote_cache = true,
+            Err(err) => outcome.errors.push(format!("cache write: {err}")),
+        }
+
+        // The streamed list can only grow, so rows that disappeared from the
+        // fresh snapshot (for example packages we just updated) would stay
+        // visible forever. Replace fzf's input with the authoritative snapshot
+        // when that happened. Only reload data built under the current
+        // generation: a successful action may have superseded it.
+        let lines = cache::snapshot_lines(&packages, context.show_all);
+        let fresh: HashSet<&str> = lines.iter().map(String::as_str).collect();
+        let shown: HashSet<&str> = displayed.iter().map(String::as_str).collect();
+        if fresh != shown
+            && !context.closed.load(Ordering::SeqCst)
+            && cache::generation() == context.generation
+        {
+            match cache::write_snapshot(&context.snapshot_path, &lines) {
+                Ok(()) => {
+                    if let Some(socket) = &context.socket_path {
+                        let _ = post_reload(socket);
+                    }
+                    // fzf may have exited while we were writing. Nothing can
+                    // consume the snapshot then, so do not leave it behind for
+                    // the age-based pruner.
+                    if context.closed.load(Ordering::SeqCst) {
+                        let _ = std::fs::remove_file(&context.snapshot_path);
+                    }
+                }
+                Err(err) => outcome.errors.push(format!("snapshot write: {err}")),
+            }
+        }
     }
 
-    // Give the refresh a moment to persist its cache before we continue.
+    context.done.store(true, Ordering::SeqCst);
+    outcome
+}
+
+fn writer_if_done(
+    done: &AtomicBool,
+    writer: thread::JoinHandle<WriterOutcome>,
+) -> Option<WriterOutcome> {
+    done.load(Ordering::SeqCst)
+        .then(|| writer.join().unwrap_or_default())
+}
+
+fn cancelled_outcome(outcome: Option<WriterOutcome>) -> PickOutcome {
+    let outcome = outcome.unwrap_or_default();
+    PickOutcome {
+        selected_keys: Vec::new(),
+        cancelled: true,
+        all_selected: false,
+        errors: outcome.errors,
+        packages: outcome.packages,
+        cache_written: outcome.wrote_cache,
+    }
+}
+
+fn await_writer(
+    done: &AtomicBool,
+    writer: thread::JoinHandle<WriterOutcome>,
+    timeout_secs: u64,
+) -> WriterOutcome {
     let started = Instant::now();
-    let mut outcome = None;
-    while started.elapsed() < Duration::from_secs(options.refresh_timeout.max(1)) {
+    while started.elapsed() < Duration::from_secs(timeout_secs) {
         if done.load(Ordering::SeqCst) {
-            outcome = Some(writer.join().unwrap_or(WriterOutcome {
-                packages: HashMap::new(),
-                stats: Vec::new(),
-                errors: Vec::new(),
-                wrote_cache: false,
-            }));
-            break;
+            return writer.join().unwrap_or_default();
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let outcome = match outcome {
-        Some(outcome) => outcome,
-        None => {
-            // The refresh is still in flight. Resolve selections from the
-            // session/shard store and let the thread finish in the background.
-            WriterOutcome {
-                packages: HashMap::new(),
-                stats: Vec::new(),
-                errors: vec!["package cache refresh is still running".to_string()],
-                wrote_cache: false,
-            }
-        }
-    };
-    let _ = refresh_handle; // thread exits with the process if still running
-
-    cache::remove_session_file(&session_file_path);
-
-    if !status.success() {
-        return Err(AppError::new(format!(
-            "fzf exited with status {code}; an interactive terminal is required for the picker"
-        )));
+    WriterOutcome {
+        errors: vec!["package cache refresh is still running".to_string()],
+        ..WriterOutcome::default()
     }
+}
 
+fn parse_selection(lines: &[String]) -> (Vec<String>, bool) {
     let mut selected_keys = Vec::new();
     let mut all_selected = false;
     let mut seen = HashSet::new();
-    for line in selected_lines {
+    for line in lines {
         let Some((_, key)) = line.rsplit_once('\t') else {
             continue;
         };
@@ -431,19 +495,11 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
             selected_keys.push(key.to_string());
         }
     }
-
-    Ok(PickOutcome {
-        selected_keys,
-        cancelled: false,
-        all_selected,
-        errors: outcome.errors,
-        packages: outcome.packages,
-        cache_written: outcome.wrote_cache,
-    })
+    (selected_keys, all_selected)
 }
 
 /// Print a compact selection table used before the confirmation prompt.
-pub fn selection_table(packages: &[Package], action: crate::backend::Action) -> String {
+pub fn selection_table(packages: &[Package]) -> String {
     let color = color_enabled();
     let versions: Vec<String> = packages
         .iter()
@@ -489,7 +545,6 @@ pub fn selection_table(packages: &[Package], action: crate::backend::Action) -> 
             pad(&pkg.source_label(), source_width)
         ));
     }
-    let _ = action;
     out.trim_end().to_string()
 }
 
@@ -498,6 +553,20 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn selection_lines_are_deduplicated_and_flag_the_all_marker() {
+        let lines = vec![
+            "foo\tpacman:::foo".to_string(),
+            "foo\tpacman:::foo".to_string(),
+            "ALL\t__all__".to_string(),
+            "malformed".to_string(),
+            "empty\t".to_string(),
+        ];
+        let (keys, all) = parse_selection(&lines);
+        assert_eq!(keys, vec!["pacman:::foo"]);
+        assert!(all);
+    }
 
     #[test]
     fn reload_posts_the_fzf_action() {

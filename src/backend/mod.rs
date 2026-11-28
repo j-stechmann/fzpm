@@ -15,7 +15,7 @@ use std::time::Instant;
 use crate::cache::Mode;
 use crate::error::{AppError, Result};
 use crate::model::{BackendId, BackendStat, Package};
-use crate::util::{command_exists, env_flag};
+use crate::util::{command_exists, env_flag, run_capture};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -168,6 +168,29 @@ impl Plan {
             env: Vec::new(),
         }
     }
+
+    /// The plan itself must run as root and needs credentials primed.
+    pub fn requiring_root(mut self) -> Self {
+        self.sudo = true;
+        self.needs_auth = true;
+        self
+    }
+
+    /// The plan runs as the user but invokes sudo internally (AUR helpers).
+    pub fn requiring_auth(mut self) -> Self {
+        self.needs_auth = true;
+        self
+    }
+
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Whether running this plan may require sudo credentials.
+    pub fn needs_credentials(&self) -> bool {
+        self.sudo || self.needs_auth
+    }
 }
 
 pub trait Backend: Send + Sync {
@@ -223,40 +246,39 @@ pub struct Manager {
     pub config: Config,
 }
 
+/// Construct a backend when it is enabled and installed, then register it.
+fn register_backend<B, F>(
+    config: &Config,
+    id: BackendId,
+    make: F,
+    backends: &mut Vec<Arc<dyn Backend>>,
+) where
+    B: Backend + 'static,
+    F: FnOnce(Config) -> B,
+{
+    if !config.allows(&id) {
+        return;
+    }
+    let backend = make(config.clone());
+    if backend.is_available() {
+        backends.push(Arc::new(backend));
+    }
+}
+
 impl Manager {
     pub fn detect(config: Config) -> Self {
         let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
         let cfg = config.clone();
-        if cfg.allows(&BackendId::Pacman) {
-            let backend = pacman::Pacman::new(cfg.clone());
-            if backend.is_available() {
-                backends.push(Arc::new(backend));
-            }
-        }
-        if cfg.allows(&BackendId::Aur) {
-            let backend = aur::Aur::new(cfg.clone());
-            if backend.is_available() {
-                backends.push(Arc::new(backend));
-            }
-        }
-        if cfg.allows(&BackendId::Flatpak) {
-            let backend = flatpak::Flatpak::new(cfg.clone());
-            if backend.is_available() {
-                backends.push(Arc::new(backend));
-            }
-        }
-        if cfg.allows(&BackendId::Apt) {
-            let backend = apt::Apt::new(cfg.clone());
-            if backend.is_available() {
-                backends.push(Arc::new(backend));
-            }
-        }
-        if cfg.allows(&BackendId::Dnf) {
-            let backend = dnf::Dnf::new(cfg.clone());
-            if backend.is_available() {
-                backends.push(Arc::new(backend));
-            }
-        }
+        register_backend(&cfg, BackendId::Pacman, pacman::Pacman::new, &mut backends);
+        register_backend(&cfg, BackendId::Aur, aur::Aur::new, &mut backends);
+        register_backend(
+            &cfg,
+            BackendId::Flatpak,
+            flatpak::Flatpak::new,
+            &mut backends,
+        );
+        register_backend(&cfg, BackendId::Apt, apt::Apt::new, &mut backends);
+        register_backend(&cfg, BackendId::Dnf, dnf::Dnf::new, &mut backends);
         backends.sort_by_key(|b| b.id().priority());
         Self { backends, config }
     }
@@ -420,6 +442,30 @@ pub fn synthetic_package(backend: BackendId, name: &str, action: Action) -> Pack
         Action::Install => crate::model::Status::Available,
     };
     pkg
+}
+
+/// Run `program` and return its stdout, or a message that names the failed
+/// command and includes the manager's stderr.
+pub(crate) fn run_text(program: &str, args: &[&str]) -> std::result::Result<String, String> {
+    let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let output = run_capture(program, &owned).map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} {} failed: {}",
+            program,
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Sorted, de-duplicated package names for a backend plan.
+pub(crate) fn unique_names(packages: &[Package]) -> Vec<String> {
+    let mut names: Vec<String> = packages.iter().map(|pkg| pkg.name.clone()).collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::run_capture;
+use crate::util::{count_label, run_capture};
 
 pub struct Dnf {
     cfg: Config,
@@ -16,29 +16,18 @@ impl Dnf {
         Self { cfg }
     }
 
-    fn run(&self, args: &[&str]) -> std::result::Result<String, String> {
-        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let output = run_capture(&self.cfg.dnf_cmd, &owned).map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "{} {} failed: {}",
-                self.cfg.dnf_cmd,
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
     fn installed(&self) -> HashMap<String, String> {
         let mut map = HashMap::new();
-        if let Ok(output) = self.run(&[
-            "-q",
-            "repoquery",
-            "--installed",
-            "--qf",
-            "%{name}\t%{evr}\n",
-        ]) {
+        if let Ok(output) = super::run_text(
+            &self.cfg.dnf_cmd,
+            &[
+                "-q",
+                "repoquery",
+                "--installed",
+                "--qf",
+                "%{name}\t%{evr}\n",
+            ],
+        ) {
             map = parse_installed_map(&output);
         }
         map
@@ -52,15 +41,18 @@ impl Dnf {
         // `-C` makes an unprivileged dnf read the root/system cache instead of
         // a separate per-user cache. The system cache is what dnf-makecache or
         // our explicit `sudo dnf makecache --refresh` maintains.
-        let output = self.run(&[
-            "-q",
-            "-C",
-            "repoquery",
-            "--available",
-            "--latest-limit=1",
-            "--qf",
-            format,
-        ])?;
+        let output = super::run_text(
+            &self.cfg.dnf_cmd,
+            &[
+                "-q",
+                "-C",
+                "repoquery",
+                "--available",
+                "--latest-limit=1",
+                "--qf",
+                format,
+            ],
+        )?;
         let packages = parse_available_rows(&output, &installed);
         let count = packages.len();
         for pkg in packages {
@@ -70,13 +62,16 @@ impl Dnf {
     }
 
     fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        let output = self.run(&[
-            "-q",
-            "repoquery",
-            "--installed",
-            "--qf",
-            "%{name}\t%{evr}\t%{summary}\t%{size}\t%{url}\t%{license}\t%{arch}\n",
-        ])?;
+        let output = super::run_text(
+            &self.cfg.dnf_cmd,
+            &[
+                "-q",
+                "repoquery",
+                "--installed",
+                "--qf",
+                "%{name}\t%{evr}\t%{summary}\t%{size}\t%{url}\t%{license}\t%{arch}\n",
+            ],
+        )?;
         let packages = parse_installed_rows(&output);
         let count = packages.len();
         for pkg in packages {
@@ -231,9 +226,7 @@ impl Backend for Dnf {
         packages: &[Package],
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
-        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
-        names.sort();
-        names.dedup();
+        let names = super::unique_names(packages);
         let cmd = self.cfg.dnf_cmd.clone();
         let (label, sub, with_names, refresh) = match action {
             Action::Install => {
@@ -241,7 +234,10 @@ impl Backend for Dnf {
                     return Ok(Vec::new());
                 }
                 (
-                    format!("dnf — install {} package(s)", names.len()),
+                    format!(
+                        "dnf — install {}",
+                        count_label(names.len(), "package", "packages")
+                    ),
                     "install",
                     true,
                     true,
@@ -258,7 +254,10 @@ impl Backend for Dnf {
                     return Ok(Vec::new());
                 }
                 (
-                    format!("dnf — update {} package(s)", names.len()),
+                    format!(
+                        "dnf — update {}",
+                        count_label(names.len(), "package", "packages")
+                    ),
                     "upgrade",
                     true,
                     true,
@@ -269,7 +268,10 @@ impl Backend for Dnf {
                     return Ok(Vec::new());
                 }
                 (
-                    format!("dnf — remove {} package(s)", names.len()),
+                    format!(
+                        "dnf — remove {}",
+                        count_label(names.len(), "package", "packages")
+                    ),
                     "remove",
                     true,
                     false,
@@ -285,9 +287,7 @@ impl Backend for Dnf {
             argv.push("--".into());
             argv.extend(names);
         }
-        let mut plan = Plan::new(BackendId::Dnf, label, argv);
-        plan.sudo = true;
-        plan.needs_auth = true;
+        let plan = Plan::new(BackendId::Dnf, label, argv).requiring_root();
         Ok(vec![plan])
     }
 

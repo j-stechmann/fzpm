@@ -21,4 +21,5 @@ pub mod model;
 pub mod output;
 pub mod picker;
 pub mod preview;
+pub mod sudo;
 pub mod util;

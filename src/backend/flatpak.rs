@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::run_capture;
+use crate::util::count_label;
 
 pub struct Flatpak {
     cfg: Config,
@@ -22,32 +22,45 @@ pub struct InstalledApp {
     pub arch: String,
 }
 
+impl InstalledApp {
+    fn version_or_branch(&self) -> String {
+        if self.version.is_empty() {
+            self.branch.clone()
+        } else {
+            self.version.clone()
+        }
+    }
+
+    fn description(&self) -> String {
+        if self.name.is_empty() {
+            format!("Flatpak application ({})", self.branch)
+        } else {
+            format!("{} · {}", self.name, self.branch)
+        }
+    }
+
+    fn cache_key(&self) -> String {
+        format!(
+            "flatpak:{}:{}:{}:{}:{}",
+            self.origin, self.installation, self.application, self.branch, self.arch
+        )
+    }
+}
+
 impl Flatpak {
     pub fn new(cfg: Config) -> Self {
         Self { cfg }
     }
 
-    fn run(&self, args: &[&str]) -> std::result::Result<String, String> {
-        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let output = run_capture(&self.cfg.flatpak_cmd, &owned).map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "{} {} failed: {}",
-                self.cfg.flatpak_cmd,
-                args.join(" "),
-                stderr.trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
     fn installed_apps(&self) -> std::result::Result<Vec<InstalledApp>, String> {
-        let output = self.run(&[
-            "list",
-            "--app",
-            "--columns=application,name,version,origin,installation,branch,arch",
-        ])?;
+        let output = super::run_text(
+            &self.cfg.flatpak_cmd,
+            &[
+                "list",
+                "--app",
+                "--columns=application,name,version,origin,installation,branch,arch",
+            ],
+        )?;
         Ok(parse_installed_apps(&output))
     }
 
@@ -60,8 +73,122 @@ impl Flatpak {
         if updates_only {
             args.push("--updates");
         }
-        let output = self.run(&args)?;
+        let output = super::run_text(&self.cfg.flatpak_cmd, &args)?;
         Ok(parse_available_refs(&output))
+    }
+
+    fn installed_by_app(&self) -> std::result::Result<HashMap<String, Vec<InstalledApp>>, String> {
+        let mut by_app: HashMap<String, Vec<InstalledApp>> = HashMap::new();
+        for app in self.installed_apps()? {
+            by_app.entry(app.application.clone()).or_default().push(app);
+        }
+        Ok(by_app)
+    }
+
+    fn refs_by_app(
+        &self,
+        updates_only: bool,
+    ) -> std::result::Result<BTreeMap<String, Vec<AvailableRef>>, String> {
+        let mut by_app: BTreeMap<String, Vec<AvailableRef>> = BTreeMap::new();
+        for reference in self.available_refs(updates_only)? {
+            by_app
+                .entry(reference.application.clone())
+                .or_default()
+                .push(reference);
+        }
+        Ok(by_app)
+    }
+
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let installed = self.installed_by_app()?;
+
+        // The app ID is Flatpak's package identity. One cache row per app;
+        // remote/version resolution is left to Flatpak and is shown on demand
+        // with `flatpak search`.
+        let mut count = 0;
+        for (application, references) in self.refs_by_app(false)? {
+            let Some(reference) = references.first() else {
+                continue;
+            };
+            let mut pkg = make_package(reference, "", Status::Available, false);
+            pkg.repo.clear();
+            pkg.scope.clear();
+            pkg.version.clear();
+            pkg.key = format!("flatpak:::{}", application);
+            if let Some(app) = installed.get(&application).and_then(|apps| apps.first()) {
+                let version = app.version_or_branch();
+                pkg.status = Status::Installed;
+                pkg.version = version.clone();
+                pkg.installed_version = Some(version);
+            }
+            count += 1;
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let apps = self.installed_apps()?;
+        let count = apps.len();
+        for app in apps {
+            let version = app.version_or_branch();
+            let mut pkg = Package::new(
+                BackendId::Flatpak,
+                &app.origin,
+                &app.installation,
+                &app.application,
+                version.clone(),
+            );
+            pkg.status = Status::Installed;
+            pkg.installed_version = Some(version);
+            pkg.description = app.description();
+            pkg.arch = app.arch.clone();
+            pkg.key = app.cache_key();
+            pkg.extra.push(("App ID".into(), app.application.clone()));
+            pkg.extra.push(("Branch".into(), app.branch.clone()));
+            pkg.extra
+                .push(("Installation".into(), app.installation.clone()));
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let installed = self.installed_by_app()?;
+        let mut packages = Vec::new();
+        for (application, references) in self.refs_by_app(true)? {
+            let Some(reference) = references.first() else {
+                continue;
+            };
+            let Some(apps) = installed.get(&application) else {
+                continue;
+            };
+            for app in apps {
+                let from = app.version_or_branch();
+                let mut pkg = make_package(
+                    reference,
+                    &app.installation,
+                    Status::Upgrade { from: from.clone() },
+                    false,
+                );
+                pkg.key = format!(
+                    "flatpak:{}:{}:{}:{}:{}",
+                    reference.origin,
+                    app.installation,
+                    reference.application,
+                    reference.branch,
+                    reference.arch
+                );
+                pkg.installed_version = Some(from);
+                packages.push(pkg);
+            }
+        }
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let count = packages.len();
+        for pkg in packages {
+            sink(pkg);
+        }
+        Ok(count)
     }
 }
 
@@ -165,144 +292,9 @@ impl Backend for Flatpak {
         sink: &mut dyn FnMut(Package),
     ) -> std::result::Result<usize, String> {
         match mode {
-            Mode::Available => {
-                let installed = self.installed_apps().unwrap_or_default();
-                let installed_map: HashMap<&str, Vec<&InstalledApp>> = {
-                    let mut map: HashMap<&str, Vec<&InstalledApp>> = HashMap::new();
-                    for app in &installed {
-                        map.entry(app.application.as_str()).or_default().push(app);
-                    }
-                    map
-                };
-
-                // The app ID is Flatpak's package identity. One cache row per
-                // app; remote/version resolution is left to Flatpak and is
-                // shown on demand with `flatpak search`.
-                let mut by_app: BTreeMap<String, Vec<AvailableRef>> = BTreeMap::new();
-                for reference in self.available_refs(false)? {
-                    by_app
-                        .entry(reference.application.clone())
-                        .or_default()
-                        .push(reference);
-                }
-
-                let mut count = 0;
-                for (application, refs) in by_app {
-                    let Some(reference) = refs.first() else {
-                        continue;
-                    };
-                    let mut pkg = make_package(reference, "", Status::Available, false);
-                    pkg.repo.clear();
-                    pkg.scope.clear();
-                    pkg.version.clear();
-                    pkg.key = format!("flatpak:::{}", application);
-                    if let Some(entries) = installed_map.get(application.as_str()) {
-                        let entry = entries.first().expect("installed entry");
-                        let installed_version = if entry.version.is_empty() {
-                            entry.branch.clone()
-                        } else {
-                            entry.version.clone()
-                        };
-                        pkg.status = Status::Installed;
-                        pkg.version = installed_version.clone();
-                        pkg.installed_version = Some(installed_version);
-                    }
-                    count += 1;
-                    sink(pkg);
-                }
-                Ok(count)
-            }
-            Mode::Installed => {
-                let apps = self.installed_apps()?;
-                let count = apps.len();
-                for app in apps {
-                    let version = if app.version.is_empty() {
-                        app.branch.clone()
-                    } else {
-                        app.version.clone()
-                    };
-                    let mut pkg = Package::new(
-                        BackendId::Flatpak,
-                        &app.origin,
-                        &app.installation,
-                        &app.application,
-                        version.clone(),
-                    );
-                    pkg.status = Status::Installed;
-                    pkg.installed_version = Some(version);
-                    pkg.description = if app.name.is_empty() {
-                        format!("Flatpak application ({})", app.branch)
-                    } else {
-                        format!("{} · {}", app.name, app.branch)
-                    };
-                    pkg.arch = app.arch.clone();
-                    pkg.key = format!(
-                        "flatpak:{}:{}:{}:{}:{}",
-                        app.origin, app.installation, app.application, app.branch, app.arch
-                    );
-                    pkg.extra.push(("App ID".into(), app.application.clone()));
-                    pkg.extra.push(("Branch".into(), app.branch.clone()));
-                    pkg.extra
-                        .push(("Installation".into(), app.installation.clone()));
-                    sink(pkg);
-                }
-                Ok(count)
-            }
-            Mode::Updates => {
-                let installed = self.installed_apps()?;
-                let installed_map: HashMap<&str, Vec<&InstalledApp>> = {
-                    let mut map: HashMap<&str, Vec<&InstalledApp>> = HashMap::new();
-                    for app in &installed {
-                        map.entry(app.application.as_str()).or_default().push(app);
-                    }
-                    map
-                };
-                let mut by_app: BTreeMap<String, Vec<AvailableRef>> = BTreeMap::new();
-                for reference in self.available_refs(true)? {
-                    by_app
-                        .entry(reference.application.clone())
-                        .or_default()
-                        .push(reference);
-                }
-                let mut packages = Vec::new();
-                for (application, refs) in by_app {
-                    let Some(reference) = refs.first() else {
-                        continue;
-                    };
-                    let Some(apps) = installed_map.get(application.as_str()) else {
-                        continue;
-                    };
-                    for app in apps {
-                        let from = if app.version.is_empty() {
-                            app.branch.clone()
-                        } else {
-                            app.version.clone()
-                        };
-                        let mut pkg = make_package(
-                            reference,
-                            &app.installation,
-                            Status::Upgrade { from: from.clone() },
-                            false,
-                        );
-                        pkg.key = format!(
-                            "flatpak:{}:{}:{}:{}:{}",
-                            reference.origin,
-                            app.installation,
-                            reference.application,
-                            reference.branch,
-                            reference.arch
-                        );
-                        pkg.installed_version = Some(from);
-                        packages.push(pkg);
-                    }
-                }
-                packages.sort_by(|a, b| a.name.cmp(&b.name));
-                let count = packages.len();
-                for pkg in packages {
-                    sink(pkg);
-                }
-                Ok(count)
-            }
+            Mode::Available => self.list_available(sink),
+            Mode::Installed => self.list_installed(sink),
+            Mode::Updates => self.list_updates(sink),
         }
     }
 
@@ -319,12 +311,10 @@ impl Backend for Flatpak {
         // Group by installation scope.
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for pkg in packages {
-            let scope = if pkg.scope.is_empty() {
-                "system".to_string()
-            } else {
-                pkg.scope.clone()
-            };
-            groups.entry(scope).or_default().push(pkg.name.clone());
+            groups
+                .entry(scope_of(pkg).to_string())
+                .or_default()
+                .push(pkg.name.clone());
         }
 
         let mut plans = Vec::new();
@@ -340,17 +330,10 @@ impl Backend for Flatpak {
                 Action::Install => {
                     // Preserve origins where known; flatpak accepts a remote
                     // only when it is followed by refs.
-                    let origins: HashSet<String> = packages
+                    let origins: HashSet<&str> = packages
                         .iter()
-                        .filter(|p| {
-                            let s = if p.scope.is_empty() {
-                                "system"
-                            } else {
-                                &p.scope
-                            };
-                            s == scope
-                        })
-                        .map(|p| p.repo.clone())
+                        .filter(|pkg| scope_of(pkg) == scope)
+                        .map(|pkg| pkg.repo.as_str())
                         .collect();
                     let mut argv = vec![
                         cmd.clone(),
@@ -363,11 +346,14 @@ impl Backend for Flatpak {
                         && let Some(origin) = origins.iter().next()
                         && !origin.is_empty()
                     {
-                        argv.push(origin.clone());
+                        argv.push((*origin).to_string());
                     }
                     argv.extend(names.clone());
                     (
-                        format!("flatpak — install {} app(s) ({scope})", names.len()),
+                        format!(
+                            "flatpak — install {} ({scope})",
+                            count_label(names.len(), "app", "apps")
+                        ),
                         argv,
                     )
                 }
@@ -391,7 +377,10 @@ impl Backend for Flatpak {
                     ];
                     argv.extend(names.clone());
                     (
-                        format!("flatpak — update {} app(s) ({scope})", names.len()),
+                        format!(
+                            "flatpak — update {} ({scope})",
+                            count_label(names.len(), "app", "apps")
+                        ),
                         argv,
                     )
                 }
@@ -405,16 +394,28 @@ impl Backend for Flatpak {
                     ];
                     argv.extend(names.clone());
                     (
-                        format!("flatpak — remove {} app(s) ({scope})", names.len()),
+                        format!(
+                            "flatpak — remove {} ({scope})",
+                            count_label(names.len(), "app", "apps")
+                        ),
                         argv,
                     )
                 }
             };
             let mut plan = Plan::new(BackendId::Flatpak, label, argv);
-            plan.sudo = scope != "user";
-            plan.needs_auth = plan.sudo;
+            if scope != "user" {
+                plan = plan.requiring_root();
+            }
             plans.push(plan);
         }
         Ok(plans)
+    }
+}
+
+fn scope_of(pkg: &Package) -> &str {
+    if pkg.scope.is_empty() {
+        "system"
+    } else {
+        &pkg.scope
     }
 }

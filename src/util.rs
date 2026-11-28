@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{AppError, Result};
 
-/// Write a line to stdout, ignoring a closed pipe (e.g. `fzpm list | head`).
 pub fn parse_mode_name(value: &str) -> Option<crate::cache::Mode> {
     match value {
         "available" => Some(crate::cache::Mode::Available),
@@ -18,7 +17,12 @@ pub fn parse_mode_name(value: &str) -> Option<crate::cache::Mode> {
     }
 }
 
-/// Write to stdout, ignoring a closed pipe.
+/// Render a count with the correct noun form, e.g. `1 package`, `2 packages`.
+pub fn count_label(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+/// Write to stdout, ignoring a closed pipe (e.g. `fzpm list | head`).
 pub fn safe_print(value: &str) {
     use std::io::Write;
     let stdout = std::io::stdout();
@@ -306,6 +310,13 @@ mod extra_tests {
         let _ = is_root();
         let _ = home_dir();
         let _ = env_flag("FZPM_DEFINITELY_NOT_SET");
+    }
+
+    #[test]
+    fn count_labels_use_the_singular_only_for_one() {
+        assert_eq!(count_label(0, "package", "packages"), "0 packages");
+        assert_eq!(count_label(1, "package", "packages"), "1 package");
+        assert_eq!(count_label(2, "package", "packages"), "2 packages");
     }
 
     #[test]

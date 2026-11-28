@@ -9,7 +9,7 @@ use std::io::Read;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::run_capture;
+use crate::util::{count_label, run_capture};
 
 pub struct Apt {
     cfg: Config,
@@ -253,16 +253,17 @@ impl Backend for Apt {
         packages: &[Package],
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
-        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
-        names.sort();
-        names.dedup();
+        let names = super::unique_names(packages);
         let (label, args, refresh_first): (String, Vec<&str>, bool) = match action {
             Action::Install => {
                 if names.is_empty() {
                     return Ok(Vec::new());
                 }
                 (
-                    format!("apt — install {} package(s)", names.len()),
+                    format!(
+                        "apt — install {}",
+                        count_label(names.len(), "package", "packages")
+                    ),
                     vec!["install", "-y"],
                     true,
                 )
@@ -277,7 +278,10 @@ impl Backend for Apt {
                     return Ok(Vec::new());
                 }
                 (
-                    format!("apt — update {} package(s)", names.len()),
+                    format!(
+                        "apt — update {}",
+                        count_label(names.len(), "package", "packages")
+                    ),
                     vec!["install", "-y", "--only-upgrade"],
                     true,
                 )
@@ -287,7 +291,10 @@ impl Backend for Apt {
                     return Ok(Vec::new());
                 }
                 (
-                    format!("apt — remove {} package(s)", names.len()),
+                    format!(
+                        "apt — remove {}",
+                        count_label(names.len(), "package", "packages")
+                    ),
                     vec!["remove", "-y"],
                     false,
                 )
@@ -299,18 +306,16 @@ impl Backend for Apt {
             // apt-get does not refresh the package lists by itself. Since the
             // action already needs root, fetch fresh indexes before resolving
             // the install/upgrade.
-            let mut plan = Plan::new(
-                BackendId::Apt,
-                "apt — refresh package metadata",
-                self.apt_args(&["update"], &[]),
+            plans.push(
+                Plan::new(
+                    BackendId::Apt,
+                    "apt — refresh package metadata",
+                    self.apt_args(&["update"], &[]),
+                )
+                .with_env("DEBIAN_FRONTEND", "noninteractive")
+                .with_env("APT_LISTCHANGES_FRONTEND", "none")
+                .requiring_root(),
             );
-            plan.env
-                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
-            plan.env
-                .push(("APT_LISTCHANGES_FRONTEND".into(), "none".into()));
-            plan.sudo = true;
-            plan.needs_auth = true;
-            plans.push(plan);
         }
         // `upgrade` already means every upgradable package. Passing the rows
         // that happened to be cached would miss updates discovered by the
@@ -320,15 +325,12 @@ impl Backend for Apt {
         } else {
             &names
         };
-        let argv = self.apt_args(&args, plan_names);
-        let mut plan = Plan::new(BackendId::Apt, label, argv);
-        plan.env
-            .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
-        plan.env
-            .push(("APT_LISTCHANGES_FRONTEND".into(), "none".into()));
-        plan.sudo = true;
-        plan.needs_auth = true;
-        plans.push(plan);
+        plans.push(
+            Plan::new(BackendId::Apt, label, self.apt_args(&args, plan_names))
+                .with_env("DEBIAN_FRONTEND", "noninteractive")
+                .with_env("APT_LISTCHANGES_FRONTEND", "none")
+                .requiring_root(),
+        );
         Ok(plans)
     }
 

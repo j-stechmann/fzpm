@@ -416,7 +416,13 @@ src/
   main.rs        clap entry point, command dispatch, exit codes
   lib.rs         library entry point shared by the binary, tests and fuzzers
   cli.rs         command-line interface definitions
-  flow.rs        install/update/remove orchestration, confirmation, sudo, execution
+  flow.rs        install/update/remove orchestration and confirmation
+  flow/
+    commands.rs  non-interactive list/search/cache commands
+    refresh.rs   cache rebuild and root-refresh policy
+    details.rs   manager queries used by the confirmation table
+    report.rs    JSON action result objects
+  sudo.rs        shared sudo authentication policy
   picker.rs      fzf launch, live streaming writer, selection table
   preview.rs     raw package-manager stanza preview
   cache.rs       atomic cache index/record store, session index, lookups
