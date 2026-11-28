@@ -184,6 +184,14 @@ impl TestEnv {
 case "$1" in
   -Slq) cat "$FZPM_TEST_SL" 2>/dev/null; exit 0 ;;
   -Sp|-Si) exit 0 ;;
+  -Sii)
+    printf 'Repository      : extra\nName            : %s\nVersion         : 0.0-1\nDescription     : fake pacman stanza\nDepends On      : glibc\n' "$2"
+    exit 0
+    ;;
+  -Qi)
+    printf 'Name            : %s\nVersion         : 0.0-1\nInstalled Size  : 1.00 MiB\n' "$2"
+    exit 0
+    ;;
   -Qu) cat "$FZPM_TEST_QU" 2>/dev/null; exit 0 ;;
 esac
 echo "pacman $*" >> "$FZPM_TEST_LOG"
@@ -241,7 +249,6 @@ exit 0
             .env("FZPM_BACKENDS", "pacman")
             .env("FZPM_PACMAN_CMD", self.bin.join("pacman"))
             .env("FZPM_NO_SUDO", "1")
-            .env("FZPM_NO_NETWORK", "1")
             .env("FZPM_TEST_LOG", &self.log)
             .env("NO_COLOR", "1")
             .env(

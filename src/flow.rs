@@ -221,15 +221,8 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         }
     }
 
-    let (prompt, header_extra) = match action {
-        Action::Install => ("install ❯ ".to_string(), String::new()),
-        Action::Update => ("update ❯ ".to_string(), String::new()),
-        Action::Remove => ("remove ❯ ".to_string(), String::new()),
-    };
     let options = PickerOptions {
         mode,
-        prompt,
-        header_extra,
         show_all: mode == Mode::Updates,
         refresh: !refreshed && !app.opts.no_refresh,
         refresh_timeout: app.opts.refresh_timeout,

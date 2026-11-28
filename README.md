@@ -26,10 +26,10 @@ $ fzpm remove           # pick installed packages, confirm, remove
    app IDs from `remote-ls`/`--updates`, `apt list`, `dnf repoquery
    --latest-limit=1`/`check-update`). The cache stores one row per package
    identity per manager; fzpm does not deduplicate, choose a repository/remote,
-   or compare versions itself. The info card asks the manager for the resolved
-   package (`pacman -Sp` + the matching `pacman -Si` stanza, AUR metadata,
-   `flatpak search`), and the install command lets the manager resolve.
-   Different package managers remain separate.
+   or compare versions itself. The preview runs the manager's own info command
+   (`pacman -Sii`, `<helper> -Siia`, `flatpak search`, `apt show`, `dnf info`),
+   so the manager decides what is shown, and the install command lets the
+   manager resolve. Different package managers remain separate.
 
 ## Requirements
 
@@ -108,25 +108,28 @@ Pressing `ESC` cancels the picker and prints the corresponding
 ## How the picker works
 
 - Each cache line is `name<TAB>key`. The picker list shows **only the package
-  name**; versions, repositories, descriptions, dependency data and the
-  installed marker are all in the preview card. fzf is launched with
+  name**; versions, repositories, descriptions and dependency data are in the
+  preview, which shows the package manager's own stanza. fzf is launched with
   `--with-nth=1` and `--nth=1`, so the displayed name is also the only search
   field.
   `--tiebreak=begin,index` prefers prefix matches and then the alphabetical
   input order; it deliberately avoids `length`, which would rank by the whole
   line and push exact names down. The key stays hidden in the second field and
   resolves the package identity. The cache holds one row per package name (or
-  flatpak app ID); the preview asks the manager which package it would use
-  (`pacman -Sp`) and shows that exact stanza. Entries from different package
-  managers remain separate.
+  flatpak app ID). Entries from different package managers remain separate.
 - Matching is **package-name only** in both the picker and `fzpm search`.
   `neo` finds names containing it; fzf users can still type `^neo` for a prefix
   match, `'neovim` for an exact name or `neovim$` for a suffix.
-- The preview is `fzpm __preview <key>` (field 2). It asks the manager for the
-  resolved package: pacman runs `pacman -Sp <name>` and then prints the
-  matching `pacman -Si` stanza; AUR entries are enriched from the AUR RPC;
-  flatpak runs `flatpak search <app>` and shows the manager's row. The base
-  card appears immediately; enrichment follows.
+- The picker follows the omarchy picker layout: it uses fzf's full-screen
+  default (no `--height`), the preview sits **below** the list
+  (`--preview-window=down:65%:wrap`) with a bottom key-hint label, and fzf
+  receives **no `--color` option**, so pointer, marker, prompt and list colors
+  come from `FZF_DEFAULT_OPTS`/`fzf` config and the terminal theme.
+- The preview is `fzpm __preview <key>` (field 2). It runs the backend's info
+  command and prints the output verbatim: `pacman -Sii <name>` for pacman,
+  `<helper> -Siia <name>` for the AUR, `flatpak search <app>`, `apt show <name>`
+  and `dnf info <name>`. The remove picker uses the installed stanza instead
+  (`pacman -Qi` / `<helper> -Qi`). fzpm does not build or colorize the card.
 - Cached lines are written to fzf before the network/backends are touched. New
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final
@@ -134,19 +137,19 @@ Pressing `ESC` cancels the picker and prints the corresponding
 - The cache is a copy of the backends' package identities and applies no
   deduplication or repository/version resolution itself. Backends store
   `pacman -Slq` names, `paru -Sl` names, flatpak app IDs, `apt list` candidates
-  and dnf's latest rows. The info card asks the manager for the resolved
-  package.
+  and dnf's latest rows. The preview asks the manager for its own details.
 
 Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
-`Ctrl-A` select all, `Ctrl-D` deselect all, `Ctrl-/` toggle the preview.
+`ALT-P` toggle the preview, `ALT-K`/`ALT-J` scroll the preview,
+`ALT-U`/`ALT-D` scroll the preview by half a page.
 
 ## Backends
 
 | Backend | Data source | Non-interactive action |
 | --- | --- | --- |
-| pacman | `pacman -Slq` package names and `pacman -Qu` updates; `pacman -Sp` + matching `pacman -Si` stanza for the info card | `pacman -S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
+| pacman | `pacman -Slq` package names and `pacman -Qu` updates; `pacman -Sii` for the preview stanza | `pacman -S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
 | AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
-| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the info card | `flatpak install -y --noninteractive [--system|--user]`, `update`, `uninstall` |
+| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the preview | `flatpak install -y --noninteractive [--system|--user]`, `update`, `uninstall` |
 | apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get install/remove -y`, `apt-get upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
 | dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf install/remove/upgrade -y` |
 
@@ -161,8 +164,8 @@ Backend details that matter for correctness:
 - pacman is asked for its package names (`pacman -Slq`) and its update set
   (`pacman -Qu`). The cache holds one row per name; fzpm does not apply
   repository precedence, repository-row deduplication, or version comparison.
-  For the card and confirmation table, `pacman -Sp <name>` returns the exact
-  package pacman would install, and the matching `pacman -Si` stanza is shown.
+  The confirmation table uses `pacman -Sp <name>` to show what pacman would
+  install, while the preview shows pacman's own `pacman -Sii <name>` stanza.
   `pacman -S <name>` performs the same resolution at install time.
 - AUR helpers must run as the user (they invoke sudo for the install phase), so
   fzpm never wraps `paru`/`yay` in sudo. It primes sudo once and passes
@@ -176,8 +179,9 @@ Backend details that matter for correctness:
   remain distinct for removal.
 - apt uses `apt list` to obtain the candidate version, so pinning and suite
   priorities are left to apt; the package metadata comes from the parsed
-  `Packages` files. dnf uses `repoquery --latest-limit=1` and the authoritative
-  `dnf check-update` output. Neither backend performs a local version
+  `Packages` files. Its preview is `apt show <name>`. dnf uses
+  `repoquery --latest-limit=1` and the authoritative `dnf check-update` output;
+  its preview is `dnf info <name>`. Neither backend performs a local version
   comparison. dnf/Copr repository selection stays with dnf.
 - The AUR `-Qua` command exits with status 1 when there are no AUR updates; that
   is treated as "no updates", not as an error.
@@ -196,7 +200,6 @@ $XDG_CACHE_HOME/fzpm/v8/
   installed/…                # same layout, installed-only view
   updates/…                  # same layout, updatable-only view
   session-<pid>.tsv          # live entries for previews during a run
-  aur-info/*.json            # lazily cached AUR RPC responses
 ```
 
 - Index and record files are written atomically (temp file + rename), so a crash
@@ -314,13 +317,12 @@ and the sudo prefix.
 | `FZPM_DNF_CMD` | dnf executable (default `dnf`) |
 | `FZPM_FZF_CMD` | fzf executable (default `fzf`; also used by tests) |
 | `FZPM_NO_SUDO` | Set to `1` to disable sudo handling |
-| `FZPM_NO_NETWORK` | Set to `1` to skip lazy AUR metadata lookups |
 | `FZPM_SESSION_INDEX` | Internal: live session records used by the preview process |
 | `FZPM_PICKER_MODE` | Internal: which cache mode the picker is showing (used for previews) |
 
-The AUR metadata lookup is the only network operation fzpm performs itself. It
-uses `curl --max-time 3` against the public AUR RPC when previewing an AUR
-package and caches the response; set `FZPM_NO_NETWORK=1` to disable it.
+fzpm performs no network operations itself. Previews and actions run the
+package manager's own commands, so any network access (repository syncs, AUR
+lookups, Flatpak remotes) is done by that manager.
 
 ## Source layout
 
@@ -330,7 +332,7 @@ src/
   cli.rs         command-line interface definitions
   flow.rs        install/update/remove orchestration, confirmation, sudo, execution
   picker.rs      fzf launch, live streaming writer, selection table
-  preview.rs     full info card, AUR/flatpak lazy enrichment
+  preview.rs     raw package-manager stanza preview
   cache.rs       atomic cache index/record store, session index, lookups
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/
@@ -364,11 +366,12 @@ the confirmation flows.
 
 Covered end to end:
 
-- pacman names come from `pacman -Slq`; one row per name, and `pacman -Sp` +
-  the matching `pacman -Si` stanza show the manager's resolved package;
+- pacman names come from `pacman -Slq`; one row per name, and the preview shows
+  the manager's own `pacman -Sii` stanza (`-Qi` for remove);
 - pacman updates come from `pacman -Qu`; the manager's answer wins over the
   local sync DBs;
-- the AUR list is used as given, and `aur:<name>` forces the AUR build;
+- the AUR list is used as given, `aur:<name>` forces the AUR build, and the
+  preview runs the helper's `-Siia` stanza;
 - the apt and dnf backends use their native candidate/update queries;
 - install dry-run does not execute anything;
 - install executes `pacman -S --needed --noconfirm -- <pkg>`;
@@ -385,6 +388,8 @@ Covered end to end:
   "extra" (such as `extra-cmake-modules`), not every package in the extra
   repository; description-only text such as "Fork of Vim" returns nothing.
   `fzpm search` applies the same field rule;
+- the picker uses the omarchy layout (preview below at 65%, bottom key-hint
+  label) and passes no `--color`, so it inherits the fzf/terminal theme;
 - exact names rank first: with `--tiebreak=begin,index`, `discord` is the first
   result ahead of `discord-account-manager-git` and other fuzzy matches (a
   regression test covers this);
@@ -411,9 +416,9 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
   Selecting a single pacman update is still a partial upgrade, and pacman's
   output may warn about it. Use `fzpm update --all` for a full upgrade.
 - `pacman -R` removes only the selected packages, not orphaned dependencies.
-- AUR packages have no local version/description index; the info card fetches
-  them lazily from the AUR RPC. Without network access it shows the fields that
-  are known locally.
+- AUR packages have no local version/description index; the preview runs the
+  AUR helper's `-Siia` (and therefore needs the network the helper needs).
+  Without a helper or network access it prints the AUR package URL instead.
 - apt and dnf are covered by fixture-based tests; real apt/dnf behavior is
   delegated to those managers. Flatpak system operations need root.
 - Within one package manager there is one row per package identity. A name can

@@ -76,10 +76,6 @@ pub fn session_path() -> PathBuf {
     root().join(format!("session-{}.tsv", std::process::id()))
 }
 
-pub fn aur_info_dir() -> PathBuf {
-    cache_root().join("aur-info")
-}
-
 pub fn has_index(mode: Mode) -> bool {
     index_path(mode).is_file()
 }

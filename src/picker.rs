@@ -17,8 +17,6 @@ use crate::util::{cache_root, color_enabled, pad, shell_quote};
 
 pub struct PickerOptions {
     pub mode: Mode,
-    pub prompt: String,
-    pub header_extra: String,
     pub show_all: bool,
     pub refresh: bool,
     pub refresh_timeout: u64,
@@ -45,26 +43,6 @@ fn fzf_binary() -> String {
     std::env::var("FZPM_FZF_CMD").unwrap_or_else(|_| "fzf".to_string())
 }
 
-fn header(mode: Mode, extra: &str) -> String {
-    let age = match cache::cache_age_seconds(mode) {
-        Some(0..=59) => "just now".to_string(),
-        Some(seconds) => format!("{}s ago", seconds),
-        None => "unknown".to_string(),
-    };
-    let mut parts = vec![
-        format!("cache {age}"),
-        "matches package names".to_string(),
-        "TAB select".to_string(),
-        "ENTER confirm".to_string(),
-        "ESC cancel".to_string(),
-        "ctrl-/ preview".to_string(),
-    ];
-    if !extra.is_empty() {
-        parts.insert(0, extra.to_string());
-    }
-    parts.join("  ·  ")
-}
-
 pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     let cached = cache::load_index(options.mode);
     let cached_keys: HashSet<String> = cached.iter().map(|e| e.key.clone()).collect();
@@ -77,7 +55,6 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .unwrap_or_else(|_| "fzpm".to_string());
     let preview_cmd = format!("{} __preview {{2}}", shell_quote(&exe));
 
-    let header_text = header(options.mode, &options.header_extra);
     let mut command = Command::new(fzf_binary());
     command
         .arg("--multi")
@@ -85,25 +62,14 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .arg("--with-nth=1")
         .arg("--nth=1")
         .arg("--tiebreak=begin,index")
-        .arg("--layout=reverse")
-        .arg("--height=100%")
-        .arg("--prompt")
-        .arg(&options.prompt)
-        .arg("--pointer=▸")
-        .arg("--marker=✓")
-        .arg("--info=inline-right")
-        .arg("--header")
-        .arg(&header_text)
-        .arg("--header-first")
         .arg("--preview")
         .arg(&preview_cmd)
-        .arg("--preview-window=right:58%:wrap")
-        .arg("--preview-border=left")
-        .arg("--bind=ctrl-a:select-all,ctrl-d:deselect-all,ctrl-/:toggle-preview")
-        .arg("--bind=tab:toggle+down")
-        .arg("--ellipsis=…")
-        .arg("--scrollbar=▐")
-        .arg("--color=header:dim,info:dim,prompt:cyan")
+        .arg("--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select")
+        .arg("--preview-label-pos=bottom")
+        .arg("--preview-window=down:65%:wrap")
+        .arg("--bind=alt-p:toggle-preview")
+        .arg("--bind=alt-d:preview-half-page-down,alt-u:preview-half-page-up")
+        .arg("--bind=alt-k:preview-up,alt-j:preview-down")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

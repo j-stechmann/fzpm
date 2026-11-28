@@ -48,8 +48,20 @@ fn pacman_names_and_variants_come_from_the_manager() {
     let preview = env.run(&["__preview", "pacman:::neovim"]);
     assert_success(&preview);
     let text = stdout(&preview);
-    assert!(text.contains("Fork of Vim (core build)"), "{text}");
-    assert!(text.contains("glibc"), "{text}");
+    assert!(text.contains("Name            : neovim"), "{text}");
+    assert!(text.contains("Depends On      : glibc"), "{text}");
+    assert!(text.contains("fake pacman stanza"), "{text}");
+
+    let installed_preview = env.run_with_env(
+        &["__preview", "pacman:::neovim"],
+        &[("FZPM_PICKER_MODE", "installed")],
+    );
+    assert_success(&installed_preview);
+    let installed_text = stdout(&installed_preview);
+    assert!(
+        installed_text.contains("Installed Size  : 1.00 MiB"),
+        "{installed_text}"
+    );
 
     let dry = env.run(&["--yes", "--dry-run", "install", "neovim"]);
     assert_success(&dry);
@@ -76,9 +88,11 @@ fn aur_list_is_used_as_given() {
     let aur = env.script(
         "paru",
         r#"#!/bin/sh
+echo "paru $*" >> "$FZPM_TEST_LOG"
 case "$1" in
   -Sl) printf 'aur foo 1.0\naur aur-only 1.0\n' ;;
   -Qua) exit 1 ;;
+  -Siia) printf 'Name : %s\nVersion : 1.0\n' "$2" ;;
 esac
 exit 0
 "#,
@@ -116,6 +130,17 @@ exit 0
         stdout(&forced).contains("paru -S --sudoloop --aur --needed --noconfirm -- foo"),
         "stdout:\n{}",
         stdout(&forced)
+    );
+
+    env.clear_log();
+    let preview = env.run_with_env(&["__preview", "aur:aur::aur-only"], &backends);
+    assert_success(&preview);
+    let text = stdout(&preview);
+    assert!(text.contains("Name : aur-only"), "{text}");
+    assert!(
+        env.log_contents().contains("paru -Siia aur-only"),
+        "the AUR preview must use the helper's own stanza: {}",
+        env.log_contents()
     );
 }
 
@@ -376,6 +401,26 @@ fn picker_launches_instantly_and_streams_late_results() {
             && log.contains("--with-nth=1")
             && log.contains("__preview {2}"),
         "fzf must show/search only the name and preview field 2: {log}"
+    );
+    assert!(
+        log.contains("--preview-window=down:65%:wrap")
+            && log.contains(
+                "--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
+            )
+            && log.contains("--preview-label-pos=bottom")
+            && log.contains("--bind=alt-p:toggle-preview")
+            && log.contains("--bind=alt-k:preview-up,alt-j:preview-down"),
+        "fzf must use the omarchy picker layout: {log}"
+    );
+    assert!(
+        !log.contains("--color")
+            && !log.contains("--header")
+            && !log.contains("--prompt")
+            && !log.contains("--height")
+            && !log.contains("--layout")
+            && !log.contains("--border")
+            && !log.contains("--info"),
+        "fzf must inherit colors and chrome from the terminal/fzf theme: {log}"
     );
 
     let input = fs::read_to_string(&input_path).unwrap();
@@ -766,6 +811,7 @@ case "$1" in
     esac
     ;;
   list) printf 'org.example.App\tExample\t1.0\tflathub\tsystem\tstable\tx86_64\n' ;;
+  search) printf 'org.example.App\tExample\t1.0\tstable\tflathub\n' ;;
 esac
 exit 0
 "#,
@@ -868,6 +914,7 @@ fn apt_backend_reads_lists_and_status_and_plans_actions() {
 echo "apt $*" >> "$FZPM_TEST_LOG"
 case "$*" in
   *--upgradable*) echo "foo/trixie 2.0 amd64 [upgradable from: 1.0]" ;;
+  show*) printf 'Package: foo\nVersion: 2.0\nDescription: A test package\nHomepage: https://example.com/foo\nArchitecture: amd64\nMaintainer: Test <test@example.com>\n' ;;
   *) echo "Listing..."; echo "foo/trixie 2.0 amd64"; echo "bar/trixie 1.0 amd64" ;;
 esac
 exit 0
@@ -916,10 +963,9 @@ exit 0
     let preview = env.run_with_env(&["__preview", "apt:trixie::foo"], &extra);
     assert_success(&preview);
     let text = stdout(&preview);
-    assert!(text.contains("Component:"), "{text}");
-    assert!(text.contains("main"), "{text}");
-    assert!(text.contains("Also available in"), "{text}");
-    assert!(text.contains("1.5"), "{text}");
+    assert!(text.contains("Package: foo"), "{text}");
+    assert!(text.contains("Version: 2.0"), "{text}");
+    assert!(text.contains("A test package"), "{text}");
 
     env.clear_log();
     let install = env.run_with_env(&["--yes", "install", "foo"], &extra);

@@ -75,24 +75,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-pub fn human_size(bytes: u64) -> String {
-    if bytes == 0 {
-        return "-".to_string();
-    }
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut idx = 0;
-    while value >= 1024.0 && idx + 1 < UNITS.len() {
-        value /= 1024.0;
-        idx += 1;
-    }
-    if idx == 0 {
-        format!("{} {}", bytes, UNITS[idx])
-    } else {
-        format!("{:.1} {}", value, UNITS[idx])
-    }
-}
-
 /// Replace characters that would break the tab/newline separated cache format.
 pub fn sanitize_field(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -269,13 +251,6 @@ mod tests {
     fn timestamps_roundtrip() {
         assert_eq!(format_timestamp(0), "unknown");
         assert_eq!(format_timestamp(1_700_000_000), "2023-11-14 22:13 UTC");
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(human_size(0), "-");
-        assert_eq!(human_size(512), "512 B");
-        assert_eq!(human_size(2048), "2.0 KiB");
     }
 
     #[test]

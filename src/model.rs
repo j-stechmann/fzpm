@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 
-use crate::util::{human_size, pad, sanitize_field, truncate};
+use crate::util::{pad, sanitize_field, truncate};
 
 pub const LIST_SEP: char = '\u{1f}';
 
@@ -388,19 +388,6 @@ impl Package {
             build_date: fields[17].parse().unwrap_or(0),
             extra,
         })
-    }
-
-    pub fn size_summary(&self) -> String {
-        match (self.download_size, self.installed_size) {
-            (0, 0) => "-".to_string(),
-            (0, installed) => format!("installed {}", human_size(installed)),
-            (download, 0) => format!("download {}", human_size(download)),
-            (download, installed) => format!(
-                "download {}, installed {}",
-                human_size(download),
-                human_size(installed)
-            ),
-        }
     }
 }
 

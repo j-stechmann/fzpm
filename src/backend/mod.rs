@@ -29,7 +29,6 @@ pub struct Config {
     pub dpkg_status: PathBuf,
     pub dnf_cmd: String,
     pub no_sudo: bool,
-    pub no_network: bool,
     /// When set, only these backend ids are used.
     pub enabled: Option<Vec<BackendId>>,
 }
@@ -75,7 +74,6 @@ impl Config {
                 .unwrap_or_else(|| PathBuf::from("/var/lib/dpkg/status")),
             dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
             no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
-            no_network: env_flag("FZPM_NO_NETWORK"),
             enabled,
         }
     }
