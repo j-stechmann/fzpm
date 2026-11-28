@@ -1,0 +1,15 @@
+%NAME%
+foo
+
+%VERSION%
+1.0-1
+
+%DESC%
+A test package
+
+%DEPENDS%
+glibc
+libfoo
+
+%CSIZE%
+123

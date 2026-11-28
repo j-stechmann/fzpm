@@ -52,3 +52,30 @@ impl From<&str> for AppError {
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_and_conversions() {
+        let plain = AppError::new("plain failure");
+        assert_eq!(plain.to_string(), "plain failure");
+        assert_eq!(plain.code, 1);
+
+        let usage = AppError::usage("bad arguments");
+        assert_eq!(usage.to_string(), "bad arguments");
+        assert_eq!(usage.code, 2);
+
+        let from_string: AppError = String::from("from string").into();
+        assert_eq!(from_string.message, "from string");
+        let from_str: AppError = "from str".into();
+        assert_eq!(from_str.message, "from str");
+
+        let io: AppError = std::io::Error::new(std::io::ErrorKind::NotFound, "missing").into();
+        assert!(io.message.contains("missing"));
+
+        fn assert_error<E: std::error::Error>(_: &E) {}
+        assert_error(&plain);
+    }
+}

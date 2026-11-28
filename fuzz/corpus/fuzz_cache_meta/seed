@@ -1,0 +1,1 @@
+{"version":8,"mode":"available","updated_at":1700000000,"count":1,"generation":"abc","backends":[{"backend":"pacman","count":1,"duration_ms":2,"error":null,"note":"fresh via checkupdates"}]}

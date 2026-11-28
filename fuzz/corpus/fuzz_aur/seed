@@ -1,0 +1,3 @@
+aur foo 1.0
+aur bar unknown-version
+foo 1.0 -> 1.1

@@ -421,3 +421,60 @@ pub fn synthetic_package(backend: BackendId, name: &str, action: Action) -> Pack
     };
     pkg
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dbpath_is_read_from_pacman_conf() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("pacman.conf");
+        std::fs::write(&conf, "[options]\nDBPath = /custom/pacman\n").unwrap();
+        assert_eq!(default_pacman_db(&conf), PathBuf::from("/custom/pacman"));
+
+        std::fs::write(&conf, "[options]\nDBPath=/equals\n").unwrap();
+        assert_eq!(default_pacman_db(&conf), PathBuf::from("/equals"));
+
+        std::fs::write(&conf, "[options]\nArchitecture = auto\n").unwrap();
+        assert_eq!(default_pacman_db(&conf), PathBuf::from("/var/lib/pacman"));
+
+        assert_eq!(
+            default_pacman_db(&dir.path().join("missing.conf")),
+            PathBuf::from("/var/lib/pacman")
+        );
+    }
+
+    #[test]
+    fn config_allows_and_helper_names() {
+        let cfg = Config {
+            pacman_db: PathBuf::from("/tmp"),
+            pacman_cmd: "pacman".into(),
+            checkupdates_cmd: "checkupdates".into(),
+            aur_helper: Some("/usr/bin/paru".into()),
+            flatpak_cmd: "flatpak".into(),
+            apt_get: "apt-get".into(),
+            apt_list: "apt".into(),
+            apt_lists: PathBuf::from("/tmp"),
+            dpkg_status: PathBuf::from("/tmp/status"),
+            dnf_cmd: "dnf".into(),
+            no_sudo: false,
+            enabled: None,
+        };
+        assert!(cfg.allows(&BackendId::Pacman));
+        assert_eq!(cfg.aur_helper_name().as_deref(), Some("paru"));
+
+        let restricted = Config {
+            enabled: Some(vec![BackendId::Apt]),
+            ..cfg
+        };
+        assert!(restricted.allows(&BackendId::Apt));
+        assert!(!restricted.allows(&BackendId::Pacman));
+
+        let no_helper = Config {
+            aur_helper: None,
+            ..restricted
+        };
+        assert_eq!(no_helper.aur_helper_name(), None);
+    }
+}

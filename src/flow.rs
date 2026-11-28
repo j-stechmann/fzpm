@@ -636,6 +636,18 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     Ok(resolved)
 }
 
+/// The package name embedded in a cache key.
+///
+/// Most keys are `backend:repo:scope:name`, but Flatpak installed/update keys
+/// carry the branch and architecture after the app ID:
+/// `flatpak:origin:installation:application:branch:arch`.
+fn key_matches_name(key: &str, name: &str) -> bool {
+    if key.rsplit(':').next() == Some(name) {
+        return true;
+    }
+    key.starts_with("flatpak:") && key.split(':').nth(3) == Some(name)
+}
+
 fn best_match(
     app: &App,
     mode: Mode,
@@ -646,7 +658,7 @@ fn best_match(
     let _ = app;
     let mut candidates: Vec<Package> = Vec::new();
     for entry in index {
-        if entry.key.rsplit(':').next() != Some(name) {
+        if !key_matches_name(&entry.key, name) {
             continue;
         }
         let Some(pkg) = cache::lookup_in_mode(mode, &entry.key) else {

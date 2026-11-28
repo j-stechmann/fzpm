@@ -1,0 +1,107 @@
+[package]
+name = "fzpm-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fzpm = { path = ".." }
+clap = { version = "4.5", features = ["derive"] }
+serde_json = "1.0"
+
+[[bin]]
+name = "fuzz_pacman_desc"
+path = "fuzz_targets/fuzz_pacman_desc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pacman_db"
+path = "fuzz_targets/fuzz_pacman_db.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pacman_updates"
+path = "fuzz_targets/fuzz_pacman_updates.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_apt_stanzas"
+path = "fuzz_targets/fuzz_apt_stanzas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_apt_lists"
+path = "fuzz_targets/fuzz_apt_lists.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_dnf"
+path = "fuzz_targets/fuzz_dnf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_aur"
+path = "fuzz_targets/fuzz_aur.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_flatpak"
+path = "fuzz_targets/fuzz_flatpak.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_model_record"
+path = "fuzz_targets/fuzz_model_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cache_index"
+path = "fuzz_targets/fuzz_cache_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cache_meta"
+path = "fuzz_targets/fuzz_cache_meta.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cli"
+path = "fuzz_targets/fuzz_cli.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_util"
+path = "fuzz_targets/fuzz_util.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

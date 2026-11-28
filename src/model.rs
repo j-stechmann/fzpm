@@ -116,7 +116,7 @@ impl Status {
             "i" => Some(Status::Installed),
             "m" => Some(Status::Marker),
             other if other.starts_with("u:") => Some(Status::Upgrade {
-                from: other[2..].to_string(),
+                from: sanitize_field(&other[2..]),
             }),
             _ => None,
         }
@@ -346,17 +346,22 @@ impl Package {
         if fields.len() < 19 {
             return None;
         }
-        let backend = BackendId::parse(fields[3])?;
-        let status = Status::parse(fields[6])?;
+        // Cache files are normally written by fzpm itself, but a crashed or
+        // edited cache is still untrusted input. Sanitize every string field
+        // so parsing then re-serializing a record is stable and can never
+        // smuggle control characters back into the tab-separated format.
+        let field = |index: usize| sanitize_field(fields[index]);
+        let backend = BackendId::parse(&field(3))?;
+        let status = Status::parse(&field(6))?;
         let deps = if fields[12].is_empty() {
             Vec::new()
         } else {
-            fields[12].split(LIST_SEP).map(str::to_string).collect()
+            fields[12].split(LIST_SEP).map(sanitize_field).collect()
         };
         let provides = if fields[13].is_empty() {
             Vec::new()
         } else {
-            fields[13].split(LIST_SEP).map(str::to_string).collect()
+            fields[13].split(LIST_SEP).map(sanitize_field).collect()
         };
         let extra = if fields[18].is_empty() {
             Vec::new()
@@ -364,31 +369,30 @@ impl Package {
             fields[18]
                 .split(LIST_SEP)
                 .filter_map(|entry| entry.split_once('='))
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (sanitize_field(k), sanitize_field(v)))
                 .collect()
         };
         Some(Self {
-            key: fields[0].to_string(),
-            name: fields[1].to_string(),
-            version: fields[2].to_string(),
+            key: field(0),
+            name: field(1),
+            version: field(2),
             backend,
-            repo: fields[4].to_string(),
-            scope: fields[5].to_string(),
+            repo: field(4),
+            scope: field(5),
             status,
-            installed_version: if fields[7].is_empty() {
-                None
-            } else {
-                Some(fields[7].to_string())
+            installed_version: {
+                let value = field(7);
+                if value.is_empty() { None } else { Some(value) }
             },
-            description: fields[8].to_string(),
-            url: fields[9].to_string(),
+            description: field(8),
+            url: field(9),
             download_size: fields[10].parse().unwrap_or(0),
             installed_size: fields[11].parse().unwrap_or(0),
             deps,
             provides,
-            license: fields[14].to_string(),
-            arch: fields[15].to_string(),
-            packager: fields[16].to_string(),
+            license: field(14),
+            arch: field(15),
+            packager: field(16),
             build_date: fields[17].parse().unwrap_or(0),
             extra,
         })

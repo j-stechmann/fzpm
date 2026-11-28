@@ -57,42 +57,9 @@ impl Aur {
             }
         };
 
-        let mut count = 0;
-        for line in output.lines() {
-            let mut parts = line.split_whitespace();
-            let (name, raw_version) = if names_only {
-                let Some(name) = parts.next() else {
-                    continue;
-                };
-                (name, "")
-            } else {
-                let (Some(repo), Some(name)) = (parts.next(), parts.next()) else {
-                    continue;
-                };
-                if repo != "aur" {
-                    continue;
-                }
-                (name, parts.next().unwrap_or(""))
-            };
-            let version = if raw_version == "unknown-version" || raw_version == "unknown" {
-                String::new()
-            } else {
-                raw_version.to_string()
-            };
-            let mut pkg = Package::new(BackendId::Aur, "aur", "", name, version);
-            if let Some(installed_version) = installed.get(name) {
-                pkg.status = Status::Installed;
-                if pkg.version.is_empty() {
-                    pkg.version = installed_version.clone();
-                }
-                pkg.installed_version = Some(installed_version.clone());
-            }
-            pkg.description = "Arch User Repository package".to_string();
-            pkg.extra.push((
-                "AUR URL".into(),
-                format!("https://aur.archlinux.org/packages/{}", name),
-            ));
-            count += 1;
+        let packages = parse_list_output(&output, names_only, &installed);
+        let count = packages.len();
+        for pkg in packages {
             sink(pkg);
         }
         Ok(count)
@@ -122,47 +89,99 @@ impl Aur {
             ));
         }
         let output = String::from_utf8_lossy(&raw.stdout).into_owned();
-        let mut packages = Vec::new();
-        for line in output.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let Some(name) = parts.next() else {
-                continue;
-            };
-            let Some(old) = parts.next() else {
-                continue;
-            };
-            let arrow = parts.next().unwrap_or("");
-            if arrow != "->" {
-                continue;
-            }
-            let Some(new) = parts.next() else {
-                continue;
-            };
-            let from = installed
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| old.to_string());
-            let mut pkg = Package::new(BackendId::Aur, "aur", "", name, new);
-            pkg.status = Status::Upgrade { from: from.clone() };
-            pkg.installed_version = Some(from);
-            pkg.description = "Arch User Repository package".to_string();
-            pkg.extra.push((
-                "AUR URL".into(),
-                format!("https://aur.archlinux.org/packages/{}", name),
-            ));
-            packages.push(pkg);
-        }
-        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let packages = parse_updates_output(&output, &installed);
         let count = packages.len();
         for pkg in packages {
             sink(pkg);
         }
         Ok(count)
     }
+}
+
+/// Parse `paru/yay -Sl aur` (or the names-only fallback cache).
+pub fn parse_list_output(
+    output: &str,
+    names_only: bool,
+    installed: &HashMap<String, String>,
+) -> Vec<Package> {
+    let mut packages = Vec::new();
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let (name, raw_version) = if names_only {
+            let Some(name) = parts.next() else {
+                continue;
+            };
+            (name, "")
+        } else {
+            let (Some(repo), Some(name)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if repo != "aur" {
+                continue;
+            }
+            (name, parts.next().unwrap_or(""))
+        };
+        let version = if raw_version == "unknown-version" || raw_version == "unknown" {
+            String::new()
+        } else {
+            raw_version.to_string()
+        };
+        let mut pkg = Package::new(BackendId::Aur, "aur", "", name, version);
+        if let Some(installed_version) = installed.get(name) {
+            pkg.status = Status::Installed;
+            if pkg.version.is_empty() {
+                pkg.version = installed_version.clone();
+            }
+            pkg.installed_version = Some(installed_version.clone());
+        }
+        pkg.description = "Arch User Repository package".to_string();
+        pkg.extra.push((
+            "AUR URL".into(),
+            format!("https://aur.archlinux.org/packages/{}", name),
+        ));
+        packages.push(pkg);
+    }
+    packages
+}
+
+/// Parse `paru/yay -Qua` output (`name old -> new`).
+pub fn parse_updates_output(output: &str, installed: &HashMap<String, String>) -> Vec<Package> {
+    let mut packages = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let Some(old) = parts.next() else {
+            continue;
+        };
+        let arrow = parts.next().unwrap_or("");
+        if arrow != "->" {
+            continue;
+        }
+        let Some(new) = parts.next() else {
+            continue;
+        };
+        let from = installed
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| old.to_string());
+        let mut pkg = Package::new(BackendId::Aur, "aur", "", name, new);
+        pkg.status = Status::Upgrade { from: from.clone() };
+        pkg.installed_version = Some(from);
+        pkg.description = "Arch User Repository package".to_string();
+        pkg.extra.push((
+            "AUR URL".into(),
+            format!("https://aur.archlinux.org/packages/{}", name),
+        ));
+        packages.push(pkg);
+    }
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+    packages
 }
 
 impl Backend for Aur {

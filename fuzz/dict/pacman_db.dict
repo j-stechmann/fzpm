@@ -1,0 +1,6 @@
+gzip="\x1f\x8b"
+zstd="\x28\xb5\x2f\xfd"
+ustar="ustar"
+desc="desc"
+name="%NAME%"
+version="%VERSION%"

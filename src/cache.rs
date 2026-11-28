@@ -187,19 +187,27 @@ pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
     let mut entries = Vec::new();
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((_, key)) = line.rsplit_once('\t')
-            && !key.is_empty()
-        {
-            entries.push(IndexEntry {
-                line: line.clone(),
-                key: key.to_string(),
-            });
+        if let Some(entry) = parse_index_line(&line) {
+            entries.push(entry);
         }
     }
     entries
+}
+
+/// Parse one cache index line (`name<TAB>key`). Empty lines and lines without
+/// a non-empty key are ignored, just like the on-disk loader.
+pub fn parse_index_line(line: &str) -> Option<IndexEntry> {
+    if line.is_empty() {
+        return None;
+    }
+    let (_, key) = line.rsplit_once('\t')?;
+    if key.is_empty() {
+        return None;
+    }
+    Some(IndexEntry {
+        line: line.to_string(),
+        key: key.to_string(),
+    })
 }
 
 pub fn load_meta(mode: Mode) -> Option<CacheMeta> {
@@ -462,6 +470,11 @@ pub fn clear() -> Result<()> {
 mod tests {
     use super::*;
     use crate::model::{BackendId, Status};
+    use std::sync::Mutex;
+
+    // Cache tests share the process environment (FZPM_CACHE_DIR,
+    // FZPM_SESSION_INDEX), so serialize the ones that mutate it.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn pkg(name: &str, repo: &str) -> Package {
         let mut p = Package::new(BackendId::Pacman, repo, "", name, "1.0-1");
@@ -472,6 +485,7 @@ mod tests {
 
     #[test]
     fn cache_write_and_read() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         unsafe {
             std::env::set_var("FZPM_CACHE_DIR", dir.path());
@@ -528,5 +542,93 @@ mod tests {
         assert!(!old_temp.exists());
         assert!(recent.exists());
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn missing_paths_session_lookup_and_clear() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+            std::env::remove_var("FZPM_SESSION_INDEX");
+        }
+
+        // Absent cache directories are normal, not errors.
+        assert!(load_index(Mode::Available).is_empty());
+        assert!(load_packages(Mode::Available).is_empty());
+        assert!(lookup("missing:::key").is_none());
+        assert!(!is_stale(Mode::Available));
+        assert!(load_meta(Mode::Available).is_none());
+        assert_eq!(cache_age_seconds(Mode::Available), None);
+
+        // An index without metadata is older than every generation.
+        let index_dir = mode_dir(Mode::Available);
+        std::fs::create_dir_all(&index_dir).unwrap();
+        std::fs::write(index_path(Mode::Available), b"foo\tpacman:::foo\n").unwrap();
+        assert!(is_stale(Mode::Available));
+        let _ = std::fs::remove_file(meta_path(Mode::Available));
+
+        // Session index is preferred over the persisted shards.
+        let first = pkg("session-only", "extra");
+        let session = dir.path().join("session-index.tsv");
+        std::fs::write(&session, first.record_line() + "\n").unwrap();
+        unsafe {
+            std::env::set_var("FZPM_SESSION_INDEX", &session);
+        }
+        assert_eq!(
+            lookup_in_mode(Mode::Available, &first.key).map(|p| p.name),
+            Some("session-only".to_string())
+        );
+        assert_eq!(
+            lookup(&first.key).map(|p| p.name),
+            Some("session-only".to_string())
+        );
+        unsafe {
+            std::env::remove_var("FZPM_SESSION_INDEX");
+        }
+
+        // The per-process session file is also searched.
+        let second = pkg("process-session", "extra");
+        let (path, mut file) = create_session_file().unwrap();
+        append_session(&mut file, &second).unwrap();
+        assert_eq!(
+            lookup(&second.key).map(|p| p.name),
+            Some("process-session".to_string())
+        );
+        remove_session_file(&path);
+        assert!(!path.exists());
+
+        // Writing an empty snapshot removes stale shards from a larger one.
+        write_cache_at(
+            Mode::Available,
+            &[first.clone(), second],
+            &[],
+            &generation(),
+        )
+        .unwrap();
+        let shards_after = std::fs::read_dir(records_dir(Mode::Available))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .map(|e| e.file_name().to_string_lossy().ends_with(".tsv"))
+                    .unwrap_or(false)
+            })
+            .count();
+        assert!(shards_after > 0);
+        write_cache_at(Mode::Available, &[], &[], &generation()).unwrap();
+        let shards_empty = std::fs::read_dir(records_dir(Mode::Available))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .map(|e| e.file_name().to_string_lossy().ends_with(".tsv"))
+                    .unwrap_or(false)
+            })
+            .count();
+        assert_eq!(shards_empty, 0);
+
+        clear().unwrap();
+        assert!(!root().exists());
     }
 }

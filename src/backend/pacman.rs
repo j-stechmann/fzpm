@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -278,31 +278,19 @@ impl Pacman {
 
         let installed = self.installed_packages().unwrap_or_default();
         let mut packages = Vec::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            // `checkupdates` filters IgnorePkg entries; match that so the list
-            // shows only packages pacman would actually upgrade.
-            if line.contains('[') {
-                continue;
-            }
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 4 || fields[2] != "->" {
-                continue;
-            }
-            let name = fields[0];
-            let from = fields[1];
-            let to = fields[3];
-            let mut pkg = Package::new(BackendId::Pacman, "", "", name, to);
-            pkg.key = format!("pacman:::{}", name);
+        for entry in parse_updates(&String::from_utf8_lossy(&output.stdout)) {
+            let mut pkg = Package::new(BackendId::Pacman, "", "", &entry.name, &entry.to);
+            pkg.key = format!("pacman:::{}", entry.name);
             pkg.status = Status::Upgrade {
-                from: from.to_string(),
+                from: entry.from.clone(),
             };
-            pkg.installed_version = Some(from.to_string());
+            pkg.installed_version = Some(entry.from.clone());
 
-            if let Some(entry) = installed.iter().find(|p| p.name == name) {
-                pkg.description = entry.description.clone();
-                pkg.url = entry.url.clone();
-                pkg.deps = entry.deps.clone();
-                pkg.provides = entry.provides.clone();
+            if let Some(installed) = installed.iter().find(|p| p.name == entry.name) {
+                pkg.description = installed.description.clone();
+                pkg.url = installed.url.clone();
+                pkg.deps = installed.deps.clone();
+                pkg.provides = installed.provides.clone();
             }
             packages.push(pkg);
         }
@@ -487,20 +475,31 @@ pub fn parse_desc(text: &str) -> DescEntry {
     entry
 }
 
-fn read_db(path: &Path) -> std::result::Result<Vec<DescEntry>, String> {
-    let mut file =
-        File::open(path).map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
+pub fn read_db(path: &Path) -> std::result::Result<Vec<DescEntry>, String> {
+    let file = File::open(path).map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
+    read_db_reader(file, &path.display().to_string())
+}
+
+/// Parse a pacman sync database from memory. Used by the fuzz targets.
+pub fn parse_db_bytes(bytes: &[u8]) -> std::result::Result<Vec<DescEntry>, String> {
+    read_db_reader(Cursor::new(bytes), "<memory>")
+}
+
+fn read_db_reader<'a, R: Read + Seek + 'a>(
+    mut file: R,
+    label: &str,
+) -> std::result::Result<Vec<DescEntry>, String> {
     let mut magic = [0u8; 8];
     let read = file.read(&mut magic).unwrap_or(0);
     file.seek(SeekFrom::Start(0))
-        .map_err(|e| format!("cannot seek {}: {}", path.display(), e))?;
+        .map_err(|e| format!("cannot seek {}: {}", label, e))?;
 
-    let reader: Box<dyn Read> = if read >= 2 && magic[..2] == [0x1f, 0x8b] {
+    let reader: Box<dyn Read + 'a> = if read >= 2 && magic[..2] == [0x1f, 0x8b] {
         Box::new(GzDecoder::new(file))
     } else if read >= 4 && magic[..4] == [0x28, 0xb5, 0x2f, 0xfd] {
         Box::new(
             zstd::stream::read::Decoder::new(file)
-                .map_err(|e| format!("cannot open zstd {}: {}", path.display(), e))?,
+                .map_err(|e| format!("cannot open zstd {}: {}", label, e))?,
         )
     } else {
         // Plain tar: verify the ustar magic at offset 257 before treating it
@@ -508,13 +507,13 @@ fn read_db(path: &Path) -> std::result::Result<Vec<DescEntry>, String> {
         let mut header = [0u8; 262];
         let n = file.read(&mut header).unwrap_or(0);
         file.seek(SeekFrom::Start(0))
-            .map_err(|e| format!("cannot seek {}: {}", path.display(), e))?;
+            .map_err(|e| format!("cannot seek {}: {}", label, e))?;
         if n >= 262 && &header[257..262] == b"ustar" {
             Box::new(file)
         } else {
             return Err(format!(
                 "unsupported or corrupt package database {} (unknown compression)",
-                path.display()
+                label
             ));
         }
     };
@@ -523,7 +522,7 @@ fn read_db(path: &Path) -> std::result::Result<Vec<DescEntry>, String> {
     let mut entries = Vec::new();
     let iter = archive
         .entries()
-        .map_err(|e| format!("cannot read archive {}: {}", path.display(), e))?;
+        .map_err(|e| format!("cannot read archive {}: {}", label, e))?;
     for entry in iter {
         let mut entry = match entry {
             Ok(entry) => entry,
@@ -545,6 +544,35 @@ fn read_db(path: &Path) -> std::result::Result<Vec<DescEntry>, String> {
         }
     }
     Ok(entries)
+}
+
+/// One row from `pacman -Qu` / `checkupdates` (`name from -> to`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateEntry {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Parse the update lines printed by pacman. Lines containing `[` are
+/// IgnorePkg markers and are skipped, matching `checkupdates`.
+pub fn parse_updates(text: &str) -> Vec<UpdateEntry> {
+    let mut updates = Vec::new();
+    for line in text.lines() {
+        if line.contains('[') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 || fields[2] != "->" {
+            continue;
+        }
+        updates.push(UpdateEntry {
+            name: fields[0].to_string(),
+            from: fields[1].to_string(),
+            to: fields[3].to_string(),
+        });
+    }
+    updates
 }
 
 fn entry_to_package_plain(repo: &str, entry: &DescEntry) -> Option<Package> {

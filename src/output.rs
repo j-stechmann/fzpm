@@ -46,3 +46,36 @@ impl Out {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    struct Sample {
+        ok: bool,
+    }
+
+    #[test]
+    fn output_modes_do_not_panic() {
+        let human = Out::new(false, false);
+        human.info("human info");
+        human.warn("human warning");
+        human.error("human error");
+        assert!(human.print_json(&Sample { ok: true }).is_ok());
+
+        let quiet = Out::new(false, true);
+        quiet.info("suppressed");
+        quiet.warn("still visible warning");
+        assert!(quiet.print_json(&Sample { ok: true }).is_ok());
+
+        let json = Out::new(true, false);
+        json.info("redirected to stderr");
+        assert!(json.print_json(&Sample { ok: true }).is_ok());
+
+        let machine_quiet = Out::new(true, true);
+        machine_quiet.info("suppressed");
+        assert!(machine_quiet.print_json(&Sample { ok: false }).is_ok());
+    }
+}

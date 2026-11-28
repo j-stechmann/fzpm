@@ -1,31 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-#[macro_export]
-macro_rules! outln {
-    () => { $crate::util::safe_println(format_args!("")) };
-    ($($arg:tt)*) => { $crate::util::safe_println(format_args!($($arg)*)) };
-}
-
-mod backend;
-mod cache;
-mod cli;
-mod error;
-mod flow;
-mod model;
-mod output;
-mod picker;
-mod preview;
-mod util;
-
 use clap::Parser;
 use serde::Serialize;
 
-use crate::backend::Config;
-use crate::cache::Mode;
-use crate::cli::{CacheCmd, Cli, Cmd};
-use crate::error::{AppError, Result};
-use crate::flow::{App, ListKind, Options};
-use crate::model::BackendId;
+use fzpm::backend::Config;
+use fzpm::cache::Mode;
+use fzpm::cli::{CacheCmd, Cli, Cmd};
+use fzpm::error::{AppError, Result};
+use fzpm::flow::{App, ListKind, Options};
+use fzpm::model::BackendId;
+use fzpm::outln;
+use fzpm::{flow, preview};
 
 fn main() {
     let cli = Cli::parse();
@@ -74,13 +59,25 @@ fn run(cli: Cli) -> Result<i32> {
     if !cli.backend.is_empty() {
         let mut ids = Vec::new();
         for value in &cli.backend {
-            match value.as_str() {
-                "pacman" | "aur" | "flatpak" | "apt" | "dnf" => {
-                    ids.push(BackendId::parse(value).expect("known backend"))
+            // Accept the same aliases as FZPM_BACKENDS (`arch`, `debian`,
+            // `paru`, `yay`, ...) but still reject unknown/custom names on the
+            // command line.
+            match BackendId::parse(value) {
+                Some(id)
+                    if matches!(
+                        &id,
+                        BackendId::Pacman
+                            | BackendId::Aur
+                            | BackendId::Flatpak
+                            | BackendId::Apt
+                            | BackendId::Dnf
+                    ) =>
+                {
+                    ids.push(id)
                 }
-                other => {
+                _ => {
                     return Err(AppError::usage(format!(
-                        "unknown backend '{other}' (expected pacman, aur, flatpak, apt or dnf)"
+                        "unknown backend '{value}' (expected pacman, aur, flatpak, apt or dnf)"
                     )));
                 }
             }

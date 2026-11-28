@@ -11,15 +11,15 @@ pub struct Flatpak {
     cfg: Config,
 }
 
-#[derive(Debug, Clone)]
-struct InstalledApp {
-    application: String,
-    name: String,
-    version: String,
-    origin: String,
-    installation: String,
-    branch: String,
-    arch: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub application: String,
+    pub name: String,
+    pub version: String,
+    pub origin: String,
+    pub installation: String,
+    pub branch: String,
+    pub arch: String,
 }
 
 impl Flatpak {
@@ -48,27 +48,7 @@ impl Flatpak {
             "--app",
             "--columns=application,name,version,origin,installation,branch,arch",
         ])?;
-        let mut apps = Vec::new();
-        for line in output.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() < 7 || f[0].is_empty() {
-                continue;
-            }
-            apps.push(InstalledApp {
-                application: f[0].to_string(),
-                name: f[1].to_string(),
-                version: f[2].to_string(),
-                origin: f[3].to_string(),
-                installation: if f[4].is_empty() {
-                    "system".to_string()
-                } else {
-                    f[4].to_string()
-                },
-                branch: f[5].to_string(),
-                arch: f[6].to_string(),
-            });
-        }
-        Ok(apps)
+        Ok(parse_installed_apps(&output))
     }
 
     fn available_refs(&self, updates_only: bool) -> std::result::Result<Vec<AvailableRef>, String> {
@@ -81,33 +61,63 @@ impl Flatpak {
             args.push("--updates");
         }
         let output = self.run(&args)?;
-        let mut refs = Vec::new();
-        for line in output.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() < 6 || f[0].is_empty() {
-                continue;
-            }
-            refs.push(AvailableRef {
-                application: f[0].to_string(),
-                name: f[1].to_string(),
-                version: f[2].to_string(),
-                origin: f[3].to_string(),
-                branch: f[4].to_string(),
-                arch: f[5].to_string(),
-            });
-        }
-        Ok(refs)
+        Ok(parse_available_refs(&output))
     }
 }
 
-#[derive(Debug, Clone)]
-struct AvailableRef {
-    application: String,
-    name: String,
-    version: String,
-    origin: String,
-    branch: String,
-    arch: String,
+/// Parse `flatpak list --app --columns=...` output.
+pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
+    let mut apps = Vec::new();
+    for line in output.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 7 || f[0].is_empty() {
+            continue;
+        }
+        apps.push(InstalledApp {
+            application: f[0].to_string(),
+            name: f[1].to_string(),
+            version: f[2].to_string(),
+            origin: f[3].to_string(),
+            installation: if f[4].is_empty() {
+                "system".to_string()
+            } else {
+                f[4].to_string()
+            },
+            branch: f[5].to_string(),
+            arch: f[6].to_string(),
+        });
+    }
+    apps
+}
+
+/// Parse `flatpak remote-ls --app --columns=...` output.
+pub fn parse_available_refs(output: &str) -> Vec<AvailableRef> {
+    let mut refs = Vec::new();
+    for line in output.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 6 || f[0].is_empty() {
+            continue;
+        }
+        refs.push(AvailableRef {
+            application: f[0].to_string(),
+            name: f[1].to_string(),
+            version: f[2].to_string(),
+            origin: f[3].to_string(),
+            branch: f[4].to_string(),
+            arch: f[5].to_string(),
+        });
+    }
+    refs
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableRef {
+    pub application: String,
+    pub name: String,
+    pub version: String,
+    pub origin: String,
+    pub branch: String,
+    pub arch: String,
 }
 
 fn make_package(reference: &AvailableRef, scope: &str, status: Status, installed: bool) -> Package {

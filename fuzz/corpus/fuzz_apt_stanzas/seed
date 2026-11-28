@@ -1,0 +1,11 @@
+Package: foo
+Version: 2.0
+Description: A test package
+Depends: libc6, libfoo
+Architecture: amd64
+
+Package: bar
+Version: 1.0
+Description: Another package
+Architecture: amd64
+

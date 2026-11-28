@@ -1,0 +1,5 @@
+foo	2.0	Summary	repo-a	100	200	https://example.com/foo	MIT	x86_64
+bar	1.0	Bar	repo-a	10	20	https://example.com/bar	MIT	x86_64
+foo.x86_64	2.0	repo-a
+Last metadata expiration check: 0:01:00 ago.
+Obsoleting Packages

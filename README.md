@@ -70,7 +70,9 @@ fzpm cache info | clear | path
 Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 `--no-refresh`, `--refresh-timeout SECS`, `--backend BACKEND`.
 
-`--backend` can be repeated or comma separated (`--backend pacman,aur`).
+`--backend` can be repeated or comma separated (`--backend pacman,aur`) and
+accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
+`paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`).
 Package names may be prefixed with a backend to disambiguate duplicates:
 `fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`.
 
@@ -412,6 +414,7 @@ lookups, and Flatpak remote access are always done by that manager.
 ```
 src/
   main.rs        clap entry point, command dispatch, exit codes
+  lib.rs         library entry point shared by the binary, tests and fuzzers
   cli.rs         command-line interface definitions
   flow.rs        install/update/remove orchestration, confirmation, sudo, execution
   picker.rs      fzf launch, live streaming writer, selection table
@@ -431,6 +434,15 @@ src/
 tests/
   common/mod.rs  temporary pacman DBs, fake package managers, fake fzf
   cli.rs         end-to-end CLI and timing tests
+  e2e.rs         exhaustive command/backend/error/picker/preview coverage
+  fuzz_regressions.rs  deterministic random-input regressions (always on)
+  fuzz.sh        libFuzzer runner for every untrusted parser
+  coverage.sh    LLVM line/region coverage report
+  podman/        real Arch, Debian, Ubuntu and Fedora container tests
+fuzz/
+  fuzz_targets/  one libFuzzer harness per input format
+  corpus/        committed seed corpus
+  dict/          libFuzzer dictionaries (pacman DB magic, sections)
 ```
 
 Adding a backend means implementing `Backend` (`id`, `is_available`, `list`,
@@ -440,12 +452,29 @@ cache format, preview, confirmation, sudo, JSON output — is backend-agnostic.
 ## Testing
 
 ```sh
-cargo test
+cargo test --all-targets       # unit + end-to-end + fuzz regressions
+tests/coverage.sh              # LLVM coverage summary
+tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
+tests/podman/run.sh            # real distro matrix (needs podman + network)
 ```
 
-The test suite uses temporary pacman databases (gzip and zstd tar archives),
-fake `pacman`/`paru`/`sudo`/`fzf` executables, and a real pty via `script` for
-the confirmation flows.
+See `tests/README.md` for the full matrix and prerequisites. The fixture-based
+suite uses temporary pacman databases (gzip, zstd and plain tar archives), fake
+`pacman`/`paru`/`apt`/`dnf`/`flatpak`/`sudo`/`fzf` executables, and a real pty
+via `script` for the confirmation flows.
+
+The complete suite also includes:
+
+- deterministic randomized inputs for every parser, so fuzz-found regressions
+  fail a normal `cargo test` without requiring nightly;
+- libFuzzer targets for pacman desc/sync databases and `-Qu` output, apt
+  control files and lists, dnf/AUR/Flatpak output, cache records/index/meta,
+  the clap command line, and the formatting/quoting helpers;
+- a Podman matrix that runs the same statically linked binary on Arch Linux
+  (pacman), Debian and Ubuntu (apt), and Fedora (dnf5), including real install
+  and removal followed by `pacman -Q` / `dpkg -s` / `rpm -q` checks;
+- JSON usage-error objects, cancellation/failure picker paths, backend
+  fallbacks, stale-generation handling and preview failure paths.
 
 Covered end to end:
 
@@ -518,8 +547,9 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 - AUR packages have no local version/description index; the preview runs the
   AUR helper's `-Siia` (and therefore needs the network the helper needs).
   Without a helper or network access it prints the AUR package URL instead.
-- apt and dnf are covered by fixture-based tests; real apt/dnf behavior is
-  delegated to those managers. Flatpak system operations need root.
+- apt and dnf are covered by fixture-based tests and by real Debian, Ubuntu
+  and Fedora containers (`tests/podman/run.sh`); real package-manager behavior
+  is always delegated to those managers. Flatpak system operations need root.
 - Within one package manager there is one row per package identity. A name can
   still appear from two different managers (pacman and the AUR, for example);
   the preview identifies the manager. `aur:<name>` forces the AUR build when a

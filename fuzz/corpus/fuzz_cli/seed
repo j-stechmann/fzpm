@@ -1,0 +1,5 @@
+install
+--yes
+--backend
+pacman,aur
+neovim

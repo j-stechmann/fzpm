@@ -274,3 +274,62 @@ mod tests {
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn mode_names_roundtrip() {
+        assert_eq!(
+            parse_mode_name("available"),
+            Some(crate::cache::Mode::Available)
+        );
+        assert_eq!(
+            parse_mode_name("installed"),
+            Some(crate::cache::Mode::Installed)
+        );
+        assert_eq!(
+            parse_mode_name("updates"),
+            Some(crate::cache::Mode::Updates)
+        );
+        assert_eq!(parse_mode_name("nope"), None);
+    }
+
+    #[test]
+    fn command_and_identity_helpers() {
+        assert!(command_exists("/bin/sh"));
+        assert!(command_exists("sh"));
+        assert!(!command_exists("definitely-not-a-real-command-fzpm"));
+        assert!(!command_exists("/definitely/not/a/real/path"));
+        let _ = current_uid();
+        let _ = is_root();
+        let _ = home_dir();
+        let _ = env_flag("FZPM_DEFINITELY_NOT_SET");
+    }
+
+    #[test]
+    fn padding_truncating_and_colors() {
+        assert_eq!(pad("abc", 2), "abc");
+        assert_eq!(pad("abc", 5), "abc  ");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("abc", 4), "abc");
+        assert_eq!(truncate("anything", 0), "…");
+        assert_eq!(fnv1a("abc"), fnv1a("abc"));
+        assert_ne!(fnv1a("abc"), fnv1a("abd"));
+        assert_eq!(paint(false, "1", "x"), "x");
+        assert_eq!(paint(true, "1", "x"), "\x1b[1mx\x1b[0m");
+        let _ = color_enabled();
+        let _ = stdout_is_terminal();
+        assert_eq!(safe_print(""), ());
+        assert_eq!(safe_println(format_args!("test")), ());
+    }
+
+    #[test]
+    fn timestamps_handle_edges() {
+        assert_eq!(format_timestamp(-1), "unknown");
+        assert_eq!(format_timestamp(1), "1970-01-01 00:00 UTC");
+        let future = format_timestamp(4_102_444_800); // 2100-01-01
+        assert!(future.starts_with("2100-01-01"), "{future}");
+    }
+}

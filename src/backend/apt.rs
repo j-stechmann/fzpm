@@ -72,32 +72,7 @@ impl Apt {
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
-        let mut candidates: HashMap<String, (String, String)> = HashMap::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("Listing") || line.starts_with("WARNING") {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let Some(first) = parts.next() else { continue };
-            let Some(version) = parts.next() else {
-                continue;
-            };
-            if version == "-" {
-                continue;
-            }
-            let Some((name, suite)) = first.split_once('/') else {
-                continue;
-            };
-            if name.is_empty() {
-                continue;
-            }
-            let suite = suite.split(',').next().unwrap_or("").to_string();
-            candidates
-                .entry(name.to_string())
-                .or_insert((version.to_string(), suite));
-        }
-        Ok(candidates)
+        Ok(parse_candidates(&String::from_utf8_lossy(&output.stdout)))
     }
 
     fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
@@ -232,36 +207,9 @@ impl Apt {
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut packages: BTreeMap<String, Package> = BTreeMap::new();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("Listing") {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let Some(first) = parts.next() else { continue };
-            let Some(new_version) = parts.next() else {
-                continue;
-            };
-            let (name, repo) = match first.split_once('/') {
-                Some((name, repo)) => (name, repo),
-                None => (first, "apt"),
-            };
-            let from = line
-                .split('[')
-                .nth(1)
-                .and_then(|rest| rest.split(':').nth(1))
-                .map(|v| v.trim().trim_end_matches(']').to_string())
-                .unwrap_or_default();
-            let mut pkg = Package::new(BackendId::Apt, repo, "", name, new_version);
-            pkg.status = Status::Upgrade { from: from.clone() };
-            pkg.installed_version = if from.is_empty() { None } else { Some(from) };
-            pkg.description = "Upgradable apt package".to_string();
-            packages.insert(name.to_string(), pkg);
-        }
+        let packages = parse_updates(&String::from_utf8_lossy(&output.stdout));
         let count = packages.len();
-        for pkg in packages.into_values() {
+        for pkg in packages {
             sink(pkg);
         }
         Ok(count)
@@ -364,7 +312,15 @@ impl Backend for Apt {
             plan.needs_auth = true;
             plans.push(plan);
         }
-        let argv = self.apt_args(&args, &names);
+        // `upgrade` already means every upgradable package. Passing the rows
+        // that happened to be cached would miss updates discovered by the
+        // `apt-get update` above.
+        let plan_names: &[String] = if action == Action::Update && all {
+            &[]
+        } else {
+            &names
+        };
+        let argv = self.apt_args(&args, plan_names);
         let mut plan = Plan::new(BackendId::Apt, label, argv);
         plan.env
             .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
@@ -472,7 +428,13 @@ fn read_stanzas(path: &Path) -> std::result::Result<Vec<HashMap<String, String>>
         std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {}", path.display(), e))?
     };
+    Ok(parse_stanzas(&text))
+}
 
+/// Parse Debian control-file stanzas (the format used by apt's `Packages`
+/// lists and dpkg's status file). Continuation lines are folded into the
+/// previous field.
+pub fn parse_stanzas(text: &str) -> Vec<HashMap<String, String>> {
     let mut stanzas = Vec::new();
     let mut current: HashMap<String, String> = HashMap::new();
     let mut last_key: Option<String> = None;
@@ -496,6 +458,10 @@ fn read_stanzas(path: &Path) -> std::result::Result<Vec<HashMap<String, String>>
         }
         if let Some((key, value)) = line.split_once(':') {
             let key = key.trim().to_string();
+            if key.is_empty() {
+                last_key = None;
+                continue;
+            }
             current.insert(key.clone(), value.trim().to_string());
             last_key = Some(key);
         }
@@ -503,5 +469,68 @@ fn read_stanzas(path: &Path) -> std::result::Result<Vec<HashMap<String, String>>
     if !current.is_empty() {
         stanzas.push(current);
     }
-    Ok(stanzas)
+    stanzas
+}
+
+/// Parse `apt list` candidate rows. Later duplicates are ignored: apt has
+/// already applied its pin/candidate policy and should print one row.
+pub fn parse_candidates(text: &str) -> HashMap<String, (String, String)> {
+    let mut candidates: HashMap<String, (String, String)> = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("Listing") || line.starts_with("WARNING") {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else { continue };
+        let Some(version) = parts.next() else {
+            continue;
+        };
+        if version == "-" {
+            continue;
+        }
+        let Some((name, suite)) = first.split_once('/') else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let suite = suite.split(',').next().unwrap_or("").to_string();
+        candidates
+            .entry(name.to_string())
+            .or_insert((version.to_string(), suite));
+    }
+    candidates
+}
+
+/// Parse `apt list --upgradable` rows.
+pub fn parse_updates(text: &str) -> Vec<Package> {
+    let mut packages: BTreeMap<String, Package> = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("Listing") {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else { continue };
+        let Some(new_version) = parts.next() else {
+            continue;
+        };
+        let (name, repo) = match first.split_once('/') {
+            Some((name, repo)) => (name, repo),
+            None => (first, "apt"),
+        };
+        let from = line
+            .split('[')
+            .nth(1)
+            .and_then(|rest| rest.split(':').nth(1))
+            .map(|v| v.trim().trim_end_matches(']').to_string())
+            .unwrap_or_default();
+        let mut pkg = Package::new(BackendId::Apt, repo, "", name, new_version);
+        pkg.status = Status::Upgrade { from: from.clone() };
+        pkg.installed_version = if from.is_empty() { None } else { Some(from) };
+        pkg.description = "Upgradable apt package".to_string();
+        packages.insert(name.to_string(), pkg);
+    }
+    packages.into_values().collect()
 }

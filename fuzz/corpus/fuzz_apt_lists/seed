@@ -1,0 +1,5 @@
+Listing...
+foo/trixie 2.0 amd64
+foo/trixie 2.0 amd64 [upgradable from: 1.0]
+bar/trixie - amd64
+WARNING: apt does not have a stable CLI interface.

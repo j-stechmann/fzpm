@@ -1,0 +1,1496 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Broad end-to-end coverage for every command, backend and error path.
+//!
+//! The tests in `cli.rs` exercise the primary flows. This file fills in the
+//! less common branches: usage errors, JSON errors, human output, cache
+//! management, passthrough resolution, picker cancellation/failure, preview
+//! fallbacks and the backend-specific edge cases.
+
+mod common;
+
+use std::fs;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use common::*;
+
+fn refresh(env: &TestEnv, mode: &str) -> String {
+    let output = env.run(&["cache", "refresh", "--mode", mode, "--json"]);
+    assert_success(&output);
+    stdout(&output)
+}
+
+fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
+    let exe = env!("CARGO_BIN_EXE_fzpm");
+    let mut command = Command::new("script");
+    command
+        .arg("-qec")
+        .arg(format!("{exe} {args}"))
+        .arg("/dev/null")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    env.apply_env(&mut command);
+    let mut child = command.spawn().expect("spawn script");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .unwrap();
+    drop(child.stdin.take());
+    child.wait_with_output().expect("wait for script")
+}
+
+fn fake_fzf(env: &TestEnv, body: &str) -> std::path::PathBuf {
+    env.script("fake-fzf", body)
+}
+
+fn selected_fzf(env: &TestEnv, key: &str) -> std::path::PathBuf {
+    fake_fzf(
+        env,
+        &format!("#!/bin/sh\ncat >/dev/null\nprintf 'placeholder\\t%s\\n' '{key}'\nexit 0\n"),
+    )
+}
+
+#[test]
+fn cli_help_version_and_conflicting_options() {
+    let env = TestEnv::new();
+    env.pacman_script();
+
+    for args in [["--help"], ["--version"]] {
+        let output = env.run(&args);
+        assert_success(&output);
+    }
+    let help = stdout(&env.run(&["--help"]));
+    for command in ["install", "update", "remove", "list", "search", "cache"] {
+        assert!(help.contains(command), "help is missing {command}:\n{help}");
+    }
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["update", "--all", "foo"], "either package names or --all"),
+        (&["list", "--available", "--installed"], "choose only one"),
+        (&["list", "--available", "--updates"], "choose only one"),
+        (&["list", "--installed", "--updates"], "choose only one"),
+        (
+            &["search", "x", "--installed", "--updates"],
+            "choose only one",
+        ),
+        (
+            &["cache", "refresh", "--mode", "bogus"],
+            "unknown cache mode",
+        ),
+        (&["--backend", "nope", "list"], "unknown backend"),
+        (&["--backend", "pacman,nope", "list"], "unknown backend"),
+    ];
+    for (args, needle) in cases {
+        let output = env.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?} should be a usage error: stdout={}\nstderr={}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(needle),
+            "{args:?} stderr was:\n{}",
+            stderr(&output)
+        );
+    }
+
+    let known = env.run(&["--backend", "pacman", "cache", "path"]);
+    assert_success(&known);
+
+    // An alias must not just parse; it must select the real backend.
+    env.add_sync("extra", "alias-test", "1.0-1", "alias package");
+    let refreshed = env.run(&[
+        "--backend",
+        "arch",
+        "cache",
+        "refresh",
+        "--mode",
+        "available",
+        "--json",
+    ]);
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 1);
+
+    // --backend accepts the same aliases and case-insensitivity as
+    // FZPM_BACKENDS, including comma-separated lists.
+    for alias in [
+        "arch",
+        "paru",
+        "yay",
+        "debian",
+        "apt-get",
+        "rpm",
+        "fedora",
+        "PACMAN",
+        "arch,paru",
+        "debian,flatpak",
+    ] {
+        let output = env.run(&["--backend", alias, "cache", "path"]);
+        assert_success(&output);
+    }
+}
+
+#[test]
+fn json_errors_stay_machine_readable() {
+    let env = TestEnv::new();
+    let cases: &[(&[&str], i32)] = &[
+        (&["--json", "--no-refresh", "list"], 2),
+        (&["--json", "search", "x", "--no-refresh"], 2),
+        (&["--json", "--backend", "nope", "list"], 2),
+        (&["--json", "cache", "refresh", "--mode", "nope"], 2),
+        (&["--json", "update", "--all", "foo"], 2),
+    ];
+    for (args, code) in cases {
+        let output = env.run(args);
+        assert_eq!(output.status.code(), Some(*code), "{args:?}");
+        let json = json_array(&output);
+        assert_eq!(json["success"], false, "{args:?}: {json}");
+        assert_eq!(json["exit_code"], *code, "{args:?}: {json}");
+        assert!(json["error"].as_str().unwrap_or_default().len() > 4);
+        assert!(
+            stderr(&output).contains("fzpm:"),
+            "{args:?} stderr:\n{}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn human_list_search_limits_and_quiet() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "alpha", "1.0-1", "first alphabet package");
+    env.add_sync("extra", "alphabet", "1.0-1", "second alphabet package");
+    env.add_sync("extra", "beta", "2.0-1", "beta package");
+    env.add_installed("beta", "1.5-1", "beta package");
+    refresh(&env, "available");
+
+    let human = env.run(&["list", "--available"]);
+    assert_success(&human);
+    let text = stdout(&human);
+    assert!(text.contains("alpha"), "{text}");
+    assert!(text.contains("beta"), "{text}");
+    assert!(text.contains("[pacman]"), "{text}");
+    assert!(stderr(&human).contains("3 packages"), "{}", stderr(&human));
+
+    let limited = env.run(&["list", "--available", "--limit", "2"]);
+    assert_success(&limited);
+    assert_eq!(stdout(&limited).lines().count(), 2);
+    assert!(stderr(&limited).contains("2 packages"));
+
+    let quiet = env.run(&["--quiet", "list", "--available", "--limit", "1"]);
+    assert_success(&quiet);
+    assert_eq!(stdout(&quiet).lines().count(), 1);
+    assert!(stderr(&quiet).is_empty(), "stderr:\n{}", stderr(&quiet));
+
+    let exact = env.run(&["search", "alpha"]);
+    assert_success(&exact);
+    let first = stdout(&exact)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    assert!(first.contains("alpha"), "{first}");
+    assert!(stderr(&exact).contains("2 results"));
+    assert_eq!(stdout(&exact).lines().count(), 2);
+
+    let limited_search = env.run(&["search", "alp", "--limit", "1"]);
+    assert_success(&limited_search);
+    assert_eq!(stdout(&limited_search).lines().count(), 1);
+
+    let missing = env.run(&["search", "zzz-nope"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stdout(&missing).is_empty());
+    assert!(stderr(&missing).contains("0 results"));
+
+    let quiet_search = env.run(&["--quiet", "search", "beta"]);
+    assert_success(&quiet_search);
+    assert!(stderr(&quiet_search).is_empty());
+
+    refresh(&env, "installed");
+    let installed = env.run(&["list", "--installed"]);
+    assert_success(&installed);
+    assert!(
+        stdout(&installed).contains("beta"),
+        "{}",
+        stdout(&installed)
+    );
+    let installed_search = env.run(&["search", "bet", "--installed"]);
+    assert_success(&installed_search);
+    assert!(stdout(&installed_search).contains("beta"));
+
+    env.add_update("beta", "1.5-1", "2.0-1");
+    refresh(&env, "updates");
+    let updates = env.run(&["list", "--updates"]);
+    assert_success(&updates);
+    assert!(
+        stdout(&updates).contains("1.5-1 → 2.0-1"),
+        "{}",
+        stdout(&updates)
+    );
+    let update_search = env.run(&["search", "beta", "--updates"]);
+    assert_success(&update_search);
+    assert!(stdout(&update_search).contains("beta"));
+
+    // --refresh forces an explicit refresh even with a valid cache.
+    let forced = env.run(&["list", "--available", "--refresh"]);
+    assert_success(&forced);
+}
+
+#[test]
+fn cache_info_clear_and_refresh_modes() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo package");
+    env.add_installed("foo", "1.0-1", "foo package");
+    env.add_update("foo", "1.0-1", "1.1-1");
+
+    let all = env.run(&["cache", "refresh", "--json"]);
+    assert_success(&all);
+    let summary = json_array(&all);
+    assert_eq!(summary["modes"]["available"], 1, "{summary}");
+    assert_eq!(summary["modes"]["installed"], 1, "{summary}");
+    assert_eq!(summary["modes"]["updates"], 1, "{summary}");
+    assert_eq!(summary["total"], 3, "{summary}");
+
+    let aliases = env.run(&[
+        "cache",
+        "refresh",
+        "--mode",
+        "install,remove,update,available",
+        "--json",
+    ]);
+    assert_success(&aliases);
+    let summary = json_array(&aliases);
+    assert_eq!(summary["total"], 3, "{summary}");
+    assert!(summary["modes"]["available"].as_u64().is_some());
+
+    let human = env.run(&["cache", "info"]);
+    assert_success(&human);
+    let text = stdout(&human);
+    assert!(text.contains("fzpm cache:"), "{text}");
+    assert!(text.contains("available"), "{text}");
+    assert!(text.contains("pacman"), "{text}");
+    assert!(text.contains("packages"), "{text}");
+
+    let path = env.run(&["cache", "path"]);
+    assert_success(&path);
+    assert!(
+        stdout(&path)
+            .trim()
+            .starts_with(env.cache.to_str().unwrap())
+    );
+
+    let cleared = env.run(&["cache", "clear"]);
+    assert_success(&cleared);
+    assert!(stdout(&cleared).contains("Cache cleared."));
+    assert!(!env.cache.join("v8").exists());
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    assert_eq!(json.as_array().unwrap().len(), 3);
+    for mode in json.as_array().unwrap() {
+        assert_eq!(mode["count"], 0, "{mode}");
+        assert_eq!(mode["updated_at"], serde_json::Value::Null);
+    }
+}
+
+#[test]
+fn missing_cache_with_no_refresh_and_no_backends() {
+    let env = TestEnv::new();
+    env.pacman_script();
+
+    let cases: &[&[&str]] = &[
+        &["--no-refresh", "list"],
+        &["--no-refresh", "search", "x"],
+        &["--no-refresh", "update", "--all"],
+        &["--no-refresh", "install"],
+        &["--no-refresh", "remove"],
+        &["--no-refresh", "update"],
+    ];
+    for args in cases {
+        let output = env.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: stdout={}\nstderr={}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("--no-refresh"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+
+    let none = env.run_with_env(&["list", "--available", "--json"], &[("FZPM_BACKENDS", "")]);
+    assert_eq!(none.status.code(), Some(1), "stderr={}", stderr(&none));
+    assert!(
+        stderr(&none).contains("no supported package manager backends"),
+        "{}",
+        stderr(&none)
+    );
+}
+
+#[test]
+fn failing_backend_is_reported_and_cached_without_data() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\necho 'pacman -Slq broke' >&2\nexit 3\n",
+    );
+    env.script("checkupdates", "#!/bin/sh\nexit 1\n");
+
+    let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 0);
+    assert!(
+        stderr(&refreshed).contains("pacman -Slq failed"),
+        "stderr:\n{}",
+        stderr(&refreshed)
+    );
+
+    let listed = env.run(&["list", "--available", "--json"]);
+    assert_success(&listed);
+    assert_eq!(json_array(&listed).as_array().unwrap().len(), 0);
+
+    let human = env.run(&["cache", "info"]);
+    assert_success(&human);
+    assert!(stdout(&human).contains("error:"), "{}", stdout(&human));
+
+    let searched = env.run(&["search", "anything"]);
+    assert_eq!(searched.status.code(), Some(1));
+}
+
+#[test]
+fn explicit_passthrough_dedup_and_backend_priority() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "repo foo");
+    refresh(&env, "available");
+
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    let plain = env.run_with_env(&["--yes", "--dry-run", "install", "foo"], &both);
+    assert_success(&plain);
+    assert!(
+        stdout(&plain).contains("pacman -S --needed --noconfirm -- foo"),
+        "{}",
+        stdout(&plain)
+    );
+
+    let explicit = env.run_with_env(&["--yes", "--dry-run", "install", "pacman:foo"], &both);
+    assert_success(&explicit);
+    assert!(stdout(&explicit).contains("pacman -S --needed --noconfirm -- foo"));
+
+    let forced = env.run_with_env(&["--yes", "--dry-run", "install", "aur:foo"], &both);
+    assert_success(&forced);
+    assert!(
+        stdout(&forced).contains("paru -S --refresh --sudoloop --aur --needed --noconfirm -- foo"),
+        "{}",
+        stdout(&forced)
+    );
+
+    let duplicate = env.run_with_env(
+        &["--yes", "--json", "--dry-run", "install", "foo", "foo"],
+        &both,
+    );
+    assert_success(&duplicate);
+    assert_eq!(
+        json_array(&duplicate)["packages"].as_array().unwrap().len(),
+        1
+    );
+
+    let missing = env.run_with_env(&["--yes", "--dry-run", "install", "not-in-cache"], &both);
+    assert_success(&missing);
+    assert!(
+        stderr(&missing).contains("passing it directly to pacman"),
+        "stderr:\n{}",
+        stderr(&missing)
+    );
+    assert!(stdout(&missing).contains("not-in-cache"));
+
+    env.clear_log();
+    let no_refresh = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "install",
+            "also-missing",
+        ],
+        &both,
+    );
+    assert_success(&no_refresh);
+    assert!(
+        !env.log_contents().contains("-Slq"),
+        "{}",
+        env.log_contents()
+    );
+    assert!(stdout(&no_refresh).contains("also-missing"));
+
+    let remove_missing = env.run_with_env(
+        &["--no-refresh", "--yes", "--dry-run", "remove", "ghost"],
+        &both,
+    );
+    assert_success(&remove_missing);
+    assert!(stdout(&remove_missing).contains("pacman -R --noconfirm -- ghost"));
+
+    let update_missing = env.run_with_env(
+        &["--no-refresh", "--yes", "--dry-run", "update", "ghost"],
+        &both,
+    );
+    assert_success(&update_missing);
+    assert!(
+        stderr(&update_missing).contains("selective upgrades leave a rolling-release"),
+        "{}",
+        stderr(&update_missing)
+    );
+    assert!(stdout(&update_missing).contains("pacman -S --needed --noconfirm -- ghost"));
+
+    let no_backend = env.run_with_env(
+        &["--no-refresh", "--yes", "install", "ghost"],
+        &[("FZPM_BACKENDS", "")],
+    );
+    assert_eq!(no_backend.status.code(), Some(1));
+    assert!(
+        stderr(&no_backend).contains("no backend available"),
+        "{}",
+        stderr(&no_backend)
+    );
+}
+
+#[test]
+fn failed_action_returns_json_error_and_marks_cache_stale() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        r#"#!/bin/sh
+case "$1" in
+  -Slq) cat "$FZPM_TEST_SL" 2>/dev/null; exit 0 ;;
+  -Qu) cat "$FZPM_TEST_QU" 2>/dev/null; exit 0 ;;
+  -S) echo "cannot install" >&2; exit 5 ;;
+  *) exit 0 ;;
+esac
+"#,
+    );
+    env.add_sync("extra", "foo", "1.0-1", "foo package");
+    refresh(&env, "available");
+
+    let failed = env.run(&["--yes", "--json", "install", "foo"]);
+    assert_eq!(failed.status.code(), Some(1), "stdout={}", stdout(&failed));
+    let json = json_array(&failed);
+    assert_eq!(json["success"], false, "{json}");
+    assert_eq!(json["exit_code"], 1, "{json}");
+    assert_eq!(json["commands"][1]["exit_code"], 5, "{json}");
+    assert!(stderr(&failed).contains("cannot install"));
+    assert!(stderr(&failed).contains("error: pacman command failed"));
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mode"] == "available")
+        .unwrap();
+    assert_eq!(
+        available["stale"], true,
+        "even a failed plan may have changed the system: {json}"
+    );
+}
+
+#[test]
+fn non_interactive_update_and_remove_refuse_without_yes() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    refresh(&env, "installed");
+
+    let update = env.run(&["update", "foo"]);
+    assert_eq!(update.status.code(), Some(2));
+    assert!(stderr(&update).contains("refusing to update"));
+
+    let remove = env.run(&["remove", "foo"]);
+    assert_eq!(remove.status.code(), Some(2));
+    assert!(stderr(&remove).contains("refusing to remove"));
+}
+
+#[test]
+fn pty_decline_and_accept_update_and_remove() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+    refresh(&env, "installed");
+
+    env.clear_log();
+    let declined = pty_run(&env, "update foo", "n\n");
+    let text = format!("{}{}", stdout(&declined), stderr(&declined));
+    assert!(
+        text.contains("Update aborted. Nothing was changed."),
+        "{text}"
+    );
+    assert!(env.log_contents().is_empty(), "{}", env.log_contents());
+
+    let accepted = pty_run(&env, "update foo", "y\n");
+    let text = format!("{}{}", stdout(&accepted), stderr(&accepted));
+    assert!(text.contains("Update complete (1 package)."), "{text}");
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- foo"),
+        "{}",
+        env.log_contents()
+    );
+
+    env.clear_log();
+    let declined_remove = pty_run(&env, "remove foo", "n\n");
+    let text = format!("{}{}", stdout(&declined_remove), stderr(&declined_remove));
+    assert!(
+        text.contains("Removal aborted. Nothing was removed."),
+        "{text}"
+    );
+    assert!(env.log_contents().is_empty());
+
+    let accepted_remove = pty_run(&env, "remove foo", "y\n");
+    let text = format!("{}{}", stdout(&accepted_remove), stderr(&accepted_remove));
+    assert!(text.contains("Removal complete (1 package)."), "{text}");
+    assert!(
+        env.log_contents().contains("pacman -R --noconfirm -- foo"),
+        "{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn preview_all_unknown_aur_missing_custom_and_errors() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&refreshed);
+
+    let all = env.run(&["__preview", "__all__"]);
+    assert_success(&all);
+    assert!(stdout(&all).contains("ALL — update everything"));
+
+    let unknown = env.run(&["__preview", "pacman:::does-not-exist"]);
+    assert_success(&unknown);
+    assert!(stdout(&unknown).contains("Package details are not available yet."));
+    assert!(stdout(&unknown).contains("Key: pacman:::does-not-exist"));
+
+    // Force the AUR helper lookup to fail with an empty PATH. (The host may
+    // have paru installed, so /usr/bin would still be found.)
+    let empty_bin = env.dir.path().join("empty-bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    let no_helper = env.run_with_env(
+        &["__preview", "aur:aur::slow-aur"],
+        &[
+            ("PATH", empty_bin.to_str().unwrap()),
+            ("FZPM_AUR_HELPER", ""),
+        ],
+    );
+    assert_success(&no_helper);
+    assert!(
+        stdout(&no_helper).contains("No AUR helper is available."),
+        "{}",
+        stdout(&no_helper)
+    );
+    assert!(stdout(&no_helper).contains("https://aur.archlinux.org/packages/slow-aur"));
+
+    // A custom backend record is resolvable through the session index but has
+    // no manager stanza, so the preview explains that instead of panicking.
+    let mut pkg = fzpm::model::Package::new(
+        fzpm::model::BackendId::Custom("custom".into()),
+        "elsewhere",
+        "",
+        "thing",
+        "1",
+    );
+    pkg.description = "custom package".into();
+    let session = env.dir.path().join("custom-session.tsv");
+    fs::write(&session, pkg.record_line() + "\n").unwrap();
+    let custom = env.run_with_env(
+        &["__preview", &pkg.key],
+        &[("FZPM_SESSION_INDEX", session.to_str().unwrap())],
+    );
+    assert_success(&custom);
+    assert!(
+        stdout(&custom).contains("No preview is available for thing."),
+        "{}",
+        stdout(&custom)
+    );
+
+    // A failing manager still prints the manager's own stderr verbatim, and a
+    // successful stanza without a trailing newline gets one added.
+    let failure_env = TestEnv::new();
+    failure_env.script(
+        "pacman",
+        r#"#!/bin/sh
+case "$1" in
+  -Slq) echo foo; exit 0 ;;
+  -Sii) printf 'manager says no' >&2; exit 7 ;;
+  *) exit 0 ;;
+esac
+"#,
+    );
+    failure_env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&failure_env, "available");
+    let failed = failure_env.run(&["__preview", "pacman:::foo"]);
+    assert_success(&failed);
+    assert!(
+        stdout(&failed).contains("manager says no"),
+        "{}",
+        stdout(&failed)
+    );
+    assert!(stdout(&failed).ends_with('\n'));
+}
+
+#[test]
+fn apt_installed_gzip_alternates_and_all_actions() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let apt_get = env.script(
+        "apt-get",
+        "#!/bin/sh\necho \"apt-get $*\" >> \"$FZPM_TEST_LOG\"\nexit 0\n",
+    );
+    let apt = env.script(
+        "apt",
+        r#"#!/bin/sh
+echo "apt $*" >> "$FZPM_TEST_LOG"
+case "$*" in
+  *--upgradable*) printf 'foo/stable 2.0 amd64 [upgradable from: 1.0]\nbar/stable 1.1 amd64\n' ;;
+  show*) printf 'Package: foo\nVersion: 2.0\nDescription: foo package\n' ;;
+  list*) printf 'Listing...\nfoo/stable 2.0 amd64\nbar/stable 1.1 amd64\ndashed/stable - amd64\nnoslash 1.0 amd64\nWARNING: noise\n' ;;
+esac
+exit 0
+"#,
+    );
+    let lists = env.dir.path().join("apt-lists");
+    fs::create_dir_all(&lists).unwrap();
+    let packages = "Package: foo\nVersion: 2.0\nDescription: foo package\nInstalled-Size: 100\nSize: 2048\nDepends: libc6, libfoo\nProvides: foo-alias\nArchitecture: amd64\nMaintainer: Test <test@example.com>\nSection: utils\nPriority: optional\n\nPackage: foo\nVersion: 1.5\nDescription: older foo\nArchitecture: amd64\n\nPackage: bar\nVersion: 1.1\nDescription: bar package\nArchitecture: amd64\n\n";
+    fs::write(
+        lists.join("deb_debian_dists_trixie_main_binary-amd64_Packages"),
+        packages,
+    )
+    .unwrap();
+    // A gzip list and files that must be ignored by the list scanner.
+    let gz = lists.join("deb_debian_dists_trixie_contrib_binary-amd64_Packages.gz");
+    let mut encoder = flate2::write::GzEncoder::new(
+        fs::File::create(&gz).unwrap(),
+        flate2::Compression::default(),
+    );
+    encoder
+        .write_all(b"Package: baz\nVersion: 3.0\nDescription: baz package\nArchitecture: amd64\n\n")
+        .unwrap();
+    encoder.finish().unwrap();
+    fs::write(lists.join("ignored_Packages.xz"), "not parsed").unwrap();
+    fs::write(lists.join("unrelated.txt"), "not parsed").unwrap();
+
+    let status = env.dir.path().join("dpkg-status");
+    fs::write(
+        &status,
+        "Package: bar\nStatus: install ok installed\nVersion: 1.0\nDescription: bar installed\nArchitecture: amd64\n\nPackage: old\nStatus: deinstall ok config-files\nVersion: 0.1\n\n",
+    )
+    .unwrap();
+
+    let extra = [
+        ("FZPM_BACKENDS", "apt"),
+        ("FZPM_APT_GET", apt_get.to_str().unwrap()),
+        ("FZPM_APT_LIST", apt.to_str().unwrap()),
+        ("FZPM_APT_LISTS", lists.to_str().unwrap()),
+        ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
+    ];
+
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &extra,
+    );
+    assert_success(&refreshed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &extra);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json.as_array().unwrap().len(), 2, "{json}");
+    let foo = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "foo")
+        .unwrap();
+    assert_eq!(foo["status"], "available");
+    assert_eq!(foo["version"], "2.0");
+    let preview = env.run_with_env(&["__preview", foo["key"].as_str().unwrap()], &extra);
+    assert_success(&preview);
+    assert!(stdout(&preview).contains("Package: foo"));
+
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &extra,
+    );
+    assert_success(&installed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--installed", "--json"], &extra);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(json[0]["name"], "bar");
+    assert_eq!(json[0]["installed_version"], "1.0");
+
+    env.clear_log();
+    let remove = env.run_with_env(&["--yes", "remove", "bar"], &extra);
+    assert_success(&remove);
+    assert!(
+        env.log_contents().contains("apt-get remove -y -- bar"),
+        "{}",
+        env.log_contents()
+    );
+
+    let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &extra);
+    assert_success(&updates);
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &extra);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json.as_array().unwrap().len(), 2, "{json}");
+
+    env.clear_log();
+    let all = env.run_with_env(&["--yes", "update", "--all"], &extra);
+    assert_success(&all);
+    let log = env.log_contents();
+    assert!(log.contains("apt-get upgrade -y"), "{log}");
+    assert!(
+        !log.contains("apt-get upgrade -y --"),
+        "update --all must not pass cached package names to apt upgrade: {log}"
+    );
+
+    env.clear_log();
+    let update = env.run_with_env(&["--yes", "update", "foo"], &extra);
+    assert_success(&update);
+    assert!(
+        env.log_contents()
+            .contains("apt-get install -y --only-upgrade -- foo"),
+        "{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn apt_candidate_failure_is_reported() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let apt_get = env.script("apt-get", "#!/bin/sh\nexit 0\n");
+    let apt = env.script("apt", "#!/bin/sh\necho 'apt list exploded' >&2\nexit 9\n");
+    let lists = env.dir.path().join("apt-lists");
+    fs::create_dir_all(&lists).unwrap();
+    let status = env.dir.path().join("dpkg-status");
+    fs::write(&status, "").unwrap();
+    let extra = [
+        ("FZPM_BACKENDS", "apt"),
+        ("FZPM_APT_GET", apt_get.to_str().unwrap()),
+        ("FZPM_APT_LIST", apt.to_str().unwrap()),
+        ("FZPM_APT_LISTS", lists.to_str().unwrap()),
+        ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &extra,
+    );
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 0);
+    assert!(
+        stderr(&refreshed).contains("apt list exploded"),
+        "{}",
+        stderr(&refreshed)
+    );
+}
+
+#[test]
+fn dnf_installed_updates_all_and_failures() {
+    let env = TestEnv::new();
+    let dnf = env.script(
+        "dnf",
+        r#"#!/bin/sh
+echo "dnf $*" >> "$FZPM_TEST_LOG"
+case "$*" in
+  *"repoquery --installed"*) printf 'foo\t1.0\tFoo\t100\thttps://example.com/foo\tMIT\tx86_64\nbar\t0.5\tBar\t50\thttps://example.com/bar\tMIT\tx86_64\n' ;;
+  *"check-update"*) printf 'foo.x86_64\t2.0\trepo-a\n' ;;
+  *"repoquery --available"*) printf 'foo\t2.0\tSummary\trepo-a\t100\t200\thttps://example.com/foo\tMIT\tx86_64\nbar\t0.5\tBar\trepo-a\t10\t20\thttps://example.com/bar\tMIT\tx86_64\n' ;;
+  info*) printf 'Name : foo\nVersion : 2.0\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "dnf"),
+        ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+    ];
+
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&installed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--installed", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json.as_array().unwrap().len(), 2, "{json}");
+
+    let preview = env.run_with_env(&["__preview", json[0]["key"].as_str().unwrap()], &envs);
+    assert_success(&preview);
+    assert!(
+        stdout(&preview).contains("Name : foo"),
+        "{}",
+        stdout(&preview)
+    );
+
+    env.clear_log();
+    let remove = env.run_with_env(&["--yes", "remove", "foo"], &envs);
+    assert_success(&remove);
+    assert!(
+        env.log_contents().contains("dnf -y remove -- foo"),
+        "{}",
+        env.log_contents()
+    );
+
+    let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&updates);
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json[0]["status"], "update:1.0", "{json}");
+
+    env.clear_log();
+    let all = env.run_with_env(&["--yes", "update", "--all"], &envs);
+    assert_success(&all);
+    assert!(
+        env.log_contents().contains("dnf -y --refresh upgrade"),
+        "{}",
+        env.log_contents()
+    );
+
+    // check-update failure and repoquery failure are surfaced as warnings but
+    // still leave a valid (empty) cache.
+    let failing = TestEnv::new();
+    let dnf_fail = failing.script("dnf", "#!/bin/sh\necho 'dnf exploded' >&2\nexit 7\n");
+    let fail_envs = [
+        ("FZPM_BACKENDS", "dnf"),
+        ("FZPM_DNF_CMD", dnf_fail.to_str().unwrap()),
+    ];
+    let updates = failing.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &fail_envs,
+    );
+    assert_success(&updates);
+    assert_eq!(json_array(&updates)["total"], 0);
+    assert!(
+        stderr(&updates).contains("check-update failed"),
+        "{}",
+        stderr(&updates)
+    );
+    let available = failing.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &fail_envs,
+    );
+    assert_success(&available);
+    assert_eq!(json_array(&available)["total"], 0);
+    assert!(
+        stderr(&available).contains("failed"),
+        "{}",
+        stderr(&available)
+    );
+}
+
+#[test]
+fn aur_updates_actions_fallback_and_failures() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.script(
+        "paru",
+        r#"#!/bin/sh
+echo "paru $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  -Sl) printf 'aur foo 1.0\naur bar unknown-version\nextra skipped 2.0\nmalformed\n' ;;
+  -Qua) printf 'foo 0.9 -> 1.0\n' ;;
+  -Siia) printf 'Name : foo\nVersion : 1.0\n' ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.0-1", "repo foo");
+    env.add_installed("foo", "0.9", "installed foo");
+    env.add_installed("bar", "0.5", "installed bar");
+    refresh(&env, "available");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&refreshed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&list);
+    let json = json_array(&list);
+    let grouped = by_name(&json);
+    assert_eq!(grouped.get("foo").map(|v| v.len()), Some(2), "{json}");
+    let bar = grouped.get("bar").unwrap();
+    assert_eq!(
+        bar[0]["version"], "0.5",
+        "unknown AUR versions fall back to installed: {json}"
+    );
+    assert_eq!(bar[0]["status"], "installed");
+
+    let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&updates);
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &both);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json[0]["status"], "update:0.9", "{json}");
+
+    env.clear_log();
+    let all = env.run_with_env(&["--yes", "update", "--all"], &both);
+    assert_success(&all);
+    assert!(
+        env.log_contents()
+            .contains("paru -Syu --sudoloop --noconfirm"),
+        "{}",
+        env.log_contents()
+    );
+    assert!(
+        !env.log_contents().contains("pacman -Syu"),
+        "the AUR helper covers repos too: {}",
+        env.log_contents()
+    );
+
+    env.clear_log();
+    let remove = env.run_with_env(&["--yes", "remove", "aur:foo"], &both);
+    assert_success(&remove);
+    assert!(
+        env.log_contents()
+            .contains("paru -R --sudoloop --noconfirm -- foo"),
+        "{}",
+        env.log_contents()
+    );
+
+    // Fallback to paru's own name cache when `-Sl aur` is unsupported.
+    let fallback = TestEnv::new();
+    fallback.pacman_script();
+    let broken = fallback.script("paru-broken", "#!/bin/sh\nexit 1\n");
+    let home = fallback.dir.path().join("home");
+    fs::create_dir_all(home.join(".cache/paru")).unwrap();
+    fs::write(
+        home.join(".cache/paru/packages.aur"),
+        "from-cache\nanother\n",
+    )
+    .unwrap();
+    let fallback_env = [
+        ("FZPM_BACKENDS", "aur"),
+        ("FZPM_AUR_HELPER", broken.to_str().unwrap()),
+        ("HOME", home.to_str().unwrap()),
+    ];
+    let refreshed = fallback.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &fallback_env,
+    );
+    assert_success(&refreshed);
+    let list = fallback.run_with_env(
+        &["--no-refresh", "list", "--available", "--json"],
+        &fallback_env,
+    );
+    assert_success(&list);
+    let names: Vec<String> = json_array(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec!["another", "from-cache"]);
+
+    // No fallback cache and a failing helper: the refresh reports an error.
+    let no_cache = TestEnv::new();
+    let broken = no_cache.script("paru-broken", "#!/bin/sh\necho nope >&2\nexit 2\n");
+    let refreshed = no_cache.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[
+            ("FZPM_BACKENDS", "aur"),
+            ("FZPM_AUR_HELPER", broken.to_str().unwrap()),
+            ("HOME", no_cache.dir.path().to_str().unwrap()),
+        ],
+    );
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 0);
+    assert!(
+        stderr(&refreshed).contains("failed"),
+        "{}",
+        stderr(&refreshed)
+    );
+
+    // `-Qua` with exit 1 and no stdout means "nothing to update".
+    let empty = TestEnv::new();
+    empty.pacman_script();
+    let helper = empty.script("paru", "#!/bin/sh\nexit 1\n");
+    let refreshed = empty.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &[
+            ("FZPM_BACKENDS", "aur"),
+            ("FZPM_AUR_HELPER", helper.to_str().unwrap()),
+        ],
+    );
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 0);
+}
+
+#[test]
+fn flatpak_user_scope_updates_and_empty_metadata() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak",
+        r#"#!/bin/sh
+echo "flatpak $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  remote-ls)
+    case " $* " in
+      *" --updates "*) printf 'org.example.App\t\t\tflathub\tstable\tx86_64\n' ;;
+      *) printf 'org.example.App\t\t\tflathub\tstable\tx86_64\norg.example.App\tExample\t1.0\tvendor\tstable\tx86_64\norg.empty\t\t\tflathub\tstable\tx86_64\n' ;;
+    esac
+    ;;
+  list) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+  search) printf 'org.example.App\tExample\t1.0\tstable\tflathub\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &envs,
+    );
+    assert_success(&refreshed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(
+        json.as_array().unwrap().len(),
+        2,
+        "app IDs are deduplicated: {json}"
+    );
+    let human = env.run_with_env(&["--no-refresh", "list", "--available"], &envs);
+    assert_success(&human);
+    assert!(
+        stdout(&human).contains("Flatpak application"),
+        "{}",
+        stdout(&human)
+    );
+
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&installed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--installed", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json[0]["scope"], "user", "{json}");
+
+    env.clear_log();
+    let remove = env.run_with_env(&["--yes", "remove", "flatpak:org.example.App"], &envs);
+    assert_success(&remove);
+    assert!(
+        env.log_contents()
+            .contains("flatpak uninstall -y --noninteractive --user org.example.App"),
+        "{}",
+        env.log_contents()
+    );
+
+    let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&updates);
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json[0]["status"], "update:stable", "{json}");
+
+    env.clear_log();
+    let all = env.run_with_env(&["--yes", "update", "--all"], &envs);
+    assert_success(&all);
+    assert!(
+        env.log_contents()
+            .contains("flatpak update -y --noninteractive --user"),
+        "{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn picker_cancellation_unknown_selection_and_missing_fzf() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    refresh(&env, "installed");
+
+    let cancel = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nexit 1\n");
+    let cancelled = env.run_with_env(&["install"], &[("FZPM_FZF_CMD", cancel.to_str().unwrap())]);
+    assert_eq!(
+        cancelled.status.code(),
+        Some(130),
+        "stderr={}",
+        stderr(&cancelled)
+    );
+    let text = format!("{}{}", stdout(&cancelled), stderr(&cancelled));
+    assert!(
+        text.contains("Installation cancelled. Nothing was installed."),
+        "{text}"
+    );
+
+    let empty = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nexit 0\n");
+    let empty_out = env.run_with_env(&["remove"], &[("FZPM_FZF_CMD", empty.to_str().unwrap())]);
+    assert_eq!(empty_out.status.code(), Some(130));
+    let text = format!("{}{}", stdout(&empty_out), stderr(&empty_out));
+    assert!(
+        text.contains("Removal cancelled. Nothing was removed."),
+        "{text}"
+    );
+
+    let unknown = selected_fzf(&env, "unknown:::key");
+    let unresolved = env.run_with_env(&["install"], &[("FZPM_FZF_CMD", unknown.to_str().unwrap())]);
+    assert_eq!(
+        unresolved.status.code(),
+        Some(1),
+        "stdout={}",
+        stdout(&unresolved)
+    );
+    assert!(
+        stderr(&unresolved).contains("could not be resolved from the cache"),
+        "{}",
+        stderr(&unresolved)
+    );
+
+    let missing = env.run_with_env(&["install"], &[("FZPM_FZF_CMD", "/definitely/not/here")]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("failed to launch fzf"),
+        "{}",
+        stderr(&missing)
+    );
+}
+
+#[test]
+fn picker_keeps_failed_backend_rows_and_handles_timeout() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    // Make the AUR backend fail. A transient failure must not wipe its old
+    // rows from the cache.
+    env.script("paru", "#!/bin/sh\necho 'aur offline' >&2\nexit 4\n");
+    let fzf = selected_fzf(&env, "pacman:::neovim");
+    let no_home = env.dir.path().join("no-home");
+    let output = env.run_with_env(
+        &["--yes", "install"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+            ("HOME", no_home.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+    let cached = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&cached);
+    let names: Vec<String> = json_array(&cached)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "failed backend rows were lost: {names:?}"
+    );
+
+    // A picker that exits immediately while a slow backend is still running
+    // must not hang past --refresh-timeout.
+    let timeout_env = TestEnv::new();
+    timeout_env.pacman_script();
+    let slow = timeout_env.script("paru", "#!/bin/sh\nsleep 5\nexit 0\n");
+    timeout_env.add_sync("extra", "foo", "1.0-1", "foo");
+    let primed = timeout_env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", slow.to_str().unwrap()),
+        ],
+    );
+    assert_success(&primed);
+    let immediate = fake_fzf(&timeout_env, "#!/bin/sh\nexit 0\n");
+    let started = std::time::Instant::now();
+    let output = timeout_env.run_with_env(
+        &["--refresh-timeout", "1", "install"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", slow.to_str().unwrap()),
+            ("FZPM_FZF_CMD", immediate.to_str().unwrap()),
+        ],
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 4, "picker waited too long: {elapsed:?}");
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("still running") || text.contains("did not finish"),
+        "{text}"
+    );
+}
+
+#[test]
+fn model_status_labels_and_display_variants() {
+    use fzpm::model::{BackendId, Package, Status};
+
+    let mut pkg = Package::new(BackendId::Custom("mine".into()), "custom", "", "thing", "1");
+    pkg.description = "a custom thing".into();
+    assert_eq!(pkg.source_label(), "mine");
+    assert!(pkg.display().contains("thing"));
+    assert!(!pkg.is_installed());
+    pkg.status = Status::Installed;
+    assert!(pkg.is_installed());
+    assert!(pkg.display().starts_with('*'));
+
+    for (id, label) in [
+        (BackendId::Pacman, "pacman"),
+        (BackendId::Aur, "AUR"),
+        (BackendId::Flatpak, "flatpak"),
+        (BackendId::Apt, "apt"),
+        (BackendId::Dnf, "dnf"),
+    ] {
+        assert!(!id.label().is_empty());
+        assert!(id.priority() > 0);
+        let _ = Package::new(id, "", "", "x", "1").source_label();
+        assert!(!label.is_empty());
+    }
+
+    let all = Package::all_marker();
+    assert!(all.is_all_marker());
+    assert!(all.display().contains("ALL"));
+    assert_eq!(Status::Marker.code(), "m");
+    assert_eq!(Status::parse("m"), Some(Status::Marker));
+    assert_eq!(Status::parse("a"), Some(Status::Available));
+    assert_eq!(Status::parse("i"), Some(Status::Installed));
+    assert_eq!(
+        Status::parse("u:1.0"),
+        Some(Status::Upgrade { from: "1.0".into() })
+    );
+    assert_eq!(Status::parse("junk"), None);
+
+    assert_eq!(BackendId::parse("arch"), Some(BackendId::Pacman));
+    assert_eq!(BackendId::parse("debian"), Some(BackendId::Apt));
+    assert_eq!(BackendId::parse("fedora"), Some(BackendId::Dnf));
+    assert_eq!(
+        BackendId::parse("custom"),
+        Some(BackendId::Custom("custom".into()))
+    );
+
+    let mut a = Package::new(BackendId::Pacman, "core", "", "x", "1");
+    let b = a.clone();
+    assert_eq!(a, b);
+    use std::collections::HashSet;
+    let mut set = HashSet::new();
+    set.insert(a.clone());
+    assert!(set.contains(&b));
+    a.version = "2".into();
+    assert_eq!(a, b, "identity is the key, not the version");
+}
+
+#[test]
+fn preview_reports_silent_failures_and_missing_commands() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        r#"#!/bin/sh
+case "$1" in
+  -Slq) echo foo ;;
+  -Sii) exit 7 ;;
+  *) exit 0 ;;
+esac
+"#,
+    );
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+
+    let failed = env.run(&["__preview", "pacman:::foo"]);
+    assert_success(&failed);
+    assert!(
+        stdout(&failed).contains("failed (exit status: 7)"),
+        "{}",
+        stdout(&failed)
+    );
+
+    let missing = env.run_with_env(
+        &["__preview", "pacman:::foo"],
+        &[("FZPM_PACMAN_CMD", "/definitely/not/a/program")],
+    );
+    assert_success(&missing);
+    assert!(
+        stdout(&missing).contains("failed to run"),
+        "{}",
+        stdout(&missing)
+    );
+}
+
+#[test]
+fn picker_update_cancel_empty_caches_and_no_commands() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+    let cancel = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nexit 130\n");
+    let cancelled = env.run_with_env(&["update"], &[("FZPM_FZF_CMD", cancel.to_str().unwrap())]);
+    assert_eq!(cancelled.status.code(), Some(130));
+    let text = format!("{}{}", stdout(&cancelled), stderr(&cancelled));
+    assert!(
+        text.contains("Update cancelled. Nothing was changed."),
+        "{text}"
+    );
+
+    let empty_available = TestEnv::new();
+    empty_available.script("pacman", "#!/bin/sh\nexit 0\n");
+    let output = empty_available.run(&["install"]);
+    assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no packages were found"),
+        "{}",
+        stderr(&output)
+    );
+
+    let empty_installed = TestEnv::new();
+    empty_installed.script("pacman", "#!/bin/sh\nexit 0\n");
+    let output = empty_installed.run(&["remove"]);
+    assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no installed packages were found"),
+        "{}",
+        stderr(&output)
+    );
+
+    let flatpak_env = TestEnv::new();
+    let flatpak = flatpak_env.script(
+        "flatpak",
+        "#!/bin/sh\ncase \"$1\" in list|remote-ls) exit 0 ;; esac\nexit 0\n",
+    );
+    let output = flatpak_env.run_with_env(
+        &["--yes", "--dry-run", "update", "--all"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+    assert!(
+        stdout(&output).contains("No commands to run."),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn dry_run_resolves_manager_details_for_the_table() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        r#"#!/bin/sh
+case "$1" in
+  -Slq) cat "$FZPM_TEST_SL" 2>/dev/null ;;
+  -Qu) cat "$FZPM_TEST_QU" 2>/dev/null ;;
+  -Si|-Sii) printf 'Repository      : extra\nName            : foo\nVersion         : 1.2.3-1\nDescription     : resolved by pacman\n' ;;
+  *) exit 0 ;;
+esac
+"#,
+    );
+    env.checkupdates_script("0");
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "0.9-1", "foo");
+    env.add_update("foo", "0.9-1", "1.0-1");
+    refresh(&env, "updates");
+    let dry = env.run(&["--yes", "--dry-run", "update", "foo"]);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(text.contains("1.2.3-1"), "{text}");
+    assert!(text.contains("extra"), "{text}");
+
+    let flatpak_env = TestEnv::new();
+    let flatpak = flatpak_env.script(
+        "flatpak",
+        r#"#!/bin/sh
+case "$1" in
+  remote-ls) printf 'org.example.App\tExample\t\tflathub\tstable\tx86_64\n' ;;
+  search) printf 'org.example.App\tExample\t1.5\tstable\tflathub\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = flatpak_env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &envs,
+    );
+    assert_success(&refreshed);
+    let dry = flatpak_env.run_with_env(
+        &["--yes", "--dry-run", "install", "flatpak:org.example.App"],
+        &envs,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(text.contains("1.5"), "{text}");
+    assert!(text.contains("flatpak/flathub"), "{text}");
+}

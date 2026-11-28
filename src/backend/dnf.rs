@@ -37,13 +37,9 @@ impl Dnf {
             "repoquery",
             "--installed",
             "--qf",
-            "%{name}\\t%{evr}\\n",
+            "%{name}\t%{evr}\n",
         ]) {
-            for line in output.lines() {
-                if let Some((name, version)) = line.split_once('\t') {
-                    map.insert(name.to_string(), version.trim().to_string());
-                }
-            }
+            map = parse_installed_map(&output);
         }
         map
     }
@@ -65,24 +61,9 @@ impl Dnf {
             "--qf",
             format,
         ])?;
-        let mut count = 0;
-        for line in output.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() < 9 || f[0].is_empty() {
-                continue;
-            }
-            let mut pkg = Package::new(BackendId::Dnf, f[3], "", f[0], f[1]);
-            pkg.description = f[2].to_string();
-            pkg.download_size = f[4].parse().unwrap_or(0);
-            pkg.installed_size = f[5].parse().unwrap_or(0);
-            pkg.url = f[6].to_string();
-            pkg.license = f[7].to_string();
-            pkg.arch = f[8].to_string();
-            if let Some(version) = installed.get(f[0]) {
-                pkg.status = Status::Installed;
-                pkg.installed_version = Some(version.clone());
-            }
-            count += 1;
+        let packages = parse_available_rows(&output, &installed);
+        let count = packages.len();
+        for pkg in packages {
             sink(pkg);
         }
         Ok(count)
@@ -94,25 +75,9 @@ impl Dnf {
             "repoquery",
             "--installed",
             "--qf",
-            "%{name}\\t%{evr}\\t%{summary}\\t%{size}\\t%{url}\\t%{license}\\t%{arch}\\n",
+            "%{name}\t%{evr}\t%{summary}\t%{size}\t%{url}\t%{license}\t%{arch}\n",
         ])?;
-        let mut packages = Vec::new();
-        for line in output.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() < 7 || f[0].is_empty() {
-                continue;
-            }
-            let mut pkg = Package::new(BackendId::Dnf, "local", "", f[0], f[1]);
-            pkg.status = Status::Installed;
-            pkg.installed_version = Some(f[1].to_string());
-            pkg.description = f[2].to_string();
-            pkg.installed_size = f[3].parse().unwrap_or(0);
-            pkg.url = f[4].to_string();
-            pkg.license = f[5].to_string();
-            pkg.arch = f[6].to_string();
-            packages.push(pkg);
-        }
-        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let packages = parse_installed_rows(&output);
         let count = packages.len();
         for pkg in packages {
             sink(pkg);
@@ -140,31 +105,103 @@ impl Dnf {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        let mut count = 0;
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let line = line.trim();
-            if line.is_empty()
-                || line.starts_with("Obsoleting")
-                || line.starts_with("Last metadata")
-            {
-                continue;
-            }
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() < 3 {
-                continue;
-            }
-            let (name, _) = f[0].rsplit_once('.').unwrap_or((f[0], ""));
-            let version = f[1];
-            let repo = f[2];
-            let from = installed.get(name).cloned().unwrap_or_default();
-            let mut pkg = Package::new(BackendId::Dnf, repo, "", name, version);
-            pkg.status = Status::Upgrade { from: from.clone() };
-            pkg.installed_version = if from.is_empty() { None } else { Some(from) };
-            count += 1;
+        let packages = parse_update_rows(&String::from_utf8_lossy(&output.stdout), &installed);
+        let count = packages.len();
+        for pkg in packages {
             sink(pkg);
         }
         Ok(count)
     }
+}
+
+/// Parse the `name<TAB>version` output from `dnf repoquery --installed`.
+pub fn parse_installed_map(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        let (Some(name), Some(version)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        if !name.is_empty() {
+            // Only the first two columns are meaningful here; callers may
+            // reuse a richer --qf format.
+            map.insert(name.to_string(), version.trim().to_string());
+        }
+    }
+    map
+}
+
+/// Parse `dnf repoquery --available --qf ...` output.
+pub fn parse_available_rows(text: &str, installed: &HashMap<String, String>) -> Vec<Package> {
+    let mut packages = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 9 || f[0].is_empty() {
+            continue;
+        }
+        let mut pkg = Package::new(BackendId::Dnf, f[3], "", f[0], f[1]);
+        pkg.description = f[2].to_string();
+        pkg.download_size = f[4].parse().unwrap_or(0);
+        pkg.installed_size = f[5].parse().unwrap_or(0);
+        pkg.url = f[6].to_string();
+        pkg.license = f[7].to_string();
+        pkg.arch = f[8].to_string();
+        if let Some(version) = installed.get(f[0]) {
+            pkg.status = Status::Installed;
+            pkg.installed_version = Some(version.clone());
+        }
+        packages.push(pkg);
+    }
+    packages
+}
+
+/// Parse `dnf repoquery --installed --qf ...` output.
+pub fn parse_installed_rows(text: &str) -> Vec<Package> {
+    let mut packages = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 7 || f[0].is_empty() {
+            continue;
+        }
+        let mut pkg = Package::new(BackendId::Dnf, "local", "", f[0], f[1]);
+        pkg.status = Status::Installed;
+        pkg.installed_version = Some(f[1].to_string());
+        pkg.description = f[2].to_string();
+        pkg.installed_size = f[3].parse().unwrap_or(0);
+        pkg.url = f[4].to_string();
+        pkg.license = f[5].to_string();
+        pkg.arch = f[6].to_string();
+        packages.push(pkg);
+    }
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+    packages
+}
+
+/// Parse `dnf check-update` output.
+pub fn parse_update_rows(text: &str, installed: &HashMap<String, String>) -> Vec<Package> {
+    let mut packages = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("Obsoleting") || line.starts_with("Last metadata") {
+            continue;
+        }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 3 {
+            continue;
+        }
+        let (name, _) = f[0].rsplit_once('.').unwrap_or((f[0], ""));
+        if name.is_empty() {
+            continue;
+        }
+        let version = f[1];
+        let repo = f[2];
+        let from = installed.get(name).cloned().unwrap_or_default();
+        let mut pkg = Package::new(BackendId::Dnf, repo, "", name, version);
+        pkg.status = Status::Upgrade { from: from.clone() };
+        pkg.installed_version = if from.is_empty() { None } else { Some(from) };
+        packages.push(pkg);
+    }
+    packages
 }
 
 impl Backend for Dnf {

@@ -1,0 +1,64 @@
+# Podman distro tests
+
+`run.sh` builds a statically linked `fzpm` and runs the same end-to-end checks
+against real package managers in four ephemeral containers:
+
+| Image | Package manager | Preview command |
+| --- | --- | --- |
+| `archlinux:latest` | pacman | `pacman -Qi/-Sii` |
+| `debian:stable-slim` | apt | `apt show` |
+| `ubuntu:24.04` | apt | `apt show` |
+| `fedora:latest` | dnf5 | `dnf info` |
+
+## Usage
+
+```sh
+# default: pull missing images, refresh metadata, run plans and live
+# install/remove of a small package inside each disposable container
+tests/podman/run.sh
+
+# only verify metadata, listings, previews and dry-run plans
+FZPM_PODMAN_LIVE=0 tests/podman/run.sh
+
+# a subset
+FZPM_PODMAN_DISTROS="archlinux:latest fedora:latest" tests/podman/run.sh
+```
+
+Per-distro logs are written to `target/podman-logs/`.
+
+## What is checked
+
+Each container verifies:
+
+- `--version`, `cache path`, `cache clear`;
+- a real available-cache refresh with a non-zero package count;
+- `list --available --limit`, `search`, and JSON well-formedness;
+- installed and updates cache refreshes;
+- `cache info --json` for all three modes;
+- install/update-all/remove dry-run plans with the manager's native argv;
+- the preview stanza from the manager itself;
+- the JSON error object and usage exit code;
+- in live mode, a real install and removal followed by a manager-specific
+  `pacman -Q` / `dpkg -s` / `rpm -q` existence check.
+
+## Why a static binary?
+
+The host build links the host glibc (for example 2.44), which is newer than
+Debian 13 (2.41) and Ubuntu 24.04 (2.39). The runner therefore builds with:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C target-feature=+crt-static' \
+cargo build --release --target x86_64-unknown-linux-gnu
+```
+
+No Rust toolchain or fzf is needed inside the containers; only the distro's
+real package manager is used.
+
+## Requirements
+
+- `podman`
+- network access for image pulls, distro metadata and live package installs
+- a Rust toolchain on the host
+
+Nothing is installed on the host. Live package installs happen only inside the
+`--rm` containers.
