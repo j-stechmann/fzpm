@@ -557,6 +557,12 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 - fzpm respects `DBPath` from `/etc/pacman.conf` but does not evaluate `Include`
   directives; use `FZPM_DB_PATH` if your configuration is unusual.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the Git flow, the mandatory
+pre-commit test suite, testing expectations, clarity standards and the
+independent review requirement.
+
 ## License
 
 fzpm is licensed under the **GNU General Public License, version 2 only**

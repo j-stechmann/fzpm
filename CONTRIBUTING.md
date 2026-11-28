@@ -1,0 +1,141 @@
+# Contributing to fzpm
+
+Thanks for improving fzpm. These guidelines are mandatory for every change:
+they keep the history reviewable, the test suite trustworthy, and the CLI
+predictable for users and scripts.
+
+## Before you start
+
+You need:
+
+- a Rust toolchain (1.88 or newer);
+- `podman` and network access for the distro matrix and live installs;
+- `cargo-fuzz` on a nightly toolchain for coverage-guided fuzzing;
+- `llvm-tools` (`llvm-profdata` and `llvm-cov`) for the coverage report.
+
+If a prerequisite is missing, set it up first. Skipping a test layer is not an
+acceptable shortcut.
+
+New files that contain code or shell scripts start with an
+`SPDX-License-Identifier: GPL-2.0-only` header, matching the rest of the
+repository.
+
+## Git flow
+
+This repository follows the classic Git flow model:
+
+| Branch | Purpose |
+| --- | --- |
+| `master` | Production branch. Always release-ready and tagged. |
+| `develop` | Integration branch. All finished work lands here first. |
+| `feature/<slug>` | A single feature or refactor, branched from `develop`. |
+| `release/<version>` | Release stabilization, branched from `develop`. |
+| `hotfix/<version>` | Urgent production fix, branched from `master`. |
+
+> `master` is this repository's production branch, equivalent to `main` in the
+> canonical model. Do not rename it without coordinating with maintainers.
+
+The flow:
+
+1. Branch a feature from `develop`:
+   ```sh
+   git switch develop
+   git pull --ff-only
+   git switch -c feature/short-description
+   ```
+2. Keep the branch focused. Rebase on `develop` and clean up your own commits
+   before review; never force-push a shared branch.
+3. Open a pull request into `develop`. Wait for an independent review (see
+   below) and for the full suite to pass.
+4. Merge with `--no-ff` so the branch remains visible in history, then delete
+   the feature branch.
+5. For a release, branch `release/<version>` from `develop`, finish testing and
+   version bumps there, merge into `master`, tag the release, and merge the
+   release branch back into `develop`.
+6. For a hotfix, branch `hotfix/<version>` from `master`, merge into `master`,
+   tag it, and merge it back into `develop`.
+
+Commit messages use a short imperative subject line, followed by a body that
+explains **why** the change is needed. Reference the issue or pull request when
+one exists.
+
+## Run the whole suite before every commit
+
+Every commit must be made with the complete suite passing on your machine.
+Do not rely on CI to discover failures first. Run, in this order:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+tests/coverage.sh
+FZPM_FUZZ_SECONDS=600 tests/fuzz.sh
+tests/podman/run.sh
+```
+
+Notes on the maximum-effort configuration:
+
+- **Podman:** leave `FZPM_PODMAN_DISTROS` unset so all four images run (Arch
+  Linux, Debian, Ubuntu and Fedora), and keep `FZPM_PODMAN_LIVE=1` (the
+  default) so real install/remove checks execute inside the containers.
+  Per-distro logs are written to `target/podman-logs/`.
+- **Fuzzing:** `FZPM_FUZZ_SECONDS=600` runs each libFuzzer target for ten
+  minutes. This is the required pre-commit run; a shorter smoke run does not
+  satisfy the gate.
+- **Coverage:** `tests/coverage.sh` must complete without errors. Investigate
+  any unexplained drop in coverage rather than lowering expectations.
+
+Include the command summary and any relevant log paths in the pull request.
+`tests/README.md` and `tests/podman/README.md` describe the layers and their
+prerequisites.
+
+## Tests must be updated or extended with every change
+
+A change is not complete without tests that would fail without it:
+
+- New or changed behavior: add or extend coverage in `tests/cli.rs` or
+  `tests/e2e.rs`.
+- Parser or untrusted-input changes: add a fixture, a deterministic case in
+  `tests/fuzz_regressions.rs`, and the matching libFuzzer target plus a seed in
+  `fuzz/corpus/`.
+- Bug fixes: add a regression test that fails before the fix.
+- Backend or distro behavior: extend `tests/podman/container-test.sh` and, when
+  needed, the matrix in `tests/podman/run.sh`.
+- User-visible behavior, flags, environment variables, or output: update the
+  relevant section of `README.md`.
+
+Do not submit a change that only adjusts tests to match a bug.
+
+## Clarity is paramount
+
+Clarity applies to both the code and the user experience:
+
+- Prefer descriptive names, small focused functions, and comments that explain
+  *why* rather than restating the code.
+- Error messages must say what failed and what the user can do next.
+- Keep flags, human output, JSON output, and exit codes consistent across
+  commands. Automation depends on them.
+- Preview, confirmation and destructive operation behavior must stay
+  predictable; never add a surprise prompt or silent action.
+- Update `README.md`, `tests/README.md` and `tests/podman/README.md` whenever
+  commands, prerequisites or behavior change.
+
+If a reviewer has to ask what a name, message or test means, the change is not
+ready.
+
+## Every change needs independent review
+
+Every change must be reviewed and approved by someone other than its author:
+a human or an AI agent. Self-review does not count.
+
+Record the reviewer and a link to the review in the pull request. Reviewers
+check that:
+
+- the change has tests, and the tests exercise the new behavior;
+- the full-suite evidence above is present and green;
+- names, messages and UX are clear and consistent;
+- documentation is updated where needed;
+- unrelated changes are not mixed in;
+- sudo, destructive and package-manager paths are safe.
+
+Merge only after the review is recorded and the suite passes.
