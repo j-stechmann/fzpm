@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+
+use serde::{Deserialize, Serialize};
+
+use crate::util::{human_size, pad, sanitize_field, truncate};
+
+pub const LIST_SEP: char = '\u{1f}';
+
+/// Result of refreshing one backend; stored in the cache metadata.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackendStat {
+    pub backend: String,
+    pub count: usize,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BackendId {
+    Pacman,
+    Aur,
+    Flatpak,
+    Apt,
+    Dnf,
+    Custom(String),
+}
+
+impl BackendId {
+    pub fn as_str(&self) -> &str {
+        match self {
+            BackendId::Pacman => "pacman",
+            BackendId::Aur => "aur",
+            BackendId::Flatpak => "flatpak",
+            BackendId::Apt => "apt",
+            BackendId::Dnf => "dnf",
+            BackendId::Custom(name) => name,
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pacman" | "arch" => Some(BackendId::Pacman),
+            "aur" | "paru" | "yay" => Some(BackendId::Aur),
+            "flatpak" => Some(BackendId::Flatpak),
+            "apt" | "apt-get" | "debian" => Some(BackendId::Apt),
+            "dnf" | "rpm" | "fedora" => Some(BackendId::Dnf),
+            other if !other.is_empty() => Some(BackendId::Custom(other.to_string())),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            BackendId::Pacman => "pacman",
+            BackendId::Aur => "AUR",
+            BackendId::Flatpak => "flatpak",
+            BackendId::Apt => "apt",
+            BackendId::Dnf => "dnf",
+            BackendId::Custom(name) => name,
+        }
+    }
+
+    /// Order used when several backends provide a package with the same name.
+    pub fn priority(&self) -> u8 {
+        match self {
+            BackendId::Pacman => 10,
+            BackendId::Apt => 10,
+            BackendId::Dnf => 10,
+            BackendId::Aur => 20,
+            BackendId::Flatpak => 30,
+            BackendId::Custom(_) => 50,
+        }
+    }
+}
+
+impl fmt::Display for BackendId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Available for installation (not currently installed).
+    Available,
+    /// Installed; used by the remove picker.
+    Installed,
+    /// An update is available from `from`.
+    Upgrade { from: String },
+    /// The synthetic "ALL" entry in the update picker.
+    Marker,
+}
+
+impl Status {
+    pub fn code(&self) -> String {
+        match self {
+            Status::Available => "a".to_string(),
+            Status::Installed => "i".to_string(),
+            Status::Upgrade { from } => format!("u:{}", sanitize_field(from)),
+            Status::Marker => "m".to_string(),
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "a" => Some(Status::Available),
+            "i" => Some(Status::Installed),
+            "m" => Some(Status::Marker),
+            other if other.starts_with("u:") => Some(Status::Upgrade {
+                from: other[2..].to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn is_installed(&self) -> bool {
+        matches!(self, Status::Installed | Status::Upgrade { .. })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Package {
+    pub key: String,
+    pub name: String,
+    pub version: String,
+    pub backend: BackendId,
+    /// Repository / origin (e.g. `extra`, `aur`, `flathub`, `main`).
+    pub repo: String,
+    /// Installation scope for backends that have one (`system` / `user`).
+    pub scope: String,
+    pub status: Status,
+    pub installed_version: Option<String>,
+    pub description: String,
+    pub url: String,
+    pub download_size: u64,
+    pub installed_size: u64,
+    pub deps: Vec<String>,
+    pub provides: Vec<String>,
+    pub license: String,
+    pub arch: String,
+    pub packager: String,
+    pub build_date: i64,
+    /// Free-form extra lines shown in the info card, e.g. `AUR URL`.
+    pub extra: Vec<(String, String)>,
+}
+
+impl PartialEq for Package {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for Package {}
+
+impl Hash for Package {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+    }
+}
+
+impl Package {
+    pub fn new(
+        backend: BackendId,
+        repo: impl Into<String>,
+        scope: impl Into<String>,
+        name: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
+        let repo = repo.into();
+        let scope = scope.into();
+        let name = name.into();
+        let key = format!("{}:{}:{}:{}", backend.as_str(), repo, scope, name);
+        Self {
+            key,
+            name,
+            version: version.into(),
+            backend,
+            repo,
+            scope,
+            status: Status::Available,
+            installed_version: None,
+            description: String::new(),
+            url: String::new(),
+            download_size: 0,
+            installed_size: 0,
+            deps: Vec::new(),
+            provides: Vec::new(),
+            license: String::new(),
+            arch: String::new(),
+            packager: String::new(),
+            build_date: 0,
+            extra: Vec::new(),
+        }
+    }
+
+    /// The synthetic "update everything" entry.
+    pub fn all_marker() -> Self {
+        let mut pkg = Package::new(BackendId::Pacman, "", "", "ALL", "");
+        pkg.key = "__all__".to_string();
+        pkg.status = Status::Marker;
+        pkg.description =
+            "Update every package that has an update available across all backends".to_string();
+        pkg
+    }
+
+    pub fn is_all_marker(&self) -> bool {
+        self.key == "__all__"
+    }
+
+    pub fn is_installed(&self) -> bool {
+        self.status.is_installed()
+    }
+
+    pub fn source_label(&self) -> String {
+        match self.backend {
+            BackendId::Pacman => {
+                if self.repo.is_empty() {
+                    "pacman".to_string()
+                } else {
+                    self.repo.clone()
+                }
+            }
+            BackendId::Aur => "AUR".to_string(),
+            BackendId::Flatpak => {
+                if self.repo.is_empty() {
+                    "flatpak".to_string()
+                } else {
+                    format!("flatpak/{}", self.repo)
+                }
+            }
+            BackendId::Apt => {
+                if self.repo.is_empty() {
+                    "apt".to_string()
+                } else {
+                    format!("apt/{}", self.repo)
+                }
+            }
+            BackendId::Dnf => format!("dnf/{}", self.repo),
+            BackendId::Custom(_) => self.backend.label().to_string(),
+        }
+    }
+
+    /// Human readable list line (used by the selection table and `fzpm list`).
+    pub fn display(&self) -> String {
+        if self.is_all_marker() {
+            return format!(
+                "{}  {}",
+                pad("ALL", 30),
+                "update every available update (pacman, AUR, flatpak, …)"
+            );
+        }
+        let marker = if self.is_installed() { "*" } else { " " };
+        let name = pad(&self.name, 30);
+        let source = format!("[{}]", self.source_label());
+        let source = pad(&source, 24);
+        let desc = truncate(&self.description, 88);
+        match &self.status {
+            Status::Upgrade { from } => format!(
+                "{} {}  {} → {}  {}  {}",
+                marker, name, from, self.version, source, desc
+            ),
+            _ => {
+                let version = if self.version.is_empty() {
+                    "?".to_string()
+                } else {
+                    self.version.clone()
+                };
+                format!(
+                    "{} {}  {}  {}  {}",
+                    marker,
+                    name,
+                    pad(&version, 16),
+                    source,
+                    desc
+                )
+            }
+        }
+    }
+
+    /// The line piped into fzf: `<name>\t<key>`. Only the name is shown;
+    /// the full metadata is rendered by the preview card.
+    pub fn index_line(&self) -> String {
+        format!(
+            "{}\t{}",
+            sanitize_field(&self.name),
+            sanitize_field(&self.key)
+        )
+    }
+
+    /// Full record, stored in the per-shard cache and the session index.
+    pub fn record_line(&self) -> String {
+        let sep = LIST_SEP.to_string();
+        let deps = self
+            .deps
+            .iter()
+            .map(|d| sanitize_field(d))
+            .collect::<Vec<_>>()
+            .join(&sep);
+        let provides = self
+            .provides
+            .iter()
+            .map(|p| sanitize_field(p))
+            .collect::<Vec<_>>()
+            .join(&sep);
+        let extra = self
+            .extra
+            .iter()
+            .map(|(k, v)| format!("{}={}", sanitize_field(k), sanitize_field(v)))
+            .collect::<Vec<_>>()
+            .join(&sep);
+        [
+            sanitize_field(&self.key),
+            sanitize_field(&self.name),
+            sanitize_field(&self.version),
+            sanitize_field(self.backend.as_str()),
+            sanitize_field(&self.repo),
+            sanitize_field(&self.scope),
+            sanitize_field(&self.status.code()),
+            sanitize_field(self.installed_version.as_deref().unwrap_or("")),
+            sanitize_field(&self.description),
+            sanitize_field(&self.url),
+            self.download_size.to_string(),
+            self.installed_size.to_string(),
+            deps,
+            provides,
+            sanitize_field(&self.license),
+            sanitize_field(&self.arch),
+            sanitize_field(&self.packager),
+            self.build_date.to_string(),
+            extra,
+        ]
+        .join("\t")
+    }
+
+    pub fn from_record(line: &str) -> Option<Self> {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 19 {
+            return None;
+        }
+        let backend = BackendId::parse(fields[3])?;
+        let status = Status::parse(fields[6])?;
+        let deps = if fields[12].is_empty() {
+            Vec::new()
+        } else {
+            fields[12].split(LIST_SEP).map(str::to_string).collect()
+        };
+        let provides = if fields[13].is_empty() {
+            Vec::new()
+        } else {
+            fields[13].split(LIST_SEP).map(str::to_string).collect()
+        };
+        let extra = if fields[18].is_empty() {
+            Vec::new()
+        } else {
+            fields[18]
+                .split(LIST_SEP)
+                .filter_map(|entry| entry.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        Some(Self {
+            key: fields[0].to_string(),
+            name: fields[1].to_string(),
+            version: fields[2].to_string(),
+            backend,
+            repo: fields[4].to_string(),
+            scope: fields[5].to_string(),
+            status,
+            installed_version: if fields[7].is_empty() {
+                None
+            } else {
+                Some(fields[7].to_string())
+            },
+            description: fields[8].to_string(),
+            url: fields[9].to_string(),
+            download_size: fields[10].parse().unwrap_or(0),
+            installed_size: fields[11].parse().unwrap_or(0),
+            deps,
+            provides,
+            license: fields[14].to_string(),
+            arch: fields[15].to_string(),
+            packager: fields[16].to_string(),
+            build_date: fields[17].parse().unwrap_or(0),
+            extra,
+        })
+    }
+
+    pub fn size_summary(&self) -> String {
+        match (self.download_size, self.installed_size) {
+            (0, 0) => "-".to_string(),
+            (0, installed) => format!("installed {}", human_size(installed)),
+            (download, 0) => format!("download {}", human_size(download)),
+            (download, installed) => format!(
+                "download {}, installed {}",
+                human_size(download),
+                human_size(installed)
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Package {
+        let mut pkg = Package::new(BackendId::Pacman, "extra", "", "neovim", "0.12.6-1");
+        pkg.status = Status::Upgrade {
+            from: "0.12.5-1".into(),
+        };
+        pkg.installed_version = Some("0.12.5-1".into());
+        pkg.description = "Fork of Vim".into();
+        pkg.url = "https://neovim.io".into();
+        pkg.download_size = 6_000_000;
+        pkg.installed_size = 30_000_000;
+        pkg.deps = vec!["glibc".into(), "libuv".into()];
+        pkg.provides = vec!["nvim".into()];
+        pkg.license = "Apache-2.0".into();
+        pkg.arch = "x86_64".into();
+        pkg.packager = "Someone".into();
+        pkg.build_date = 1_700_000_000;
+        pkg.extra.push(("AUR URL".into(), "https://example".into()));
+        pkg
+    }
+
+    #[test]
+    fn record_roundtrip() {
+        let pkg = sample();
+        let line = pkg.record_line();
+        let parsed = Package::from_record(&line).expect("record parses");
+        assert_eq!(parsed.key, pkg.key);
+        assert_eq!(parsed.status, pkg.status);
+        assert_eq!(parsed.deps, pkg.deps);
+        assert_eq!(parsed.extra, pkg.extra);
+    }
+
+    #[test]
+    fn tab_in_fields_is_sanitized() {
+        let mut pkg = sample();
+        pkg.description = "a\tb\nc".into();
+        let line = pkg.record_line();
+        let parsed = Package::from_record(&line).unwrap();
+        assert_eq!(parsed.description, "a b c");
+    }
+
+    #[test]
+    fn display_contains_identity() {
+        let pkg = sample();
+        let display = pkg.display();
+        assert!(display.contains("neovim"));
+        assert!(display.contains("0.12.5-1 → 0.12.6-1"));
+        assert!(display.contains("[extra]"));
+    }
+
+    #[test]
+    fn index_line_is_name_and_key() {
+        let pkg = sample();
+        let line = pkg.index_line();
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 2, "index line: {line:?}");
+        assert_eq!(fields[0], "neovim");
+        assert_eq!(fields[1], pkg.key);
+        assert!(!line.contains("Fork of Vim"), "the list shows names only");
+        assert!(!line.contains("[extra]"));
+    }
+
+    #[test]
+    fn duplicate_keys_differ_by_repo() {
+        let a = Package::new(BackendId::Pacman, "core", "", "foo", "1");
+        let b = Package::new(BackendId::Pacman, "extra", "", "foo", "1");
+        assert_ne!(a.key, b.key);
+    }
+}

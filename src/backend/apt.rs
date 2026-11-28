@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use flate2::read::GzDecoder;
+use std::io::Read;
+
+use super::{Action, Backend, Config, Plan};
+use crate::cache::Mode;
+use crate::model::{BackendId, Package, Status};
+use crate::util::run_capture;
+
+pub struct Apt {
+    cfg: Config,
+}
+
+impl Apt {
+    pub fn new(cfg: Config) -> Self {
+        Self { cfg }
+    }
+
+    fn lists(&self) -> Vec<(String, std::path::PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(&self.cfg.apt_lists) else {
+            return Vec::new();
+        };
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.contains("_Packages") {
+                continue;
+            }
+            if name.ends_with(".lz4") || name.ends_with(".zst") || name.ends_with(".xz") {
+                continue;
+            }
+            let component = component_from_filename(&name);
+            files.push((component, entry.path()));
+        }
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        files
+    }
+
+    fn installed_map(&self) -> HashMap<String, String> {
+        let Ok(stanzas) = read_stanzas(&self.cfg.dpkg_status) else {
+            return HashMap::new();
+        };
+        stanzas
+            .into_iter()
+            .filter(|stanza| {
+                stanza
+                    .get("Status")
+                    .map(|s| s.ends_with(" installed"))
+                    .unwrap_or(false)
+            })
+            .filter_map(|stanza| {
+                Some((
+                    stanza.get("Package")?.clone(),
+                    stanza.get("Version")?.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The candidate version for every package, as selected by apt itself.
+    /// `apt list` prints one row per package using apt's pin/candidate policy.
+    fn candidates(&self) -> std::result::Result<HashMap<String, (String, String)>, String> {
+        let output = run_capture(
+            &self.cfg.apt_list,
+            &["list".into(), "-o".into(), "APT::Color=0".into()],
+        )
+        .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        let mut candidates: HashMap<String, (String, String)> = HashMap::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with("Listing") || line.starts_with("WARNING") {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(first) = parts.next() else { continue };
+            let Some(version) = parts.next() else {
+                continue;
+            };
+            if version == "-" {
+                continue;
+            }
+            let Some((name, suite)) = first.split_once('/') else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let suite = suite.split(',').next().unwrap_or("").to_string();
+            candidates
+                .entry(name.to_string())
+                .or_insert((version.to_string(), suite));
+        }
+        Ok(candidates)
+    }
+
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let candidates = self.candidates()?;
+        let installed = self.installed_map();
+
+        // Full metadata for every (name, version) seen in the apt lists.
+        let mut stanzas: HashMap<(String, String), (String, HashMap<String, String>)> =
+            HashMap::new();
+        let mut other_versions: HashMap<String, Vec<String>> = HashMap::new();
+        let mut errors = Vec::new();
+        for (component, path) in self.lists() {
+            let entries = match read_stanzas(&path) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    errors.push(format!("{}: {}", path.display(), err));
+                    continue;
+                }
+            };
+            for stanza in entries {
+                let Some(name) = stanza.get("Package") else {
+                    continue;
+                };
+                let Some(version) = stanza.get("Version") else {
+                    continue;
+                };
+                stanzas
+                    .entry((name.clone(), version.clone()))
+                    .or_insert((component.clone(), stanza.clone()));
+                other_versions
+                    .entry(name.clone())
+                    .or_default()
+                    .push(format!("{} {}", component, version));
+            }
+        }
+
+        let mut count = 0;
+        for (name, (version, suite)) in candidates {
+            let (component, stanza) = stanzas
+                .get(&(name.clone(), version.clone()))
+                .cloned()
+                .unwrap_or_default();
+            let mut pkg = if stanza.is_empty() {
+                Package::new(BackendId::Apt, &suite, "", &name, &version)
+            } else {
+                stanza_to_package(&name, &version, &suite, &component, &stanza)
+            };
+            if let Some(installed_version) = installed.get(&name) {
+                pkg.status = Status::Installed;
+                pkg.installed_version = Some(installed_version.clone());
+            }
+            if let Some(versions) = other_versions.get(&name) {
+                let mut alternates: Vec<String> = versions
+                    .iter()
+                    .filter(|entry| *entry != &format!("{} {}", component, version))
+                    .cloned()
+                    .collect();
+                alternates.sort();
+                alternates.dedup();
+                if !alternates.is_empty() {
+                    pkg.extra.push((
+                        "Also available in".into(),
+                        format!("{} (not the apt candidate)", alternates.join(", ")),
+                    ));
+                }
+            }
+            count += 1;
+            sink(pkg);
+        }
+        if count == 0 && !errors.is_empty() {
+            return Err(errors.join("; "));
+        }
+        Ok(count)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let stanzas = read_stanzas(&self.cfg.dpkg_status)?;
+        let mut packages = Vec::new();
+        for stanza in stanzas {
+            if !stanza
+                .get("Status")
+                .map(|s| s.ends_with(" installed"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(name) = stanza.get("Package") else {
+                continue;
+            };
+            let Some(version) = stanza.get("Version") else {
+                continue;
+            };
+            let mut pkg = Package::new(BackendId::Apt, "local", "", name, version);
+            pkg.status = Status::Installed;
+            pkg.installed_version = Some(version.clone());
+            pkg.description = stanza
+                .get("Description")
+                .cloned()
+                .unwrap_or_default()
+                .replace('\n', " ");
+            pkg.url = stanza.get("Homepage").cloned().unwrap_or_default();
+            pkg.installed_size = stanza
+                .get("Installed-Size")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(|kib| kib * 1024)
+                .unwrap_or(0);
+            pkg.deps = split_list(stanza.get("Depends"));
+            pkg.provides = split_list(stanza.get("Provides"));
+            pkg.arch = stanza.get("Architecture").cloned().unwrap_or_default();
+            pkg.packager = stanza.get("Maintainer").cloned().unwrap_or_default();
+            packages.push(pkg);
+        }
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let count = packages.len();
+        for pkg in packages {
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let output = run_capture(
+            &self.cfg.apt_list,
+            &[
+                "list".into(),
+                "--upgradable".into(),
+                "-o".into(),
+                "APT::Color=0".into(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut packages: BTreeMap<String, Package> = BTreeMap::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with("Listing") {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(first) = parts.next() else { continue };
+            let Some(new_version) = parts.next() else {
+                continue;
+            };
+            let (name, repo) = match first.split_once('/') {
+                Some((name, repo)) => (name, repo),
+                None => (first, "apt"),
+            };
+            let from = line
+                .split('[')
+                .nth(1)
+                .and_then(|rest| rest.split(':').nth(1))
+                .map(|v| v.trim().trim_end_matches(']').to_string())
+                .unwrap_or_default();
+            let mut pkg = Package::new(BackendId::Apt, repo, "", name, new_version);
+            pkg.status = Status::Upgrade { from: from.clone() };
+            pkg.installed_version = if from.is_empty() { None } else { Some(from) };
+            pkg.description = "Upgradable apt package".to_string();
+            packages.insert(name.to_string(), pkg);
+        }
+        let count = packages.len();
+        for pkg in packages.into_values() {
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    fn apt_args(&self, args: &[&str], names: &[String]) -> Vec<String> {
+        let mut argv = vec![self.cfg.apt_get.clone()];
+        argv.extend(args.iter().map(|s| s.to_string()));
+        if !names.is_empty() {
+            argv.push("--".into());
+            argv.extend(names.iter().cloned());
+        }
+        argv
+    }
+}
+
+impl Backend for Apt {
+    fn id(&self) -> BackendId {
+        BackendId::Apt
+    }
+
+    fn is_available(&self) -> bool {
+        self.cfg.dpkg_status.exists() && crate::util::command_exists(&self.cfg.apt_get)
+    }
+
+    fn list(
+        &self,
+        mode: Mode,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
+        match mode {
+            Mode::Available => self.list_available(sink),
+            Mode::Installed => self.list_installed(sink),
+            Mode::Updates => self.list_updates(sink),
+        }
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+    ) -> std::result::Result<Vec<Plan>, String> {
+        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let (label, args): (String, Vec<&str>) = match action {
+            Action::Install => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                (
+                    format!("apt — install {} package(s)", names.len()),
+                    vec!["install", "-y"],
+                )
+            }
+            Action::Update if all => (
+                "apt — upgrade all packages".to_string(),
+                vec!["upgrade", "-y"],
+            ),
+            Action::Update => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                (
+                    format!("apt — update {} package(s)", names.len()),
+                    vec!["install", "-y", "--only-upgrade"],
+                )
+            }
+            Action::Remove => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                (
+                    format!("apt — remove {} package(s)", names.len()),
+                    vec!["remove", "-y"],
+                )
+            }
+        };
+        let argv = self.apt_args(&args, &names);
+        let mut plan = Plan::new(BackendId::Apt, label, argv);
+        plan.env
+            .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+        plan.env
+            .push(("APT_LISTCHANGES_FRONTEND".into(), "none".into()));
+        plan.sudo = true;
+        plan.needs_auth = true;
+        Ok(vec![plan])
+    }
+}
+
+fn component_from_filename(name: &str) -> String {
+    for component in [
+        "main",
+        "contrib",
+        "non-free-firmware",
+        "non-free",
+        "universe",
+        "multiverse",
+        "restricted",
+        "backports",
+    ] {
+        if name.contains(&format!("_{}_", component)) {
+            return component.to_string();
+        }
+    }
+    "apt".to_string()
+}
+
+fn stanza_to_package(
+    name: &str,
+    version: &str,
+    repo: &str,
+    component: &str,
+    stanza: &HashMap<String, String>,
+) -> Package {
+    let mut pkg = Package::new(BackendId::Apt, repo, "", name, version);
+    pkg.description = stanza
+        .get("Description")
+        .cloned()
+        .unwrap_or_default()
+        .replace('\n', " ");
+    pkg.url = stanza.get("Homepage").cloned().unwrap_or_default();
+    pkg.download_size = stanza
+        .get("Size")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    pkg.installed_size = stanza
+        .get("Installed-Size")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|kib| kib * 1024)
+        .unwrap_or(0);
+    pkg.deps = split_list(stanza.get("Depends"));
+    pkg.provides = split_list(stanza.get("Provides"));
+    pkg.license = stanza.get("License").cloned().unwrap_or_default();
+    pkg.arch = stanza.get("Architecture").cloned().unwrap_or_default();
+    pkg.packager = stanza.get("Maintainer").cloned().unwrap_or_default();
+    if !component.is_empty() {
+        pkg.extra.push(("Component".into(), component.to_string()));
+    }
+    if let Some(section) = stanza.get("Section") {
+        pkg.extra.push(("Section".into(), section.clone()));
+    }
+    if let Some(priority) = stanza.get("Priority") {
+        pkg.extra.push(("Priority".into(), priority.clone()));
+    }
+    pkg
+}
+
+fn split_list(value: Option<&String>) -> Vec<String> {
+    value
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_stanzas(path: &Path) -> std::result::Result<Vec<HashMap<String, String>>, String> {
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
+    let text = if path.extension().and_then(|e| e.to_str()) == Some("gz") {
+        let mut decoder = GzDecoder::new(file);
+        let mut text = String::new();
+        decoder
+            .read_to_string(&mut text)
+            .map_err(|e| format!("cannot decompress {}: {}", path.display(), e))?;
+        text
+    } else {
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {}", path.display(), e))?
+    };
+
+    let mut stanzas = Vec::new();
+    let mut current: HashMap<String, String> = HashMap::new();
+    let mut last_key: Option<String> = None;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                stanzas.push(std::mem::take(&mut current));
+            }
+            last_key = None;
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some(key) = &last_key {
+                let value = current.entry(key.clone()).or_default();
+                if !value.is_empty() {
+                    value.push('\n');
+                }
+                value.push_str(line.trim());
+            }
+            continue;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            let key = key.trim().to_string();
+            current.insert(key.clone(), value.trim().to_string());
+            last_key = Some(key);
+        }
+    }
+    if !current.is_empty() {
+        stanzas.push(current);
+    }
+    Ok(stanzas)
+}

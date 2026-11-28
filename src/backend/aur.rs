@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::collections::HashMap;
+
+use super::pacman;
+use super::{Action, Backend, Config, Plan};
+use crate::cache::Mode;
+use crate::model::{BackendId, Package, Status};
+use crate::util::run_capture;
+
+pub struct Aur {
+    cfg: Config,
+    helper: String,
+}
+
+impl Aur {
+    pub fn new(cfg: Config) -> Self {
+        let helper = cfg.aur_helper.clone().unwrap_or_else(|| "paru".to_string());
+        Self { cfg, helper }
+    }
+
+    fn run(&self, args: &[&str]) -> std::result::Result<String, String> {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let output = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "{} {} failed: {}",
+                self.helper,
+                args.join(" "),
+                stderr.trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn installed(&self) -> HashMap<String, String> {
+        pacman::installed_versions(&self.cfg.pacman_db)
+    }
+
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let installed = self.installed();
+        let (output, names_only) = match self.run(&["-Sl", "aur"]) {
+            Ok(output) => (output, false),
+            Err(primary_err) => {
+                // Fallback for paru's own name cache if `-Sl aur` is unsupported.
+                let cache = crate::util::home_dir()
+                    .map(|home| home.join(".cache/paru/packages.aur"))
+                    .filter(|path| path.is_file());
+                match cache {
+                    Some(path) => (
+                        std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+                        true,
+                    ),
+                    None => return Err(primary_err),
+                }
+            }
+        };
+
+        let mut count = 0;
+        for line in output.lines() {
+            let mut parts = line.split_whitespace();
+            let (name, raw_version) = if names_only {
+                let Some(name) = parts.next() else {
+                    continue;
+                };
+                (name, "")
+            } else {
+                let (Some(repo), Some(name)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                if repo != "aur" {
+                    continue;
+                }
+                (name, parts.next().unwrap_or(""))
+            };
+            let version = if raw_version == "unknown-version" || raw_version == "unknown" {
+                String::new()
+            } else {
+                raw_version.to_string()
+            };
+            let mut pkg = Package::new(BackendId::Aur, "aur", "", name, version);
+            if let Some(installed_version) = installed.get(name) {
+                pkg.status = Status::Installed;
+                if pkg.version.is_empty() {
+                    pkg.version = installed_version.clone();
+                }
+                pkg.installed_version = Some(installed_version.clone());
+            }
+            pkg.description = "Arch User Repository package".to_string();
+            pkg.extra.push((
+                "AUR URL".into(),
+                format!("https://aur.archlinux.org/packages/{}", name),
+            ));
+            count += 1;
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    // Installed AUR packages are also present in pacman's local database (the
+    // AUR helper builds normal pacman packages), so they are listed by the
+    // pacman backend. Listing them again here would make the remove picker try
+    // to remove the same package twice.
+    fn list_installed(&self, _sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        Ok(0)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let installed = self.installed();
+        let owned: Vec<String> = vec!["-Qua".to_string()];
+        let raw = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
+        // paru/yay exit with 1 and no output when there is nothing to update.
+        if !raw.status.success() && raw.stdout.is_empty() {
+            return Ok(0);
+        }
+        if !raw.status.success() {
+            return Err(format!(
+                "{} -Qua failed: {}",
+                self.helper,
+                String::from_utf8_lossy(&raw.stderr).trim()
+            ));
+        }
+        let output = String::from_utf8_lossy(&raw.stdout).into_owned();
+        let mut packages = Vec::new();
+        for line in output.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(name) = parts.next() else {
+                continue;
+            };
+            let Some(old) = parts.next() else {
+                continue;
+            };
+            let arrow = parts.next().unwrap_or("");
+            if arrow != "->" {
+                continue;
+            }
+            let Some(new) = parts.next() else {
+                continue;
+            };
+            let from = installed
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| old.to_string());
+            let mut pkg = Package::new(BackendId::Aur, "aur", "", name, new);
+            pkg.status = Status::Upgrade { from: from.clone() };
+            pkg.installed_version = Some(from);
+            pkg.description = "Arch User Repository package".to_string();
+            pkg.extra.push((
+                "AUR URL".into(),
+                format!("https://aur.archlinux.org/packages/{}", name),
+            ));
+            packages.push(pkg);
+        }
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let count = packages.len();
+        for pkg in packages {
+            sink(pkg);
+        }
+        Ok(count)
+    }
+}
+
+impl Backend for Aur {
+    fn id(&self) -> BackendId {
+        BackendId::Aur
+    }
+
+    fn is_available(&self) -> bool {
+        crate::util::command_exists(&self.helper)
+    }
+
+    fn list(
+        &self,
+        mode: Mode,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
+        match mode {
+            Mode::Available => self.list_available(sink),
+            Mode::Installed => self.list_installed(sink),
+            Mode::Updates => self.list_updates(sink),
+        }
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+    ) -> std::result::Result<Vec<Plan>, String> {
+        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let helper = self.helper.clone();
+        let helper_name = self.cfg.aur_helper_name().unwrap_or_else(|| helper.clone());
+
+        // Only force the AUR source when every selected package is a known AUR
+        // entry; unresolved pass-through names must be allowed to resolve to a
+        // repository package first.
+        let all_known_aur = !names.is_empty() && packages.iter().all(|p| p.repo == "aur");
+
+        let (label, argv) = match action {
+            Action::Install => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let label = format!(
+                    "{} — install {} package{} from the AUR",
+                    helper_name,
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" }
+                );
+                let mut argv = vec![helper, "-S".into(), "--sudoloop".into()];
+                if all_known_aur {
+                    argv.push("--aur".into());
+                }
+                argv.extend(["--needed".into(), "--noconfirm".into(), "--".into()]);
+                argv.extend(names);
+                (label, argv)
+            }
+            Action::Update if all => (
+                format!("{} — full system upgrade (repos + AUR)", helper_name),
+                vec![
+                    helper,
+                    "-Syu".into(),
+                    "--sudoloop".into(),
+                    "--noconfirm".into(),
+                ],
+            ),
+            Action::Update => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let label = format!(
+                    "{} — update {} AUR package{}",
+                    helper_name,
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" }
+                );
+                let mut argv = vec![helper, "-S".into(), "--sudoloop".into()];
+                if all_known_aur {
+                    argv.push("--aur".into());
+                }
+                argv.extend(["--noconfirm".into(), "--".into()]);
+                argv.extend(names);
+                (label, argv)
+            }
+            Action::Remove => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let label = format!(
+                    "{} — remove {} package{}",
+                    helper_name,
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" }
+                );
+                let mut argv = vec![
+                    helper,
+                    "-R".into(),
+                    "--sudoloop".into(),
+                    "--noconfirm".into(),
+                    "--".into(),
+                ];
+                argv.extend(names);
+                (label, argv)
+            }
+        };
+
+        let mut plan = Plan::new(BackendId::Aur, label, argv);
+        // AUR helpers run as the user but invoke sudo for the install phase.
+        plan.sudo = false;
+        plan.needs_auth = true;
+        Ok(vec![plan])
+    }
+}

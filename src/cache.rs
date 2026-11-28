@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+use crate::model::{BackendStat, Package};
+use crate::util::{cache_root, fnv1a, now_secs};
+
+pub const CACHE_VERSION: u32 = 8;
+const SHARDS: u64 = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Available,
+    Installed,
+    Updates,
+}
+
+impl Mode {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Mode::Available => "available",
+            Mode::Installed => "installed",
+            Mode::Updates => "updates",
+        }
+    }
+
+    pub fn all() -> [Mode; 3] {
+        [Mode::Available, Mode::Installed, Mode::Updates]
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CacheMeta {
+    pub version: u32,
+    pub mode: String,
+    pub updated_at: i64,
+    pub count: usize,
+    #[serde(default)]
+    pub backends: Vec<BackendStat>,
+}
+
+#[derive(Clone, Debug)]
+pub struct IndexEntry {
+    /// The complete fzf input line: `name<TAB>rest<TAB>key`.
+    pub line: String,
+    pub key: String,
+}
+
+pub fn root() -> PathBuf {
+    cache_root().join(format!("v{CACHE_VERSION}"))
+}
+
+pub fn mode_dir(mode: Mode) -> PathBuf {
+    root().join(mode.name())
+}
+
+pub fn index_path(mode: Mode) -> PathBuf {
+    mode_dir(mode).join("index.tsv")
+}
+
+pub fn records_dir(mode: Mode) -> PathBuf {
+    mode_dir(mode).join("records")
+}
+
+pub fn meta_path(mode: Mode) -> PathBuf {
+    mode_dir(mode).join("meta.json")
+}
+
+pub fn session_path() -> PathBuf {
+    root().join(format!("session-{}.tsv", std::process::id()))
+}
+
+pub fn aur_info_dir() -> PathBuf {
+    cache_root().join("aur-info")
+}
+
+pub fn has_index(mode: Mode) -> bool {
+    index_path(mode).is_file()
+}
+
+pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
+    let path = index_path(mode);
+    let Ok(file) = File::open(&path) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let mut entries = Vec::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((_, key)) = line.rsplit_once('\t')
+            && !key.is_empty()
+        {
+            entries.push(IndexEntry {
+                line: line.clone(),
+                key: key.to_string(),
+            });
+        }
+    }
+    entries
+}
+
+pub fn load_meta(mode: Mode) -> Option<CacheMeta> {
+    let data = fs::read(meta_path(mode)).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+pub fn cache_age_seconds(mode: Mode) -> Option<i64> {
+    let meta = load_meta(mode)?;
+    Some((now_secs() - meta.updated_at).max(0))
+}
+
+fn shard_for(key: &str) -> u64 {
+    fnv1a(key) % SHARDS
+}
+
+/// Write a complete snapshot of `packages` as the cache for `mode`.
+///
+/// All files are written atomically (temp file + rename), so a concurrently
+/// running instance never observes a half-written cache.
+pub fn write_cache(mode: Mode, packages: &[Package], stats: &[BackendStat]) -> Result<usize> {
+    let dir = mode_dir(mode);
+    let records_dir = records_dir(mode);
+    fs::create_dir_all(&records_dir)?;
+
+    let mut sorted: Vec<&Package> = packages.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.version.cmp(&b.version))
+            .then_with(|| a.backend.cmp(&b.backend))
+            .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    // Records: group by shard. The cache stores exactly what the backends
+    // (and therefore the package managers) reported; no deduplication happens
+    // here.
+    let mut shard_lines: HashMap<u64, Vec<String>> = HashMap::new();
+    let seen_index: Vec<&Package> = sorted;
+    for pkg in &seen_index {
+        shard_lines
+            .entry(shard_for(&pkg.key))
+            .or_default()
+            .push(pkg.record_line());
+    }
+
+    let mut written = Vec::new();
+    for (shard, lines) in &shard_lines {
+        let final_path = records_dir.join(format!("{:03}.tsv", shard));
+        let tmp_path = records_dir.join(format!(".{:03}.tsv.{}.tmp", shard, std::process::id()));
+        write_lines_atomic(&tmp_path, &final_path, lines)?;
+        written.push(format!("{:03}.tsv", shard));
+    }
+    // Remove stale shards from a previous, larger snapshot.
+    if let Ok(entries) = fs::read_dir(&records_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".tsv") && !written.contains(&name) {
+                let _ = fs::remove_file(entry.path());
+            }
+            if name.ends_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    // Index: visible display + key.
+    let mut index_lines = Vec::with_capacity(seen_index.len());
+    for pkg in &seen_index {
+        index_lines.push(pkg.index_line());
+    }
+    let index_tmp = dir.join(format!(".index.tsv.{}.tmp", std::process::id()));
+    write_lines_atomic(&index_tmp, &index_path(mode), &index_lines)?;
+
+    let meta = CacheMeta {
+        version: CACHE_VERSION,
+        mode: mode.name().to_string(),
+        updated_at: now_secs(),
+        count: seen_index.len(),
+        backends: stats.to_vec(),
+    };
+    let meta_tmp = dir.join(format!(".meta.json.{}.tmp", std::process::id()));
+    let meta_final = meta_path(mode);
+    write_atomic_bytes(
+        &meta_tmp,
+        &meta_final,
+        serde_json::to_vec_pretty(&meta)
+            .unwrap_or_default()
+            .as_slice(),
+    )?;
+
+    Ok(seen_index.len())
+}
+
+fn write_lines_atomic(tmp: &Path, final_path: &Path, lines: &[String]) -> Result<()> {
+    let file = File::create(tmp)?;
+    let mut writer = BufWriter::new(file);
+    for line in lines {
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\n")?;
+    }
+    writer.flush()?;
+    drop(writer);
+    fs::rename(tmp, final_path)?;
+    Ok(())
+}
+
+fn write_atomic_bytes(tmp: &Path, final_path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = File::create(tmp)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    drop(file);
+    fs::rename(tmp, final_path)?;
+    Ok(())
+}
+
+/// Load every record for a mode. Used by non-interactive list/search and by
+/// the "ALL" update flow; the updates cache is small, the available cache is
+/// larger but still only a few tens of megabytes.
+pub fn load_packages(mode: Mode) -> Vec<Package> {
+    let dir = records_dir(mode);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut packages = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("tsv") {
+            continue;
+        }
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        for line in BufReader::new(file)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if let Some(pkg) = Package::from_record(&line) {
+                packages.push(pkg);
+            }
+        }
+    }
+    packages.sort_by_key(|a| a.name.to_lowercase());
+    packages
+}
+
+/// Look up a single record, preferring the live session index (entries that
+/// arrived after fzf was launched) and then the persisted shard store.
+pub fn lookup(key: &str) -> Option<Package> {
+    if let Ok(path) = std::env::var("FZPM_SESSION_INDEX")
+        && let Some(pkg) = find_in_file(Path::new(&path), key)
+    {
+        return Some(pkg);
+    }
+    let session = session_path();
+    if let Some(pkg) = find_in_file(&session, key) {
+        return Some(pkg);
+    }
+    for mode in Mode::all() {
+        let path = records_dir(mode).join(format!("{:03}.tsv", shard_for(key)));
+        if let Some(pkg) = find_in_file(&path, key) {
+            return Some(pkg);
+        }
+    }
+    None
+}
+
+pub fn lookup_in_mode(mode: Mode, key: &str) -> Option<Package> {
+    if let Ok(path) = std::env::var("FZPM_SESSION_INDEX")
+        && let Some(pkg) = find_in_file(Path::new(&path), key)
+    {
+        return Some(pkg);
+    }
+    let path = records_dir(mode).join(format!("{:03}.tsv", shard_for(key)));
+    find_in_file(&path, key)
+}
+
+fn find_in_file(path: &Path, key: &str) -> Option<Package> {
+    let file = File::open(path).ok()?;
+    for line in BufReader::new(file)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        let first = line.split_once('\t').map(|(f, _)| f).unwrap_or(&line);
+        if first == key
+            && let Some(pkg) = Package::from_record(&line)
+        {
+            return Some(pkg);
+        }
+    }
+    None
+}
+
+/// Append a full record to the live session index so that the preview
+/// subprocess can render items that arrived after the cache was loaded.
+pub fn append_session(file: &mut File, pkg: &Package) -> Result<()> {
+    writeln!(file, "{}", pkg.record_line())?;
+    file.flush()?;
+    Ok(())
+}
+
+pub fn create_session_file() -> Result<(PathBuf, File)> {
+    let path = session_path();
+    crate::util::ensure_parent(&path)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&path)?;
+    Ok((path, file))
+}
+
+pub fn remove_session_file(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+pub fn clear() -> Result<()> {
+    let dir = root();
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BackendId, Status};
+
+    fn pkg(name: &str, repo: &str) -> Package {
+        let mut p = Package::new(BackendId::Pacman, repo, "", name, "1.0-1");
+        p.description = format!("{name} description");
+        p.status = Status::Available;
+        p
+    }
+
+    #[test]
+    fn cache_write_and_read() {
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        let packages = vec![
+            pkg("alpha", "core"),
+            pkg("alpha", "extra"),
+            pkg("beta", "extra"),
+        ];
+        let count = write_cache(Mode::Available, &packages, &[]).unwrap();
+        assert_eq!(count, 3);
+        let index = load_index(Mode::Available);
+        assert_eq!(index.len(), 3);
+        let loaded = load_packages(Mode::Available);
+        assert_eq!(loaded.len(), 3);
+        let key = packages[0].key.clone();
+        let found = lookup_in_mode(Mode::Available, &key).expect("lookup");
+        assert_eq!(found.name, "alpha");
+        assert_eq!(found.repo, "core");
+    }
+}

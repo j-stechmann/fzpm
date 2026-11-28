@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub mod apt;
+pub mod aur;
+pub mod dnf;
+pub mod flatpak;
+pub mod pacman;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::Instant;
+
+use crate::cache::Mode;
+use crate::error::{AppError, Result};
+use crate::model::{BackendId, BackendStat, Package};
+use crate::util::{command_exists, env_flag};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub pacman_db: PathBuf,
+    pub pacman_cmd: String,
+    pub aur_helper: Option<String>,
+    pub flatpak_cmd: String,
+    pub apt_get: String,
+    pub apt_list: String,
+    pub apt_lists: PathBuf,
+    pub dpkg_status: PathBuf,
+    pub dnf_cmd: String,
+    pub no_sudo: bool,
+    pub no_network: bool,
+    /// When set, only these backend ids are used.
+    pub enabled: Option<Vec<BackendId>>,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let pacman_conf = std::env::var_os("FZPM_PACMAN_CONF")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/etc/pacman.conf"));
+        let pacman_db = std::env::var_os("FZPM_DB_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_pacman_db(&pacman_conf));
+
+        let aur_helper = std::env::var("FZPM_AUR_HELPER")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                ["paru", "yay"]
+                    .iter()
+                    .find(|c| command_exists(c))
+                    .map(|c| c.to_string())
+            });
+
+        let enabled = std::env::var("FZPM_BACKENDS").ok().map(|value| {
+            value
+                .split(',')
+                .filter_map(|part| BackendId::parse(part.trim()))
+                .collect::<Vec<_>>()
+        });
+
+        Self {
+            pacman_db,
+            pacman_cmd: std::env::var("FZPM_PACMAN_CMD").unwrap_or_else(|_| "pacman".into()),
+            aur_helper,
+            flatpak_cmd: std::env::var("FZPM_FLATPAK_CMD").unwrap_or_else(|_| "flatpak".into()),
+            apt_get: std::env::var("FZPM_APT_GET").unwrap_or_else(|_| "apt-get".into()),
+            apt_list: std::env::var("FZPM_APT_LIST").unwrap_or_else(|_| "apt".into()),
+            apt_lists: std::env::var_os("FZPM_APT_LISTS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/var/lib/apt/lists")),
+            dpkg_status: std::env::var_os("FZPM_DPKG_STATUS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/var/lib/dpkg/status")),
+            dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
+            no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
+            no_network: env_flag("FZPM_NO_NETWORK"),
+            enabled,
+        }
+    }
+
+    pub fn allows(&self, id: &BackendId) -> bool {
+        match &self.enabled {
+            Some(list) => list.contains(id),
+            None => true,
+        }
+    }
+
+    pub fn aur_helper_name(&self) -> Option<String> {
+        self.aur_helper.as_ref().map(|helper| {
+            PathBuf::from(helper)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| helper.clone())
+        })
+    }
+}
+
+fn default_pacman_db(conf: &std::path::Path) -> PathBuf {
+    // Honour DBPath in the active pacman.conf when present.
+    if let Ok(text) = std::fs::read_to_string(conf) {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix("DBPath") {
+                let value = value.trim_start_matches([' ', '=']).trim();
+                if !value.is_empty() {
+                    return PathBuf::from(value);
+                }
+            }
+        }
+    }
+    PathBuf::from("/var/lib/pacman")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Install,
+    Update,
+    Remove,
+}
+
+impl Action {
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Action::Install => "install",
+            Action::Update => "update",
+            Action::Remove => "remove",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub backend: BackendId,
+    pub label: String,
+    pub argv: Vec<String>,
+    /// The command needs root privileges.
+    pub sudo: bool,
+    /// Credentials must be primed (true for AUR helpers that invoke sudo
+    /// internally even though the helper itself runs as the user).
+    pub needs_auth: bool,
+    pub env: Vec<(String, String)>,
+}
+
+impl Plan {
+    pub fn new(backend: BackendId, label: impl Into<String>, argv: Vec<String>) -> Self {
+        Self {
+            backend,
+            label: label.into(),
+            argv,
+            sudo: false,
+            needs_auth: false,
+            env: Vec::new(),
+        }
+    }
+}
+
+pub trait Backend: Send + Sync {
+    fn id(&self) -> BackendId;
+    fn is_available(&self) -> bool;
+    /// Stream every package relevant to `mode` through `sink`.
+    fn list(&self, mode: Mode, sink: &mut dyn FnMut(Package))
+    -> std::result::Result<usize, String>;
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+    ) -> std::result::Result<Vec<Plan>, String>;
+}
+
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum RefreshMsg {
+    Package(Package),
+    Done {
+        backend: BackendId,
+        count: usize,
+        error: Option<String>,
+        duration_ms: u64,
+    },
+    AllDone,
+}
+
+pub struct RefreshResult {
+    pub packages: Vec<Package>,
+    pub stats: Vec<BackendStat>,
+    pub errors: Vec<String>,
+}
+
+pub struct Manager {
+    backends: Vec<Arc<dyn Backend>>,
+    /// Kept for backend introspection and future plugins.
+    #[allow(dead_code)]
+    pub config: Config,
+}
+
+impl Manager {
+    pub fn detect(config: Config) -> Self {
+        let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
+        let cfg = config.clone();
+        if cfg.allows(&BackendId::Pacman) {
+            let backend = pacman::Pacman::new(cfg.clone());
+            if backend.is_available() {
+                backends.push(Arc::new(backend));
+            }
+        }
+        if cfg.allows(&BackendId::Aur) {
+            let backend = aur::Aur::new(cfg.clone());
+            if backend.is_available() {
+                backends.push(Arc::new(backend));
+            }
+        }
+        if cfg.allows(&BackendId::Flatpak) {
+            let backend = flatpak::Flatpak::new(cfg.clone());
+            if backend.is_available() {
+                backends.push(Arc::new(backend));
+            }
+        }
+        if cfg.allows(&BackendId::Apt) {
+            let backend = apt::Apt::new(cfg.clone());
+            if backend.is_available() {
+                backends.push(Arc::new(backend));
+            }
+        }
+        if cfg.allows(&BackendId::Dnf) {
+            let backend = dnf::Dnf::new(cfg.clone());
+            if backend.is_available() {
+                backends.push(Arc::new(backend));
+            }
+        }
+        backends.sort_by_key(|b| b.id().priority());
+        Self { backends, config }
+    }
+
+    pub fn ids(&self) -> Vec<BackendId> {
+        self.backends.iter().map(|b| b.id()).collect()
+    }
+
+    pub fn labels(&self) -> Vec<String> {
+        self.backends
+            .iter()
+            .map(|b| b.id().label().to_string())
+            .collect()
+    }
+
+    pub fn has(&self, id: &BackendId) -> bool {
+        self.backends.iter().any(|b| &b.id() == id)
+    }
+
+    /// Used for unresolved explicit package names: prefer a native repository
+    /// manager, then the AUR helper (which can resolve both repos and AUR),
+    /// then flatpak.
+    pub fn primary_backend(&self, name: &str) -> Option<BackendId> {
+        for id in [BackendId::Pacman, BackendId::Apt, BackendId::Dnf] {
+            if self.has(&id) {
+                return Some(id);
+            }
+        }
+        if self.has(&BackendId::Aur) {
+            return Some(BackendId::Aur);
+        }
+        if name.contains('.') && self.has(&BackendId::Flatpak) {
+            return Some(BackendId::Flatpak);
+        }
+        self.backends.first().map(|b| b.id())
+    }
+
+    pub fn refresh_blocking(&self, mode: Mode) -> RefreshResult {
+        let (tx, rx) = mpsc::channel();
+        let handle = self.spawn_refresh(mode, tx);
+        let mut result = RefreshResult {
+            packages: Vec::new(),
+            stats: Vec::new(),
+            errors: Vec::new(),
+        };
+        for msg in rx {
+            match msg {
+                RefreshMsg::Package(pkg) => result.packages.push(pkg),
+                RefreshMsg::Done {
+                    backend,
+                    count,
+                    error,
+                    duration_ms,
+                } => {
+                    if let Some(err) = &error {
+                        result.errors.push(format!("{}: {}", backend, err));
+                    }
+                    result.stats.push(BackendStat {
+                        backend: backend.as_str().to_string(),
+                        count,
+                        duration_ms,
+                        error,
+                    });
+                }
+                RefreshMsg::AllDone => break,
+            }
+        }
+        let _ = handle.join();
+        result
+    }
+
+    /// Start refreshing in the background. Emits `Package` messages as each
+    /// backend produces them and a final `Done` per backend and `AllDone`.
+    pub fn spawn_refresh(&self, mode: Mode, tx: Sender<RefreshMsg>) -> thread::JoinHandle<()> {
+        let backends = self.backends.clone();
+        thread::spawn(move || {
+            let mut handles = Vec::new();
+            for backend in backends {
+                let tx = tx.clone();
+                handles.push(thread::spawn(move || {
+                    let started = Instant::now();
+                    let mut count = 0usize;
+                    let result = backend.list(mode, &mut |pkg| {
+                        count += 1;
+                        let _ = tx.send(RefreshMsg::Package(pkg));
+                    });
+                    let (count, error) = match result {
+                        Ok(n) => (n, None),
+                        Err(err) => (count, Some(err)),
+                    };
+                    let _ = tx.send(RefreshMsg::Done {
+                        backend: backend.id(),
+                        count,
+                        error,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    });
+                }));
+            }
+            for handle in handles {
+                let _ = handle.join();
+            }
+            let _ = tx.send(RefreshMsg::AllDone);
+        })
+    }
+
+    pub fn plans(&self, action: Action, packages: &[Package], all: bool) -> Result<Vec<Plan>> {
+        let aur_available = self.has(&BackendId::Aur);
+        let mut plans = Vec::new();
+        for backend in &self.backends {
+            let id = backend.id();
+            let subset: Vec<Package> = packages
+                .iter()
+                .filter(|p| p.backend == id)
+                .cloned()
+                .collect();
+            if all {
+                let has_own = packages.iter().any(|p| p.backend == id);
+                // A paru/yay sysupgrade already covers official repository
+                // packages, so avoid running a redundant pacman -Syu.
+                if id == BackendId::Pacman && aur_available && !has_own {
+                    continue;
+                }
+                if id == BackendId::Pacman && aur_available {
+                    continue;
+                }
+                if id == BackendId::Aur {
+                    let pacman_updates = packages.iter().any(|p| p.backend == BackendId::Pacman);
+                    if !has_own && !pacman_updates {
+                        continue;
+                    }
+                } else if !has_own {
+                    continue;
+                }
+            } else if subset.is_empty() {
+                continue;
+            }
+            let mut produced = backend
+                .plans(action, &subset, all)
+                .map_err(|e| AppError::new(format!("{}: {}", id, e)))?;
+            plans.append(&mut produced);
+        }
+        Ok(plans)
+    }
+}
+
+/// Helper for explicit package names that are not in the cache. They are
+/// handed to the primary backend as-is, and the plan only uses `name`.
+pub fn synthetic_package(backend: BackendId, name: &str, action: Action) -> Package {
+    let mut pkg = Package::new(backend, "", "", name, "");
+    pkg.status = match action {
+        Action::Remove => crate::model::Status::Installed,
+        Action::Update => crate::model::Status::Upgrade {
+            from: String::new(),
+        },
+        Action::Install => crate::model::Status::Available,
+    };
+    pkg
+}

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::collections::HashMap;
+
+use super::{Action, Backend, Config, Plan};
+use crate::cache::Mode;
+use crate::model::{BackendId, Package, Status};
+use crate::util::run_capture;
+
+pub struct Dnf {
+    cfg: Config,
+}
+
+impl Dnf {
+    pub fn new(cfg: Config) -> Self {
+        Self { cfg }
+    }
+
+    fn run(&self, args: &[&str]) -> std::result::Result<String, String> {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let output = run_capture(&self.cfg.dnf_cmd, &owned).map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "{} {} failed: {}",
+                self.cfg.dnf_cmd,
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn installed(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        if let Ok(output) = self.run(&[
+            "-q",
+            "repoquery",
+            "--installed",
+            "--qf",
+            "%{name}\\t%{evr}\\n",
+        ]) {
+            for line in output.lines() {
+                if let Some((name, version)) = line.split_once('\t') {
+                    map.insert(name.to_string(), version.trim().to_string());
+                }
+            }
+        }
+        map
+    }
+
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let installed = self.installed();
+        let format = "%{name}\t%{evr}\t%{summary}\t%{repoid}\t%{size}\t%{installsize}\t%{url}\t%{license}\t%{arch}\n";
+        // dnf decides the candidate with --latest-limit=1. We store exactly
+        // what it reports; there is no local version comparison.
+        let output = self.run(&[
+            "-q",
+            "repoquery",
+            "--available",
+            "--latest-limit=1",
+            "--qf",
+            format,
+        ])?;
+        let mut count = 0;
+        for line in output.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 9 || f[0].is_empty() {
+                continue;
+            }
+            let mut pkg = Package::new(BackendId::Dnf, f[3], "", f[0], f[1]);
+            pkg.description = f[2].to_string();
+            pkg.download_size = f[4].parse().unwrap_or(0);
+            pkg.installed_size = f[5].parse().unwrap_or(0);
+            pkg.url = f[6].to_string();
+            pkg.license = f[7].to_string();
+            pkg.arch = f[8].to_string();
+            if let Some(version) = installed.get(f[0]) {
+                pkg.status = Status::Installed;
+                pkg.installed_version = Some(version.clone());
+            }
+            count += 1;
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let output = self.run(&[
+            "-q",
+            "repoquery",
+            "--installed",
+            "--qf",
+            "%{name}\\t%{evr}\\t%{summary}\\t%{size}\\t%{url}\\t%{license}\\t%{arch}\\n",
+        ])?;
+        let mut packages = Vec::new();
+        for line in output.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 7 || f[0].is_empty() {
+                continue;
+            }
+            let mut pkg = Package::new(BackendId::Dnf, "local", "", f[0], f[1]);
+            pkg.status = Status::Installed;
+            pkg.installed_version = Some(f[1].to_string());
+            pkg.description = f[2].to_string();
+            pkg.installed_size = f[3].parse().unwrap_or(0);
+            pkg.url = f[4].to_string();
+            pkg.license = f[5].to_string();
+            pkg.arch = f[6].to_string();
+            packages.push(pkg);
+        }
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        let count = packages.len();
+        for pkg in packages {
+            sink(pkg);
+        }
+        Ok(count)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        let installed = self.installed();
+        // `check-update` is dnf's authoritative upgrade answer (exit 100
+        // means "updates available").
+        let output = run_capture(
+            &self.cfg.dnf_cmd,
+            &["-q".to_string(), "check-update".to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        if !output.status.success() && output.status.code() != Some(100) {
+            return Err(format!(
+                "{} check-update failed: {}",
+                self.cfg.dnf_cmd,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let mut count = 0;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let line = line.trim();
+            if line.is_empty()
+                || line.starts_with("Obsoleting")
+                || line.starts_with("Last metadata")
+            {
+                continue;
+            }
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 3 {
+                continue;
+            }
+            let (name, _) = f[0].rsplit_once('.').unwrap_or((f[0], ""));
+            let version = f[1];
+            let repo = f[2];
+            let from = installed.get(name).cloned().unwrap_or_default();
+            let mut pkg = Package::new(BackendId::Dnf, repo, "", name, version);
+            pkg.status = Status::Upgrade { from: from.clone() };
+            pkg.installed_version = if from.is_empty() { None } else { Some(from) };
+            count += 1;
+            sink(pkg);
+        }
+        Ok(count)
+    }
+}
+
+impl Backend for Dnf {
+    fn id(&self) -> BackendId {
+        BackendId::Dnf
+    }
+
+    fn is_available(&self) -> bool {
+        crate::util::command_exists(&self.cfg.dnf_cmd)
+    }
+
+    fn list(
+        &self,
+        mode: Mode,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
+        match mode {
+            Mode::Available => self.list_available(sink),
+            Mode::Installed => self.list_installed(sink),
+            Mode::Updates => self.list_updates(sink),
+        }
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+    ) -> std::result::Result<Vec<Plan>, String> {
+        let mut names: Vec<String> = packages.iter().map(|p| p.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let cmd = self.cfg.dnf_cmd.clone();
+        let (label, sub, with_names) = match action {
+            Action::Install => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                (
+                    format!("dnf — install {} package(s)", names.len()),
+                    "install",
+                    true,
+                )
+            }
+            Action::Update if all => ("dnf — upgrade all packages".to_string(), "upgrade", false),
+            Action::Update => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                (
+                    format!("dnf — update {} package(s)", names.len()),
+                    "upgrade",
+                    true,
+                )
+            }
+            Action::Remove => {
+                if names.is_empty() {
+                    return Ok(Vec::new());
+                }
+                (
+                    format!("dnf — remove {} package(s)", names.len()),
+                    "remove",
+                    true,
+                )
+            }
+        };
+        let mut argv = vec![cmd, "-y".into(), sub.into()];
+        if with_names {
+            argv.push("--".into());
+            argv.extend(names);
+        }
+        let mut plan = Plan::new(BackendId::Dnf, label, argv);
+        plan.sudo = true;
+        plan.needs_auth = true;
+        Ok(vec![plan])
+    }
+}
