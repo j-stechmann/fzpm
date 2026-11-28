@@ -300,7 +300,8 @@ fn load_updates(
     policy: RefreshPolicy,
 ) -> Result<(Vec<Package>, bool)> {
     let mut refreshed = false;
-    let needs_refresh = force_refresh || !cache::has_index(Mode::Updates);
+    let needs_refresh =
+        force_refresh || !cache::has_index(Mode::Updates) || cache::is_stale(Mode::Updates);
     if needs_refresh {
         if app.opts.no_refresh && !cache::has_index(Mode::Updates) {
             return Err(AppError::usage(
@@ -340,6 +341,10 @@ fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) -> Result<usi
             "no supported package manager backends were found",
         ));
     }
+    // Record the generation this refresh observed. If a successful action
+    // bumps it while the refresh is in flight, the snapshot is stored as
+    // stale instead of hiding the change.
+    let generation = cache::generation();
     app.out.info(format!(
         "Building {} cache from {}…",
         mode.name(),
@@ -404,7 +409,7 @@ fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) -> Result<usi
     for error in &result.errors {
         app.out.warn(error);
     }
-    let count = cache::write_cache(mode, &result.packages, &result.stats)?;
+    let count = cache::write_cache_at(mode, &result.packages, &result.stats, &generation)?;
     let total_ms: u64 = result.stats.iter().map(|s| s.duration_ms).sum();
     app.out.info(format!(
         "Cached {} package{} in {}ms ({}).",
@@ -562,7 +567,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 
     let mut index = cache::load_index(mode);
     let mut already_refreshed = false;
-    if index.is_empty() && !app.opts.no_refresh {
+    if (index.is_empty() || cache::is_stale(mode)) && !app.opts.no_refresh {
         let policy = if mode == Mode::Updates {
             refresh_policy_for(app, mode)
         } else {
@@ -800,6 +805,17 @@ fn run_action(
     }
 
     let exit_code = if success { 0 } else { 1 };
+    // Any executed plan may have changed what the package managers report.
+    // Bump the generation so every cached mode is treated as stale; the next
+    // picker still opens instantly from it, then replaces its list with the
+    // fresh snapshot, while non-interactive commands rebuild it up front.
+    if !records.is_empty()
+        && let Err(err) = cache::bump_generation()
+    {
+        app.out.warn(format!(
+            "could not mark the package cache stale; the next run may show old data: {err}"
+        ));
+    }
     if success {
         let summary = match action {
             Action::Install => format!(
@@ -1085,7 +1101,7 @@ impl ListKind {
 
 pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
     let mode = kind.mode();
-    if refresh || !cache::has_index(mode) {
+    if refresh || !cache::has_index(mode) || cache::is_stale(mode) {
         if app.opts.no_refresh && !cache::has_index(mode) {
             return Err(AppError::usage(
                 "no cache available and --no-refresh was given",
@@ -1131,7 +1147,7 @@ pub fn search(
     limit: Option<usize>,
 ) -> Result<i32> {
     let mode = kind.mode();
-    if refresh || !cache::has_index(mode) {
+    if refresh || !cache::has_index(mode) || cache::is_stale(mode) {
         if app.opts.no_refresh && !cache::has_index(mode) {
             return Err(AppError::usage(
                 "no cache available and --no-refresh was given",
@@ -1228,6 +1244,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
         updated_at: Option<i64>,
         updated: Option<String>,
         age_seconds: Option<i64>,
+        stale: bool,
         backends: Vec<crate::model::BackendStat>,
     }
     let mut infos = Vec::new();
@@ -1239,6 +1256,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
             updated_at: meta.as_ref().map(|m| m.updated_at),
             updated: meta.as_ref().map(|m| format_timestamp(m.updated_at)),
             age_seconds: cache::cache_age_seconds(mode),
+            stale: cache::is_stale(mode),
             backends: meta.map(|m| m.backends).unwrap_or_default(),
         });
     }
@@ -1251,12 +1269,14 @@ pub fn cache_info(app: &App) -> Result<i32> {
                 Some(seconds) => format!("{}s ago", seconds),
                 None => "never".to_string(),
             };
+            let stale = if info.stale { "  [stale]" } else { "" };
             crate::outln!(
-                "  {:<10} {:>8} packages   updated {:<24} ({})",
+                "  {:<10} {:>8} packages   updated {:<24} ({}){}",
                 info.mode,
                 info.count,
                 info.updated.clone().unwrap_or_else(|| "-".into()),
-                age
+                age,
+                stale
             );
             for backend in &info.backends {
                 let status = match &backend.error {

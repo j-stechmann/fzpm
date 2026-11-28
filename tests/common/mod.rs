@@ -244,6 +244,20 @@ exit 0
             "fake-fzf",
             r#"#!/bin/sh
 echo "fzf $*" >> "$FZPM_TEST_LOG"
+snapshot_watch=
+if [ -n "${FZPM_TEST_SNAPSHOT:-}" ]; then
+  (
+    i=0
+    while [ "$i" -lt 300 ]; do
+      if [ -f "${FZPM_RELOAD_FILE:-}" ]; then
+        cp "$FZPM_RELOAD_FILE" "$FZPM_TEST_SNAPSHOT" 2>/dev/null && exit 0
+      fi
+      sleep 0.01
+      i=$((i + 1))
+    done
+  ) &
+  snapshot_watch=$!
+fi
 : > "$FZPM_TEST_INPUT"
 while IFS= read -r line; do
   printf '%s\n' "$(date +%s%N)" >> "$FZPM_TEST_TIMING"
@@ -253,6 +267,9 @@ if [ -n "$FZPM_TEST_SELECT" ]; then
   for key in $FZPM_TEST_SELECT; do
     awk -F '\t' -v k="$key" '$NF==k {print; exit}' "$FZPM_TEST_INPUT"
   done
+fi
+if [ -n "$snapshot_watch" ]; then
+  wait "$snapshot_watch" 2>/dev/null || true
 fi
 exit 0
 "#,

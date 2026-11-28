@@ -15,7 +15,10 @@ $ fzpm remove           # pick installed packages, confirm, remove
 1. **Instant responsiveness.** fzf is launched immediately from a pre-built
    cache. Package-manager backends are queried in parallel in the background;
    their results are streamed into the running picker as they arrive, and the
-   cache is rewritten for the next launch.
+   cache is rewritten for the next launch. If the fresh snapshot no longer
+   contains an entry that was streamed from the cache (for example a package
+   that was just updated), fzf is told to reload the authoritative snapshot so
+   stale rows disappear.
 2. **A frontend to any package manager.** Backends implement a small trait
    (`list` + `plans`, with optional metadata-refresh hooks). pacman/AUR,
    flatpak, apt and dnf are included.
@@ -41,7 +44,8 @@ $ fzpm remove           # pick installed packages, confirm, remove
 ## Requirements
 
 - Rust 1.88+ (edition 2024; this project was built with rustc 1.102 nightly)
-- `fzf` (tested with 0.75)
+- `fzf` 0.71+ (tested with 0.75; the live picker uses `--listen`,
+  `reload-sync` and `--id-nth`)
 - At least one supported package manager
 
 ## Build
@@ -234,6 +238,8 @@ $XDG_CACHE_HOME/fzpm/v8/
   updates/…                  # same layout, updatable-only view
   pacman-sync/               # checkupdates scratch DB + `fresh` marker
   session-<pid>.tsv          # live entries for previews during a run
+  snapshot-<pid>.tsv         # authoritative list for fzf's reload action
+  generation                 # token bumped after a successful action
 ```
 
 - Index and record files are written atomically (temp file + rename), so a crash
@@ -243,6 +249,13 @@ $XDG_CACHE_HOME/fzpm/v8/
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.
+- If the fresh snapshot differs from what has already been streamed into fzf
+  (entries disappeared), the writer replaces fzf's list with the snapshot using
+  `--listen` + `reload-sync`. An unchanged list is not reloaded, so the query
+  and selections are left alone in the common case.
+- The reload snapshot and fzf's `--listen` socket are removed when the picker
+  exits. Leftover snapshot/temp files from a crash are pruned on the next
+  picker launch (there is no background service).
 - Rootless sources refresh on every rebuild. Root-requiring sources (apt, dnf,
   and pacman when `checkupdates` is unavailable) are left on the system's
   existing metadata; the cache records `metadata not refreshed (needs sudo)`
@@ -251,6 +264,13 @@ $XDG_CACHE_HOME/fzpm/v8/
   dropped.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
+- A successful install/update/remove bumps a cache generation. Existing
+  snapshots stay on disk so the next picker still opens instantly; they are
+  marked stale (`cache info` shows `[stale]`) and are rebuilt by the background
+  refresh, then replaced in the picker if the list changed. Non-interactive
+  `list`/`search` and explicit package names rebuild a stale cache before
+  answering. `--no-refresh` keeps the stale data and does not touch the
+  package managers.
 - `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly
   and is the place where fzpm will explain and ask for sudo for root-requiring
   backends. `list --refresh` and `search --refresh` do the same.
@@ -377,6 +397,7 @@ and the sudo prefix.
 | `FZPM_NO_SUDO` | Set to `1` to disable sudo handling |
 | `FZPM_SESSION_INDEX` | Internal: live session records used by the preview process |
 | `FZPM_PICKER_MODE` | Internal: which cache mode the picker is showing (used for previews) |
+| `FZPM_RELOAD_FILE` | Internal: snapshot path passed to fzf's `reload-sync` command |
 
 fzpm does not download package databases or metadata itself. It runs the
 package managers' own refresh tools: `checkupdates` (which drives pacman against
@@ -439,6 +460,12 @@ Covered end to end:
 - installs and selective updates refresh metadata first (`pacman -Sy`,
   `apt-get update`, `dnf --refresh`), while `update --all` runs the full
   manager sysupgrade even when the cache is empty;
+- a successful action marks the cache stale; `list`/`search` rebuild stale
+  caches, `--no-refresh` keeps them, and `cache info` reports `stale`;
+- the picker asks fzf to reload only when the fresh snapshot drops entries
+  (`--listen` + `reload-sync`); an unchanged list is not reloaded;
+- the picker removes its reload snapshot and `--listen` socket on exit, and
+  orphaned snapshot/temp files are pruned on the next launch;
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;
 - the apt and dnf backends use their native candidate/update queries;

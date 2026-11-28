@@ -15,6 +15,20 @@ fn refresh(env: &TestEnv, mode: &str) -> String {
     stdout(&output)
 }
 
+fn snapshot_files(env: &TestEnv) -> Vec<std::path::PathBuf> {
+    let mut snapshots = Vec::new();
+    let dir = env.cache.join("v8");
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("snapshot-") && name.ends_with(".tsv") {
+                snapshots.push(entry.path());
+            }
+        }
+    }
+    snapshots
+}
+
 #[test]
 fn pacman_names_and_variants_come_from_the_manager() {
     let env = TestEnv::new();
@@ -594,6 +608,10 @@ fn picker_launches_instantly_and_streams_late_results() {
             && !log.contains("--info"),
         "fzf must inherit colors and chrome from the terminal/fzf theme: {log}"
     );
+    assert!(
+        log.contains("--listen=") && log.contains("--id-nth=-1"),
+        "the picker must expose a reload endpoint so stale rows can be dropped: {log}"
+    );
 
     let input = fs::read_to_string(&input_path).unwrap();
     let lines: Vec<&str> = input.lines().collect();
@@ -656,6 +674,129 @@ fn picker_launches_instantly_and_streams_late_results() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"slow-aur"), "cache after streaming: {json}");
+    assert!(
+        snapshot_files(&env).is_empty(),
+        "an unchanged list must not trigger a reload"
+    );
+}
+
+#[test]
+fn successful_action_marks_caches_stale() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "A package");
+    refresh(&env, "available");
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["stale"], false, "{json}");
+
+    let install = env.run(&["--yes", "install", "foo"]);
+    assert_success(&install);
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(
+        available["stale"], true,
+        "a successful action must mark the cache stale: {json}"
+    );
+
+    // --no-refresh keeps honouring the stale snapshot without touching the
+    // manager, so scripts can opt out deliberately.
+    env.clear_log();
+    let stale = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_success(&stale);
+    assert!(
+        !env.log_contents().contains("pacman -Slq"),
+        "--no-refresh must not rebuild the cache:\n{}",
+        env.log_contents()
+    );
+
+    // A plain list sees the stale generation and rebuilds before answering.
+    env.clear_log();
+    let list = env.run(&["list", "--available", "--json"]);
+    assert_success(&list);
+    assert!(
+        env.log_contents().contains("pacman -Slq"),
+        "a stale cache must be rebuilt by list:\n{}",
+        env.log_contents()
+    );
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["stale"], false, "{json}");
+}
+
+#[test]
+fn picker_reload_drops_entries_that_disappeared() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.fake_fzf_script();
+    env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
+
+    // Prime the cache with both backends, as an earlier run would have done.
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ],
+    );
+    assert_success(&primed);
+
+    // Now refresh only pacman. The picker starts from a cache that still has
+    // slow-aur, but the fresh snapshot does not; fzf must be told to reload.
+    let input_path = env.dir.path().join("fzf-input.tsv");
+    fs::write(&input_path, "").unwrap();
+    let snapshot_copy = env.dir.path().join("snapshot-copy.tsv");
+    let output = env.run_with_env(
+        &["--yes", "install"],
+        &[
+            ("FZPM_BACKENDS", "pacman"),
+            ("FZPM_FZF_CMD", env.bin.join("fake-fzf").to_str().unwrap()),
+            ("FZPM_TEST_SELECT", "pacman:::neovim"),
+            ("FZPM_TEST_INPUT", input_path.to_str().unwrap()),
+            ("FZPM_TEST_SNAPSHOT", snapshot_copy.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+
+    let contents =
+        fs::read_to_string(&snapshot_copy).expect("fake fzf captured the reload snapshot");
+    assert!(
+        contents.contains("neovim\tpacman:::neovim"),
+        "snapshot must keep the live entry: {contents}"
+    );
+    assert!(
+        !contents.contains("slow-aur"),
+        "snapshot must drop entries the refresh no longer reports: {contents}"
+    );
+    assert!(
+        snapshot_files(&env).is_empty(),
+        "the picker must remove its own snapshot after exiting"
+    );
 }
 
 #[test]

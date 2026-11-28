@@ -4,15 +4,19 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::model::{BackendStat, Package};
-use crate::util::{cache_root, fnv1a, now_secs};
+use crate::util::{cache_root, ensure_parent, fnv1a, now_secs};
 
 pub const CACHE_VERSION: u32 = 8;
 const SHARDS: u64 = 128;
+
+static GENERATION_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -41,6 +45,11 @@ pub struct CacheMeta {
     pub mode: String,
     pub updated_at: i64,
     pub count: usize,
+    /// The generation this snapshot was built under. A mismatch with the
+    /// current generation means a package manager changed the system after
+    /// the snapshot was written.
+    #[serde(default)]
+    pub generation: String,
     #[serde(default)]
     pub backends: Vec<BackendStat>,
 }
@@ -87,6 +96,88 @@ pub fn has_index(mode: Mode) -> bool {
     index_path(mode).is_file()
 }
 
+pub fn generation_path() -> PathBuf {
+    root().join("generation")
+}
+
+/// Token identifying the last successful mutating action. Every cache write
+/// records the token it was built under; a different current token means the
+/// package managers may have changed the system since then.
+pub fn generation() -> String {
+    fs::read_to_string(generation_path())
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Record that the system changed. Caches written before this call become
+/// stale without being deleted, so pickers can still open instantly and then
+/// replace their list with the fresh snapshot.
+pub fn bump_generation() -> Result<String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let token = format!(
+        "{nanos}-{}-{}",
+        std::process::id(),
+        GENERATION_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let final_path = generation_path();
+    let tmp_path = final_path.with_extension(format!("tmp.{}", std::process::id()));
+    ensure_parent(&final_path)?;
+    write_atomic_bytes(&tmp_path, &final_path, token.as_bytes())?;
+    Ok(token)
+}
+
+/// A cache with data is stale when it was written under an older generation.
+/// An absent cache is not "stale"; callers check [`has_index`] for that.
+pub fn is_stale(mode: Mode) -> bool {
+    if !has_index(mode) {
+        return false;
+    }
+    match load_meta(mode) {
+        Some(meta) => meta.generation != generation(),
+        None => true,
+    }
+}
+
+/// The file used by fzf's `reload` action for this process.
+pub fn snapshot_path() -> PathBuf {
+    root().join(format!("snapshot-{}.tsv", std::process::id()))
+}
+
+/// Remove reload snapshots and temp files left behind by crashed or gone
+/// processes. This runs synchronously at the start of a picker; it is not a
+/// background task. One hour is far longer than any picker session needs them.
+pub fn prune_snapshots() {
+    prune_snapshots_in(&root());
+}
+
+fn prune_snapshots_in(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now()
+        .checked_sub(Duration::from_secs(3600))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_snapshot =
+            name.starts_with("snapshot-") && (name.ends_with(".tsv") || name.contains(".tmp."));
+        if !is_snapshot {
+            continue;
+        }
+        if entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .map(|modified| modified < cutoff)
+            .unwrap_or(false)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
     let path = index_path(mode);
     let Ok(file) = File::open(&path) else {
@@ -129,27 +220,26 @@ fn shard_for(key: &str) -> u64 {
 ///
 /// All files are written atomically (temp file + rename), so a concurrently
 /// running instance never observes a half-written cache.
-pub fn write_cache(mode: Mode, packages: &[Package], stats: &[BackendStat]) -> Result<usize> {
+///
+/// `generation` is the token observed when the refresh started. If a
+/// successful action bumps the generation while the refresh is in flight, the
+/// resulting snapshot is correctly treated as stale.
+pub fn write_cache_at(
+    mode: Mode,
+    packages: &[Package],
+    stats: &[BackendStat],
+    generation: &str,
+) -> Result<usize> {
     let dir = mode_dir(mode);
     let records_dir = records_dir(mode);
     fs::create_dir_all(&records_dir)?;
 
-    let mut sorted: Vec<&Package> = packages.iter().collect();
-    sorted.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.version.cmp(&b.version))
-            .then_with(|| a.backend.cmp(&b.backend))
-            .then_with(|| a.repo.cmp(&b.repo))
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    let seen_index = sorted_packages(packages);
 
     // Records: group by shard. The cache stores exactly what the backends
     // (and therefore the package managers) reported; no deduplication happens
     // here.
     let mut shard_lines: HashMap<u64, Vec<String>> = HashMap::new();
-    let seen_index: Vec<&Package> = sorted;
     for pkg in &seen_index {
         shard_lines
             .entry(shard_for(&pkg.key))
@@ -190,6 +280,7 @@ pub fn write_cache(mode: Mode, packages: &[Package], stats: &[BackendStat]) -> R
         mode: mode.name().to_string(),
         updated_at: now_secs(),
         count: seen_index.len(),
+        generation: generation.to_string(),
         backends: stats.to_vec(),
     };
     let meta_tmp = dir.join(format!(".meta.json.{}.tmp", std::process::id()));
@@ -203,6 +294,38 @@ pub fn write_cache(mode: Mode, packages: &[Package], stats: &[BackendStat]) -> R
     )?;
 
     Ok(seen_index.len())
+}
+
+fn sorted_packages(packages: &[Package]) -> Vec<&Package> {
+    let mut sorted: Vec<&Package> = packages.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.version.cmp(&b.version))
+            .then_with(|| a.backend.cmp(&b.backend))
+            .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    sorted
+}
+
+/// Index lines for a fresh snapshot, in the same order as the cache index.
+/// `include_all` prepends the synthetic `ALL` row used by the update picker.
+pub fn snapshot_lines(packages: &[Package], include_all: bool) -> Vec<String> {
+    let sorted = sorted_packages(packages);
+    let mut lines = Vec::with_capacity(sorted.len() + usize::from(include_all));
+    if include_all {
+        lines.push(Package::all_marker().index_line());
+    }
+    lines.extend(sorted.iter().map(|pkg| pkg.index_line()));
+    lines
+}
+
+/// Write a ready-to-`cat` snapshot atomically for fzf's `reload` action.
+pub fn write_snapshot(path: &Path, lines: &[String]) -> Result<()> {
+    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    write_lines_atomic(&tmp_path, path, lines)
 }
 
 fn write_lines_atomic(tmp: &Path, final_path: &Path, lines: &[String]) -> Result<()> {
@@ -358,7 +481,7 @@ mod tests {
             pkg("alpha", "extra"),
             pkg("beta", "extra"),
         ];
-        let count = write_cache(Mode::Available, &packages, &[]).unwrap();
+        let count = write_cache_at(Mode::Available, &packages, &[], &generation()).unwrap();
         assert_eq!(count, 3);
         let index = load_index(Mode::Available);
         assert_eq!(index.len(), 3);
@@ -368,5 +491,42 @@ mod tests {
         let found = lookup_in_mode(Mode::Available, &key).expect("lookup");
         assert_eq!(found.name, "alpha");
         assert_eq!(found.repo, "core");
+    }
+
+    #[test]
+    fn snapshot_lines_sort_and_prepend_all_marker() {
+        let packages = vec![pkg("beta", "extra"), pkg("alpha", "core")];
+        let lines = snapshot_lines(&packages, true);
+        assert_eq!(lines[0], Package::all_marker().index_line());
+        assert!(lines[1].starts_with("alpha\t"));
+        assert!(lines[2].starts_with("beta\t"));
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn prune_removes_old_snapshots_and_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(7200);
+        let make_old = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(old))
+                .unwrap();
+            path
+        };
+        let old_snapshot = make_old("snapshot-1.tsv");
+        let old_temp = make_old("snapshot-2.tmp.3");
+        let recent = dir.path().join("snapshot-3.tsv");
+        std::fs::write(&recent, b"x").unwrap();
+        let unrelated = dir.path().join("other.tsv");
+        std::fs::write(&unrelated, b"x").unwrap();
+
+        prune_snapshots_in(dir.path());
+
+        assert!(!old_snapshot.exists());
+        assert!(!old_temp.exists());
+        assert!(recent.exists());
+        assert!(unrelated.exists());
     }
 }
