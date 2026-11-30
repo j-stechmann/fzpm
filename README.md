@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/fzpm-prompt-padded.png" alt="fzpm" width="407">
+</p>
+
 # fzpm
 
 **fzpm** is an instant, automation-friendly [fzf](https://github.com/junegunn/fzf)
