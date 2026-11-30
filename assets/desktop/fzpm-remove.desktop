@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=fzpm: Remove Packages
+GenericName=Package Remover
+Comment=Pick installed packages with fzf and remove them
+Exec=fzpm-launch remove
+Icon=fzpm
+Terminal=false
+Categories=Settings;PackageManager;
+Keywords=package;remove;uninstall;pacman;aur;flatpak;apt;dnf;fzf;
+StartupNotify=false

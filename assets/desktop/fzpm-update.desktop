@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=fzpm: Update Packages
+GenericName=Package Updater
+Comment=Pick available updates with fzf and apply them
+Exec=fzpm-launch update
+Icon=fzpm
+Terminal=false
+Categories=Settings;PackageManager;
+Keywords=package;update;upgrade;pacman;aur;flatpak;apt;dnf;fzf;
+StartupNotify=false

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=fzpm: Install Packages
+GenericName=Package Installer
+Comment=Pick packages with fzf and install them
+Exec=fzpm-launch install
+Icon=fzpm
+Terminal=false
+Categories=Settings;PackageManager;
+Keywords=package;install;pacman;aur;flatpak;apt;dnf;fzf;
+StartupNotify=false

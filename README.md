@@ -59,6 +59,42 @@ cargo build --release
 install -Dm755 target/release/fzpm ~/.local/bin/fzpm
 ```
 
+### Desktop entries
+
+`assets/desktop` contains three `.desktop` launchers (install, update and
+remove) plus a small wrapper and icon. Install them after building:
+
+```sh
+install -Dm755 assets/desktop/fzpm-launch ~/.local/bin/fzpm-launch
+install -Dm644 assets/desktop/fzpm-install.desktop ~/.local/share/applications/fzpm-install.desktop
+install -Dm644 assets/desktop/fzpm-update.desktop ~/.local/share/applications/fzpm-update.desktop
+install -Dm644 assets/desktop/fzpm-remove.desktop ~/.local/share/applications/fzpm-remove.desktop
+install -Dm644 assets/desktop/fzpm.png ~/.local/share/icons/hicolor/512x512/apps/fzpm.png
+update-desktop-database ~/.local/share/applications
+```
+
+The launchers run the normal interactive flows (`fzpm install`, `fzpm update`,
+`fzpm remove`) in a terminal. `fzpm-launch` reuses the current terminal when it
+is started from a shell; otherwise it tries `$TERMINAL`, `xdg-terminal-exec`,
+then common terminals (ghostty, kitty, alacritty, foot, wezterm, konsole, …).
+The window stays open until Enter so the picker result and manager output stay
+readable; set `FZPM_LAUNCH_NO_PAUSE=1` to close it immediately, or `FZPM_BIN`
+to use a specific `fzpm` binary. Keep `~/.local/bin` on your session `PATH`, or
+replace `fzpm-launch` in the `Exec=` lines with its absolute path. Most desktops
+pick up the icon immediately; run `gtk-update-icon-cache ~/.local/share/icons/hicolor`
+if yours caches icons and the theme has an `index.theme` there.
+
+To remove the entries:
+
+```sh
+rm -f ~/.local/share/applications/fzpm-install.desktop \
+      ~/.local/share/applications/fzpm-update.desktop \
+      ~/.local/share/applications/fzpm-remove.desktop \
+      ~/.local/bin/fzpm-launch \
+      ~/.local/share/icons/hicolor/512x512/apps/fzpm.png
+update-desktop-database ~/.local/share/applications
+```
+
 ## Commands
 
 ```
@@ -427,6 +463,8 @@ lookups, and Flatpak remote access are always done by that manager.
 ## Source layout
 
 ```
+assets/
+  desktop/       .desktop launchers, terminal wrapper and icon
 src/
   main.rs        clap entry point, command dispatch, exit codes
   lib.rs         library entry point shared by the binary, tests and fuzzers
