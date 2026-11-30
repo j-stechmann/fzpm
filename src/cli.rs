@@ -56,7 +56,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_refresh: bool,
 
-    /// Maximum seconds to wait for a background cache refresh to finish.
+    /// Maximum seconds to wait for a background cache refresh before cancelling it.
     #[arg(long, global = true, default_value_t = 20, value_name = "SECS")]
     pub refresh_timeout: u64,
 

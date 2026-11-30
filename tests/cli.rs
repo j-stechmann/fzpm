@@ -182,10 +182,14 @@ fn updates_come_from_pacman_qu() {
         "{}",
         stdout(&all)
     );
+    let log = env.log_contents();
     assert!(
-        env.log_contents().contains("pacman -Syu --noconfirm"),
-        "ALL must still run the full upgrade when the cache is empty:\n{}",
-        env.log_contents()
+        log.contains("pacman -Syu --noconfirm"),
+        "ALL must still run the full upgrade when the cache is empty:\n{log}"
+    );
+    assert!(
+        !log.contains("checkupdates") && !log.contains("pacman -Qu"),
+        "update --all must not rebuild the update cache before a sysupgrade:\n{log}"
     );
 
     // The manager's answer wins: -Qu says 1.1-1 even though the sync DB has

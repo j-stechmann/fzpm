@@ -92,10 +92,14 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
     let names = if all { Vec::new() } else { names };
 
     if all {
-        let force = !app.opts.no_refresh;
-        let policy = refresh_policy_for(app, mode);
-        let (packages, _) = load_updates(app, force, policy)?;
-        return run_action(app, action, packages, true);
+        if app.manager.ids().is_empty() {
+            return Err(AppError::new(
+                "no supported package manager backends were found",
+            ));
+        }
+        // A full upgrade refreshes the managers' metadata itself. Rebuilding
+        // the update cache first would only duplicate the mirror traffic.
+        return run_action(app, action, cached_updates(), true);
     }
 
     if names.is_empty() {
@@ -103,8 +107,9 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
             Some(packages) => {
                 let all = packages.iter().any(|p| p.is_all_marker());
                 if all {
-                    let (updates, _) = load_updates(app, false, RefreshPolicy::Automatic)?;
-                    return run_action(app, action, updates, true);
+                    // The cached rows are display-only here; the full upgrade
+                    // asks the managers for fresh metadata.
+                    return run_action(app, action, cached_updates(), true);
                 }
                 run_action(app, action, packages, false)
             }
@@ -247,29 +252,20 @@ fn print_cancelled(app: &App, action: Action) {
     app.out.info(message);
 }
 
-/// Load the full update list, optionally refreshing first.
-fn load_updates(
-    app: &App,
-    force_refresh: bool,
-    policy: RefreshPolicy,
-) -> Result<(Vec<Package>, bool)> {
-    let mut refreshed = false;
-    let needs_refresh =
-        force_refresh || !cache::has_index(Mode::Updates) || cache::is_stale(Mode::Updates);
-    if needs_refresh {
-        if app.opts.no_refresh && !cache::has_index(Mode::Updates) {
-            return Err(AppError::usage(
-                "no updates cache available and --no-refresh was given",
-            ));
-        }
-        if !app.opts.no_refresh {
-            refresh_and_cache(app, Mode::Updates, policy)?;
-            refreshed = true;
-        }
+/// The cached update rows, used for the confirmation table of a full upgrade.
+///
+/// This never refreshes: `update --all` is about to run the manager's own
+/// sysupgrade, which syncs metadata as part of the transaction.
+fn cached_updates() -> Vec<Package> {
+    // Stale rows predate a successful action and may name packages that are
+    // already gone. The full upgrade does not need them; show the generic
+    // "running a full upgrade" message instead of an outdated table.
+    if cache::is_stale(Mode::Updates) {
+        return Vec::new();
     }
     let mut packages = cache::load_packages(Mode::Updates);
     packages.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok((packages, refreshed))
+    packages
 }
 
 /// A package name the user asked for, optionally pinned to a backend
@@ -418,7 +414,11 @@ fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) 
         app.out.info("Nothing to do.");
         return Ok(0);
     }
-    if action != Action::Remove {
+    // Update rows already carry the manager's old/new versions and source.
+    // Re-querying `pacman -Si` for every one was the main reason an update
+    // with many packages crawled before the confirmation table. Installs
+    // still resolve names in one batched call per backend.
+    if action == Action::Install {
         details::resolve(app, &mut packages);
     }
     if action == Action::Update

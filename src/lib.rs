@@ -14,6 +14,7 @@ macro_rules! outln {
 
 pub mod backend;
 pub mod cache;
+pub mod cancel;
 pub mod cli;
 pub mod error;
 pub mod flow;

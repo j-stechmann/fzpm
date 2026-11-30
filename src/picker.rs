@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{Manager, RefreshMsg};
 use crate::cache::{self, Mode};
+use crate::cancel::CancelToken;
 use crate::error::{AppError, Result};
 use crate::model::{BackendStat, Package};
 use crate::util::{cache_root, color_enabled, pad, shell_quote};
@@ -58,6 +59,7 @@ struct RefreshWriter {
     generation: String,
     done: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
+    cancel: CancelToken,
 }
 
 fn fzf_binary() -> String {
@@ -182,8 +184,9 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     let (initial, pipe_open) = write_initial_list(stdin, &cached, options.show_all);
 
     let (tx, rx) = mpsc::channel::<RefreshMsg>();
+    let cancel = CancelToken::new();
     let refresh_handle = if options.refresh {
-        Some(manager.spawn_refresh(options.mode, tx))
+        Some(manager.spawn_refresh_cancellable(options.mode, tx, cancel.clone()))
     } else {
         let _ = tx.send(RefreshMsg::AllDone);
         None
@@ -208,6 +211,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
             generation,
             done: done.clone(),
             closed: closed.clone(),
+            cancel: cancel.clone(),
         },
     );
 
@@ -218,15 +222,20 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
 
     let code = status.code().unwrap_or(130);
     if code == 130 || code == 1 {
-        // The user cancelled: do not make them wait for slow backends.
+        // The user cancelled: stop any package-manager commands the refresh
+        // started. They must not keep downloading metadata after fzpm exits.
+        cancel.cancel();
         let outcome = writer_if_done(&done, writer);
         cache::remove_session_file(&session_file_path);
         return Ok(cancelled_outcome(outcome));
     }
 
-    // Give the refresh a moment to persist its cache before we continue.
-    let outcome = await_writer(&done, writer, options.refresh_timeout.max(1));
-    let _ = refresh_handle; // thread exits with the process if still running
+    // Give the refresh a moment to persist its cache before we continue. If
+    // it is still running after the timeout, cancel it and wait for the
+    // backend threads to notice. Starting an action while a metadata refresh
+    // is still downloading makes both operations crawl.
+    let outcome = await_writer(&done, writer, options.refresh_timeout.max(1), &cancel);
+    let _ = refresh_handle;
     cache::remove_session_file(&session_file_path);
 
     if !status.success() {
@@ -363,6 +372,12 @@ fn write_refresh_stream(
                 error,
                 duration_ms,
             } => {
+                // A cancelled refresh is expected to report killed commands.
+                // Do not surface those as backend failures; the caller already
+                // warns that the cache refresh did not finish.
+                if context.cancel.is_cancelled() {
+                    continue;
+                }
                 if let Some(err) = &error {
                     outcome.errors.push(format!("{}: {}", backend.label(), err));
                 }
@@ -380,7 +395,7 @@ fn write_refresh_stream(
     let _ = writer.flush();
     drop(writer);
 
-    if context.do_refresh {
+    if context.do_refresh && !context.cancel.is_cancelled() {
         let mut packages: Vec<Package> = outcome.packages.values().cloned().collect();
         // Preserve the previous snapshot for backends that failed, so a
         // transient network problem does not wipe their cached data. Do not do
@@ -463,6 +478,7 @@ fn await_writer(
     done: &AtomicBool,
     writer: thread::JoinHandle<WriterOutcome>,
     timeout_secs: u64,
+    cancel: &CancelToken,
 ) -> WriterOutcome {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(timeout_secs) {
@@ -471,10 +487,11 @@ fn await_writer(
         }
         thread::sleep(Duration::from_millis(10));
     }
-    WriterOutcome {
-        errors: vec!["package cache refresh is still running".to_string()],
-        ..WriterOutcome::default()
-    }
+    // The refresh missed its deadline. Kill its child processes before the
+    // caller starts the package manager, otherwise both operations share the
+    // mirror. Joining is quick once the children have been signalled.
+    cancel.cancel();
+    writer.join().unwrap_or_default()
 }
 
 fn parse_selection(lines: &[String]) -> (Vec<String>, bool) {

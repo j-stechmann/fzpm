@@ -208,19 +208,59 @@ pub fn run_capture_env<S: AsRef<OsStr>>(
     envs: &[(&str, String)],
 ) -> Result<Output> {
     let program = program.as_ref();
+    let cancel = crate::cancel::current();
+    if let Some(token) = &cancel
+        && token.is_cancelled()
+    {
+        return Err(AppError::new("refresh cancelled"));
+    }
+
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null());
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (key, value) in envs {
         command.env(key, value);
     }
-    let output = command.output().map_err(|e| {
+    // Only give a refresh command its own process group when a cancellation
+    // token is active. Synchronous commands keep the terminal's process group
+    // so Ctrl-C reaches them normally.
+    #[cfg(unix)]
+    if cancel.is_some() {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    let mut child = command.spawn().map_err(|e| {
         AppError::new(format!(
             "failed to run {}: {}",
             Path::new(program).display(),
             e
         ))
     })?;
-    Ok(output)
+    let pid = child.id();
+    let _guard = match &cancel {
+        Some(token) => match token.register(pid) {
+            Some(guard) => Some(guard),
+            None => {
+                crate::cancel::kill_group(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AppError::new("refresh cancelled"));
+            }
+        },
+        None => None,
+    };
+
+    child.wait_with_output().map_err(|e| {
+        AppError::new(format!(
+            "failed to run {}: {}",
+            Path::new(program).display(),
+            e
+        ))
+    })
 }
 
 /// Quote a string for display in a shell command line.

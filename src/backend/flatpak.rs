@@ -305,16 +305,24 @@ impl Backend for Flatpak {
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let cmd = self.cfg.flatpak_cmd.clone();
-        if packages.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Group by installation scope.
+        // Group by installation scope. A full update with no cached rows still
+        // has to update every installed scope, so ask flatpak which
+        // installations exist instead of silently doing nothing.
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for pkg in packages {
-            groups
-                .entry(scope_of(pkg).to_string())
-                .or_default()
-                .push(pkg.name.clone());
+        if packages.is_empty() {
+            if !(action == Action::Update && all) {
+                return Ok(Vec::new());
+            }
+            for app in self.installed_apps().unwrap_or_default() {
+                groups.entry(app.installation).or_default();
+            }
+        } else {
+            for pkg in packages {
+                groups
+                    .entry(scope_of(pkg).to_string())
+                    .or_default()
+                    .push(pkg.name.clone());
+            }
         }
 
         let mut plans = Vec::new();

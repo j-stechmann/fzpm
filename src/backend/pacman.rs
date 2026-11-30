@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use tar::Archive;
 
 use super::{Action, Backend, Config, Plan, RefreshRequest};
 use crate::cache::Mode;
+use crate::cancel::{self, CancelToken};
 use crate::model::{BackendId, Package, Status};
 use crate::util::{
     command_exists, count_label, format_timestamp, run_capture, run_capture_env, truncate,
@@ -49,6 +51,53 @@ fn sync_dbs_in(dir: &Path) -> Vec<(String, PathBuf)> {
 
 fn sync_dir_has_dbs(dir: &Path) -> bool {
     !sync_dbs_in(&dir.join("sync")).is_empty()
+}
+
+/// Held while `checkupdates` runs. Concurrent fzpm instances share the same
+/// scratch database; without this they all try to sync it, fail on pacman's
+/// lock, and retry, multiplying mirror traffic.
+struct ScratchLock {
+    #[cfg(unix)]
+    _file: File,
+}
+
+#[cfg(unix)]
+fn lock_scratch(dir: &Path, cancel: &CancelToken) -> Result<ScratchLock, String> {
+    use std::os::fd::AsRawFd;
+
+    let path = dir.join("checkupdates.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let started = Instant::now();
+    loop {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(ScratchLock { _file: file });
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(format!("cannot lock {}: {err}", path.display()));
+        }
+        if cancel.is_cancelled() {
+            return Err("refresh cancelled".to_string());
+        }
+        // Do not hang forever behind a stuck instance. A legitimate
+        // checkupdates should finish well inside this window.
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err("timed out waiting for another fzpm checkupdates".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_scratch(_dir: &Path, _cancel: &CancelToken) -> Result<ScratchLock, String> {
+    Ok(ScratchLock {})
 }
 
 /// The scratch database populated by the last successful `checkupdates` run,
@@ -104,12 +153,27 @@ impl Pacman {
             };
         }
 
-        // Several fzpm instances can share this scratch database. checkupdates
-        // takes a pacman lock, so a concurrent run can fail transiently; retry
-        // a few times before falling back to the local databases.
+        // Several fzpm instances can share this scratch database. Hold a
+        // cross-process lock so only one of them runs `checkupdates`; otherwise
+        // they fight over pacman's lock and retry, multiplying mirror traffic.
+        let cancel = cancel::current().unwrap_or_default();
+        let _lock = match lock_scratch(&dir, &cancel) {
+            Ok(lock) => lock,
+            Err(err) => {
+                let dbpath = fresh_sync_db();
+                return ScratchState {
+                    dbpath,
+                    note: format!("{err}; using the previous scratch database"),
+                };
+            }
+        };
+
         let mut last_detail = String::new();
         let mut last_status = None;
         for attempt in 0..3 {
+            if cancel.is_cancelled() {
+                break;
+            }
             let output = match run_capture_env(
                 &self.cfg.checkupdates_cmd,
                 &["--nocolor".to_string()],
@@ -143,8 +207,8 @@ impl Pacman {
             }
             last_detail = truncate(String::from_utf8_lossy(&output.stderr).trim(), 160);
             last_status = Some(output.status);
-            if attempt < 2 {
-                std::thread::sleep(std::time::Duration::from_millis(200 * (attempt as u64 + 1)));
+            if attempt < 2 && !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
             }
         }
 
@@ -181,6 +245,36 @@ impl Pacman {
         read_installed(&self.cfg.pacman_db)
     }
 
+    /// Metadata from the sync databases in use (the fresh scratch DB when
+    /// available), keyed by package name. The first repository wins, matching
+    /// the cache's one-row-per-name view.
+    fn sync_entries(&self) -> (HashMap<String, (String, DescEntry)>, Vec<String>) {
+        let scratch = self.scratch();
+        let sync_dir = scratch
+            .dbpath
+            .as_ref()
+            .map(|dbpath| dbpath.join("sync"))
+            .unwrap_or_else(|| self.cfg.pacman_db.join("sync"));
+        let mut entries: HashMap<String, (String, DescEntry)> = HashMap::new();
+        let mut errors = Vec::new();
+        for (repo, path) in sync_dbs_in(&sync_dir) {
+            if cancel::cancelled() {
+                break;
+            }
+            match read_db(&path) {
+                Ok(db_entries) => {
+                    for entry in db_entries {
+                        if let Some(name) = entry.get_one("NAME") {
+                            entries.entry(name).or_insert_with(|| (repo.clone(), entry));
+                        }
+                    }
+                }
+                Err(err) => errors.push(format!("{}: {}", repo, err)),
+            }
+        }
+        (entries, errors)
+    }
+
     fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         // `pacman -Slq` gives pacman's package names (repeated per repository).
         // The package identity is the name; cache one row per name. Repository
@@ -204,36 +298,20 @@ impl Pacman {
 
         // Descriptive metadata for the list/cache. The confirmation table and
         // preview ask the same scratch database with `-Si`/`-Sii`.
-        let scratch = self.scratch();
-        let sync_dir = scratch
-            .dbpath
-            .as_ref()
-            .map(|dbpath| dbpath.join("sync"))
-            .unwrap_or_else(|| self.cfg.pacman_db.join("sync"));
-        let mut entries: HashMap<String, DescEntry> = HashMap::new();
-        let mut errors = Vec::new();
-        for (repo, path) in sync_dbs_in(&sync_dir) {
-            match read_db(&path) {
-                Ok(db_entries) => {
-                    for entry in db_entries {
-                        if let Some(name) = entry.get_one("NAME") {
-                            entries.entry(name).or_insert(entry);
-                        }
-                    }
-                }
-                Err(err) => errors.push(format!("{}: {}", repo, err)),
-            }
-        }
+        let (mut entries, errors) = self.sync_entries();
 
         let installed = self.installed_packages().unwrap_or_default();
         let installed_map: HashMap<String, String> =
             installed.into_iter().map(|p| (p.name, p.version)).collect();
 
         let mut count = 0;
-        for name in names {
+        for (index, name) in names.into_iter().enumerate() {
+            if index % 256 == 0 && cancel::cancelled() {
+                return Err("refresh cancelled".to_string());
+            }
             let mut pkg = entries
                 .remove(&name)
-                .and_then(|entry| entry_to_package_plain("", &entry))
+                .and_then(|(_, entry)| entry_to_package_plain("", &entry))
                 .unwrap_or_else(|| Package::new(BackendId::Pacman, "", "", &name, ""));
             pkg.repo.clear();
             pkg.key = format!("pacman:::{}", name);
@@ -276,9 +354,21 @@ impl Pacman {
             ));
         }
 
+        let updates = parse_updates(&String::from_utf8_lossy(&output.stdout));
+        if updates.is_empty() {
+            return Ok(0);
+        }
+
+        // Fill the repository for the confirmation table from the same sync
+        // databases pacman used. This avoids a `pacman -Si` per update just to
+        // label its source; the version still comes from `-Qu`.
+        let (sync_entries, _) = self.sync_entries();
         let installed = self.installed_packages().unwrap_or_default();
         let mut packages = Vec::new();
-        for entry in parse_updates(&String::from_utf8_lossy(&output.stdout)) {
+        for entry in updates {
+            if cancel::cancelled() {
+                return Err("refresh cancelled".to_string());
+            }
             let mut pkg = Package::new(BackendId::Pacman, "", "", &entry.name, &entry.to);
             pkg.key = format!("pacman:::{}", entry.name);
             pkg.status = Status::Upgrade {
@@ -286,11 +376,17 @@ impl Pacman {
             };
             pkg.installed_version = Some(entry.from.clone());
 
+            if let Some((repo, _)) = sync_entries.get(&entry.name) {
+                pkg.repo = repo.clone();
+            }
             if let Some(installed) = installed.iter().find(|p| p.name == entry.name) {
                 pkg.description = installed.description.clone();
                 pkg.url = installed.url.clone();
                 pkg.deps = installed.deps.clone();
                 pkg.provides = installed.provides.clone();
+            } else if let Some((_, info)) = sync_entries.get(&entry.name) {
+                pkg.description = info.get_one("DESC").unwrap_or_default();
+                pkg.url = info.get_one("URL").unwrap_or_default();
             }
             packages.push(pkg);
         }
@@ -672,6 +768,39 @@ pub fn installed_versions(db: &Path) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_lock_serializes_waiters() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let in_use = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let dir = dir.path().to_path_buf();
+            let in_use = in_use.clone();
+            let maximum = maximum.clone();
+            handles.push(std::thread::spawn(move || {
+                let token = CancelToken::new();
+                let _lock = lock_scratch(&dir, &token).expect("scratch lock");
+                let current = in_use.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum.fetch_max(current, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(30));
+                in_use.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            maximum.load(Ordering::SeqCst),
+            1,
+            "checkupdates lock holders overlapped"
+        );
+    }
 
     #[test]
     fn parses_desc() {

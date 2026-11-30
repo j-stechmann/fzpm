@@ -104,11 +104,14 @@ Package names may be prefixed with a backend to disambiguate duplicates:
    `check-update`. If `checkupdates` is unavailable or fails, fzpm falls back
    to `pacman -Qu`. The first entry, `ALL`, updates every backend (including a
    full `paru -Syu` when an AUR helper is available).
-3. Select updates (or `ALL`), confirm.
+3. Select updates (or `ALL`), confirm. The confirmation table uses the
+   old/new versions and source already recorded from the manager's update
+   query; fzpm does not run `pacman -Si` once per update.
 4. As with install, sudo is requested once after acceptance and every backend is
    run non-interactively. Selective pacman updates refresh the real database
    first (`pacman -Sy`), so they are still a partial upgrade; `ALL` uses the
-   manager's full sysupgrade. Output is shown.
+   manager's full sysupgrade and does not rebuild the update cache first,
+   because the sysupgrade refreshes metadata itself. Output is shown.
 5. Without cached update data, fzpm explains that apt/dnf need administrator
    privileges to refresh and asks for sudo once (when run interactively).
 6. Declining prints `Update aborted. Nothing was changed.`
@@ -191,8 +194,11 @@ Backend details that matter for correctness:
   explicit refresh, offers to run `pacman -Sy` with sudo instead.
   `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
   database with `--dbpath`, so the list, confirmation table and preview agree.
-  The cache holds one row per name; fzpm does not apply repository precedence,
-  repository-row deduplication, or version comparison.
+  Update rows take their repository from the sync databases while refreshing,
+  so the table does not need a `pacman -Si` per package. Installs resolve their
+  selected names with one batched `pacman -Si` call per 50 names instead of one
+  process per package. The cache holds one row per name; fzpm does not apply
+  repository precedence, repository-row deduplication, or version comparison.
 - apt and dnf need root to download fresh metadata, so automatic cache
   rebuilds use the metadata the system already has. `fzpm cache refresh`,
   `list --refresh`, `search --refresh`, and an empty/missing update cache
@@ -238,7 +244,7 @@ $XDG_CACHE_HOME/fzpm/v8/
   available/meta.json        # timestamp, counts, per-backend stats + notes
   installed/…                # same layout, installed-only view
   updates/…                  # same layout, updatable-only view
-  pacman-sync/               # checkupdates scratch DB + `fresh` marker
+  pacman-sync/               # checkupdates scratch DB + `fresh` marker + lock
   session-<pid>.tsv          # live entries for previews during a run
   snapshot-<pid>.tsv         # authoritative list for fzf's reload action
   generation                 # token bumped after a successful action
@@ -246,11 +252,16 @@ $XDG_CACHE_HOME/fzpm/v8/
 
 - Index and record files are written atomically (temp file + rename), so a crash
   never leaves a half-written file behind. Concurrent instances may race on the
-  final snapshot, but each individual file is always complete. checkupdates
-  runs are retried briefly if another instance holds the scratch database.
+  final snapshot, but each individual file is always complete. `checkupdates`
+  runs are serialized with a cross-process lock, and transient failures are
+  retried briefly, so instances do not fight over the scratch database.
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.
+- The background refresh is cancellable. When the picker is cancelled, or the
+  refresh misses `--refresh-timeout` after the user accepts, fzpm kills the
+  refresh's package-manager process groups before continuing. A metadata sync
+  never keeps downloading after the picker closes or runs alongside an update.
 - If the fresh snapshot differs from what has already been streamed into fzf
   (entries disappeared), the writer replaces fzf's list with the snapshot using
   `--listen` + `reload-sync`. An unchanged list is not reloaded, so the query
@@ -423,6 +434,7 @@ src/
     details.rs   manager queries used by the confirmation table
     report.rs    JSON action result objects
   sudo.rs        shared sudo authentication policy
+  cancel.rs      cancellable refresh scopes and killable process groups
   picker.rs      fzf launch, live streaming writer, selection table
   preview.rs     raw package-manager stanza preview
   cache.rs       atomic cache index/record store, session index, lookups
@@ -494,13 +506,20 @@ Covered end to end:
   backends need it and ask once (or skip with a warning when non-interactive);
 - installs and selective updates refresh metadata first (`pacman -Sy`,
   `apt-get update`, `dnf --refresh`), while `update --all` runs the full
-  manager sysupgrade even when the cache is empty;
+  manager sysupgrade even when the cache is empty and does not pre-refresh the
+  update cache;
 - a successful action marks the cache stale; `list`/`search` rebuild stale
   caches, `--no-refresh` keeps them, and `cache info` reports `stale`;
 - the picker asks fzf to reload only when the fresh snapshot drops entries
   (`--listen` + `reload-sync`); an unchanged list is not reloaded;
 - the picker removes its reload snapshot and `--listen` socket on exit, and
   orphaned snapshot/temp files are pruned on the next launch;
+- cancelling the picker, or timing out its refresh, kills the backend
+  process groups; a test checks that a slow helper is gone after the picker
+  returns, so metadata downloads cannot overlap the action;
+- concurrent refreshes serialize `checkupdates` through a lock file;
+- update tables use cached old/new versions and the sync database's repository,
+  with no per-update `pacman -Si`; installs batch their detail lookup;
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;
 - the apt and dnf backends use their native candidate/update queries;

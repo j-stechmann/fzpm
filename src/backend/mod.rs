@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::cache::Mode;
+use crate::cancel::{self, CancelToken};
 use crate::error::{AppError, Result};
 use crate::model::{BackendId, BackendStat, Package};
 use crate::util::{command_exists, env_flag, run_capture};
@@ -370,17 +371,35 @@ impl Manager {
     /// Start refreshing in the background. Emits `Package` messages as each
     /// backend produces them and a final `Done` per backend and `AllDone`.
     pub fn spawn_refresh(&self, mode: Mode, tx: Sender<RefreshMsg>) -> thread::JoinHandle<()> {
+        self.spawn_refresh_cancellable(mode, tx, CancelToken::new())
+    }
+
+    /// Start a refresh that can be stopped through `cancel`.
+    ///
+    /// Every backend runs in its own thread with `cancel` installed as the
+    /// thread's cancellation scope. Package-manager commands on that thread
+    /// are then spawned in a killable process group, so cancelling stops
+    /// metadata downloads instead of leaving them running after the picker.
+    pub fn spawn_refresh_cancellable(
+        &self,
+        mode: Mode,
+        tx: Sender<RefreshMsg>,
+        cancel: CancelToken,
+    ) -> thread::JoinHandle<()> {
         let backends = self.backends.clone();
         thread::spawn(move || {
             let mut handles = Vec::new();
             for backend in backends {
                 let tx = tx.clone();
+                let cancel = cancel.clone();
                 handles.push(thread::spawn(move || {
                     let started = Instant::now();
                     let mut count = 0usize;
-                    let result = backend.list(mode, &mut |pkg| {
-                        count += 1;
-                        let _ = tx.send(RefreshMsg::Package(pkg));
+                    let result = cancel::with_token(cancel, || {
+                        backend.list(mode, &mut |pkg| {
+                            count += 1;
+                            let _ = tx.send(RefreshMsg::Package(pkg));
+                        })
                     });
                     let (count, error) = match result {
                         Ok(n) => (n, None),

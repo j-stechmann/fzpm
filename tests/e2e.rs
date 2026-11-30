@@ -311,7 +311,6 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     let cases: &[&[&str]] = &[
         &["--no-refresh", "list"],
         &["--no-refresh", "search", "x"],
-        &["--no-refresh", "update", "--all"],
         &["--no-refresh", "install"],
         &["--no-refresh", "remove"],
         &["--no-refresh", "update"],
@@ -332,12 +331,35 @@ fn missing_cache_with_no_refresh_and_no_backends() {
         );
     }
 
+    // A full upgrade does not need an update cache: the sysupgrade refreshes
+    // metadata itself. It still needs confirmation (or --yes) like any action.
+    let all = env.run(&["--yes", "--no-refresh", "update", "--all"]);
+    assert_success(&all);
+    assert!(
+        stdout(&all).contains("No cached updates; running a full upgrade"),
+        "{}",
+        stdout(&all)
+    );
+
     let none = env.run_with_env(&["list", "--available", "--json"], &[("FZPM_BACKENDS", "")]);
     assert_eq!(none.status.code(), Some(1), "stderr={}", stderr(&none));
     assert!(
         stderr(&none).contains("no supported package manager backends"),
         "{}",
         stderr(&none)
+    );
+
+    let none_all = env.run_with_env(&["--yes", "update", "--all"], &[("FZPM_BACKENDS", "")]);
+    assert_eq!(
+        none_all.status.code(),
+        Some(1),
+        "stderr={}",
+        stderr(&none_all)
+    );
+    assert!(
+        stderr(&none_all).contains("no supported package manager backends"),
+        "{}",
+        stderr(&none_all)
     );
 }
 
@@ -1171,6 +1193,69 @@ exit 0
         "{}",
         env.log_contents()
     );
+
+    // A full upgrade must still run even when there is no cached update list:
+    // flatpak reports which installations exist instead of relying on rows.
+    let cleared = env.run(&["cache", "clear"]);
+    assert_success(&cleared);
+    env.clear_log();
+    let all_without_cache = env.run_with_env(&["--yes", "update", "--all"], &envs);
+    assert_success(&all_without_cache);
+    assert!(
+        env.log_contents()
+            .contains("flatpak update -y --noninteractive --user"),
+        "full upgrade skipped flatpak without a cache:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn picker_cancel_kills_background_refresh() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let slow_pid = env.dir.path().join("cancel-paru.pid");
+    let slow = env.script(
+        "paru",
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nsleep 5\nexit 0\n",
+            slow_pid.display()
+        ),
+    );
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+
+    // Prime only with pacman, so the picker still has a cache to show and
+    // starts a background refresh for the AUR backend.
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[("FZPM_BACKENDS", "pacman")],
+    );
+    assert_success(&primed);
+
+    // Give the refresh time to start, then cancel the picker.
+    let fzf = fake_fzf(&env, "#!/bin/sh\nsleep 0.3\nexit 1\n");
+    let output = env.run_with_env(
+        &["install"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", slow.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(130));
+    let pid = fs::read_to_string(&slow_pid)
+        .expect("slow backend recorded its pid")
+        .trim()
+        .to_string();
+    let started = std::time::Instant::now();
+    while std::path::Path::new(&format!("/proc/{pid}")).exists()
+        && started.elapsed() < std::time::Duration::from_secs(2)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        "cancelled picker left refresh child {pid} running"
+    );
 }
 
 #[test]
@@ -1276,7 +1361,14 @@ fn picker_keeps_failed_backend_rows_and_handles_timeout() {
     // must not hang past --refresh-timeout.
     let timeout_env = TestEnv::new();
     timeout_env.pacman_script();
-    let slow = timeout_env.script("paru", "#!/bin/sh\nsleep 5\nexit 0\n");
+    let slow_pid = timeout_env.dir.path().join("slow-paru.pid");
+    let slow = timeout_env.script(
+        "paru",
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nsleep 5\nexit 0\n",
+            slow_pid.display()
+        ),
+    );
     timeout_env.add_sync("extra", "foo", "1.0-1", "foo");
     let primed = timeout_env.run_with_env(
         &["cache", "refresh", "--mode", "available", "--json"],
@@ -1302,6 +1394,17 @@ fn picker_keeps_failed_backend_rows_and_handles_timeout() {
     assert!(
         text.contains("still running") || text.contains("did not finish"),
         "{text}"
+    );
+
+    // The timeout must stop the refresh's package-manager child, not leave it
+    // downloading in the background while the selected action begins.
+    let pid = fs::read_to_string(&slow_pid)
+        .expect("slow backend recorded its pid")
+        .trim()
+        .to_string();
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        "cancelled refresh child {pid} is still running"
     );
 }
 
@@ -1465,7 +1568,10 @@ fn dry_run_resolves_manager_details_for_the_table() {
 case "$1" in
   -Slq) cat "$FZPM_TEST_SL" 2>/dev/null ;;
   -Qu) cat "$FZPM_TEST_QU" 2>/dev/null ;;
-  -Si|-Sii) printf 'Repository      : extra\nName            : foo\nVersion         : 1.2.3-1\nDescription     : resolved by pacman\n' ;;
+  -Si|-Sii)
+    echo "pacman $*" >> "$FZPM_TEST_LOG"
+    printf 'Repository      : extra\nName            : foo\nVersion         : 1.2.3-1\nDescription     : resolved by pacman\n'
+    ;;
   *) exit 0 ;;
 esac
 "#,
@@ -1475,11 +1581,64 @@ esac
     env.add_installed("foo", "0.9-1", "foo");
     env.add_update("foo", "0.9-1", "1.0-1");
     refresh(&env, "updates");
+    env.clear_log();
     let dry = env.run(&["--yes", "--dry-run", "update", "foo"]);
     assert_success(&dry);
     let text = stdout(&dry);
-    assert!(text.contains("1.2.3-1"), "{text}");
+    // Update rows come from the update cache: the manager's old/new versions
+    // and the source already recorded during the refresh. A `pacman -Si` per
+    // update would make large selections crawl.
+    assert!(text.contains("0.9-1 → 1.0-1"), "{text}");
     assert!(text.contains("extra"), "{text}");
+    assert!(!text.contains("1.2.3-1"), "{text}");
+    assert!(
+        !env.log_contents().contains("pacman -Si"),
+        "updates must not resolve details one package at a time:\n{}",
+        env.log_contents()
+    );
+
+    // Installs still resolve versions and sources, but with one batched
+    // pacman -Si call instead of one process per package.
+    let install_env = TestEnv::new();
+    install_env.script(
+        "pacman",
+        r#"#!/bin/sh
+case "$1" in
+  -Slq) cat "$FZPM_TEST_SL" 2>/dev/null ;;
+  -Si)
+    echo "pacman $*" >> "$FZPM_TEST_LOG"
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --dbpath) shift 2 ;;
+        *)
+          printf 'Repository      : extra\nName            : %s\nVersion         : 9.9-1\n\n' "$1"
+          shift
+          ;;
+      esac
+    done
+    ;;
+  *) exit 0 ;;
+esac
+"#,
+    );
+    install_env.add_sync("extra", "foo", "1.0-1", "foo");
+    install_env.add_sync("extra", "bar", "1.0-1", "bar");
+    let refreshed = install_env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&refreshed);
+    install_env.clear_log();
+    let install = install_env.run(&["--yes", "--dry-run", "install", "foo", "bar"]);
+    assert_success(&install);
+    let text = stdout(&install);
+    assert!(text.contains("9.9-1"), "{text}");
+    let log = install_env.log_contents();
+    let info_calls: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("pacman -Si"))
+        .collect();
+    assert_eq!(info_calls.len(), 1, "batched -Si calls:\n{log}");
+    assert!(info_calls[0].contains("foo"), "{log}");
+    assert!(info_calls[0].contains("bar"), "{log}");
 
     let flatpak_env = TestEnv::new();
     let flatpak = flatpak_env.script(
