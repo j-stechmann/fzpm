@@ -50,8 +50,9 @@ The flow:
 4. Merge with `--no-ff` so the branch remains visible in history, then delete
    the feature branch.
 5. For a release, branch `release/<version>` from `develop`, finish testing and
-   version bumps there, merge into `master`, publish a GitHub Release for the
-   `v<version>` tag, and merge the release branch back into `develop`.
+   version bumps there, merge into `master`, create the annotated `v<version>`
+   tag there, publish the GitHub Release, and merge the release branch back into
+   `develop`.
 6. For a hotfix, branch `hotfix/<version>` from `master`, bump the patch version
    there, merge into `master`, publish a GitHub Release, and merge it back into
    `develop`.
@@ -93,10 +94,11 @@ finished, with per-layer logs in `target/suite-logs/`. Set
 `FZPM_SUITE_JOBS` to cap concurrency. The individual commands still work when
 you only need one layer.
 
-CI runs formatting, clippy, tests and the declared 1.88 MSRV on every pull
-request. Coverage, fuzzing and the Podman matrix stay local because they need
-nightly tooling, containers, network access and long runtimes; the suite
-evidence in the pull request is how reviewers verify them.
+CI runs formatting, clippy, tests and the declared 1.88 MSRV on pull requests
+that target `develop`, `master`, `release/**` or `hotfix/**`. Coverage needs
+LLVM tools, fuzzing needs `cargo-fuzz` on nightly, and the Podman matrix needs
+containers and network access; all three are long-running, so they stay local.
+The suite evidence in the pull request is how reviewers verify them.
 
 Notes on the maximum-effort configuration:
 
@@ -145,8 +147,8 @@ Clarity applies to both the code and the user experience:
   commands. Automation depends on them.
 - Preview, confirmation and destructive operation behavior must stay
   predictable; never add a surprise prompt or silent action.
-- Update `README.md`, `tests/README.md` and `tests/podman/README.md` whenever
-  commands, prerequisites or behavior change.
+- Update the relevant sections of `README.md`, `tests/README.md` and
+  `tests/podman/README.md` whenever commands, prerequisites or behavior change.
 
 If a reviewer has to ask what a name, message or test means, the change is not
 ready.

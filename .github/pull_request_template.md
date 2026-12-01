@@ -21,10 +21,10 @@ Paste the suite summary here. Logs live under target/suite-logs/.
 
 Reviewer and link to the review:
 
-<!-- For example: @reviewer — https://github.com/j-stechmann/fzpm/pull/1#pullrequestreview-123 -->
+> Replace this line with `@reviewer — <review link>`
 
 - [ ] An independent reviewer is recorded above (a human or an AI agent, not the author)
-- [ ] The relevant documentation is updated (`README.md`, `tests/README.md`, `tests/podman/README.md`)
+- [ ] The relevant sections of `README.md`, `tests/README.md` and `tests/podman/README.md` are updated when commands, prerequisites or behavior change
 - [ ] Names, messages and user-facing behavior are clear and consistent
 - [ ] Unrelated changes are not mixed in
 - [ ] Sudo, destructive and package-manager paths are safe
