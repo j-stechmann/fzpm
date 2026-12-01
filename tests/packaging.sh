@@ -13,6 +13,8 @@
 #   FZPM_PACKAGING_FLATPAK=0 tests/packaging.sh   # skip the large Flatpak build
 #   FZPM_PACKAGING_JOBS=2 tests/packaging.sh
 #
+# Targets: arch (stable), aur (fzpm-git), debian, fedora and flatpak.
+#
 # Requires: podman and network access for distro metadata, crates.io and, for
 # the Flatpak target, the Freedesktop SDK/runtime.
 set -euo pipefail
@@ -31,9 +33,11 @@ if [ -z "$version" ]; then
     exit 2
 fi
 
-default_targets="arch debian fedora flatpak"
+packaging/check-versions.sh
+
+default_targets="arch aur debian fedora flatpak"
 if [ "${FZPM_PACKAGING_FLATPAK:-1}" = "0" ]; then
-    default_targets="arch debian fedora"
+    default_targets="arch aur debian fedora"
 fi
 targets="${FZPM_PACKAGING_TARGETS:-$default_targets}"
 jobs="${FZPM_PACKAGING_JOBS:-$(nproc 2>/dev/null || echo 1)}"
@@ -57,7 +61,7 @@ slug_for() {
 
 image_for() {
     case "$1" in
-    arch) printf '%s\n' "archlinux:latest" ;;
+    arch | aur) printf '%s\n' "archlinux:latest" ;;
     debian) printf '%s\n' "debian:sid-slim" ;;
     fedora) printf '%s\n' "fedora:latest" ;;
     flatpak) printf '%s\n' "archlinux:latest" ;;

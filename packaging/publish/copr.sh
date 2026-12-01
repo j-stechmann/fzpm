@@ -29,9 +29,12 @@ srpm="$(find dist/fedora -name '*.src.rpm' -print -quit 2>/dev/null || true)"
     exit 1
 }
 
-config_dir="$HOME/.config/copr"
-mkdir -p "$config_dir"
 umask 077
+config_dir="$(mktemp -d)"
+cleanup() {
+    rm -rf "$config_dir"
+}
+trap cleanup EXIT
 printf '%s\n' "$COPR_CONFIG" >"$config_dir/copr"
 
 podman run --rm \

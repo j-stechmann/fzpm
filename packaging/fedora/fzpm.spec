@@ -11,6 +11,7 @@ Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.
 
 BuildRequires:  ca-certificates
 BuildRequires:  cargo
+BuildRequires:  gcc
 BuildRequires:  rust >= 1.88
 BuildRequires:  util-linux
 Requires:       fzf

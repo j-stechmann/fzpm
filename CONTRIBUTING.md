@@ -116,11 +116,12 @@ Notes on the maximum-effort configuration:
   default) so real install/remove checks execute inside the containers.
   Distros run concurrently; set `FZPM_PODMAN_JOBS` to cap that. Per-distro
   logs are written to `target/podman-logs/`.
-- **Packaging:** `tests/packaging.sh` builds and installs the Arch/AUR,
-  Debian/Ubuntu, Fedora and Flatpak packages. The Flatpak target runs
-  `flatpak-builder` in a disposable privileged container because it needs a
-  nested sandbox; set `FZPM_PACKAGING_FLATPAK=0` when Flathub or the large
-  SDK download is unavailable. Logs are written to
+- **Packaging:** `tests/packaging.sh` builds and installs the Arch, AUR
+  `fzpm-git`, Debian/Ubuntu, Fedora and Flatpak packages. The Flatpak target
+  runs `flatpak-builder` in a disposable privileged container because it
+  needs a nested sandbox and a large SDK download. If Flathub is unreachable,
+  set `FZPM_PACKAGING_FLATPAK=0` and record the reason in the pull request
+  instead of silently skipping it. Logs are written to
   `target/packaging-logs/`.
 - **Fuzzing:** `FZPM_FUZZ_SECONDS=600` runs each libFuzzer target for ten
   minutes. Every target runs in its own process, all at once (one per CPU by

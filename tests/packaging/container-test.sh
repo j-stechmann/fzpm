@@ -14,6 +14,7 @@ src=/src
 tree="$work/fzpm"
 source_tarball="$work/fzpm-$version.tar.gz"
 artifacts=/artifacts
+pkgname=fzpm
 checks=0
 
 mkdir -p "$artifacts"
@@ -59,10 +60,35 @@ check_desktop() {
 }
 
 check_doc() {
-    [ -f /usr/share/doc/fzpm/README.md ] ||
-        [ -f /usr/share/doc/fzpm/README.md.gz ] ||
+    [ -f "/usr/share/doc/$pkgname/README.md" ] ||
+        [ -f "/usr/share/doc/$pkgname/README.md.gz" ] ||
         fail "README.md is missing"
     pass "README is installed"
+}
+
+check_license() {
+    [ -f "/usr/share/licenses/$pkgname/LICENSE" ] ||
+        fail "the license is missing"
+    pass "the license is installed"
+}
+
+check_backend() {
+    case "$target" in
+    arch | aur) manager=pacman; plan="pacman -S --needed --noconfirm -- fzf" ;;
+    debian) manager=apt; plan="apt-get install -y -- fzf" ;;
+    fedora) manager=dnf; plan="dnf -y --refresh install -- fzf" ;;
+    *) return 0 ;;
+    esac
+    out="$(fzpm install --yes --dry-run --no-refresh fzf 2>&1)" ||
+        fail "installed fzpm could not plan a $manager install"
+    case "$out" in
+    *"$plan"*) pass "installed fzpm drives $manager" ;;
+    *)
+        say "--- fzpm install --dry-run output ---"
+        printf '%s\n' "$out"
+        fail "installed fzpm did not use $manager"
+        ;;
+    esac
 }
 
 say "== fzpm packaging test: $target =="
@@ -78,23 +104,49 @@ tar -C "$work" --transform "s,^fzpm,fzpm-$version," \
 mkdir -p "$work/cache/cargo"
 
 case "$target" in
-arch)
+arch | aur)
     say "-- installing Arch build dependencies"
     pacman -Syu --noconfirm --needed base-devel rust git fzf >/dev/null
     check_rust
 
     id builder >/dev/null 2>&1 || useradd -m builder
+    if [ "$target" = "aur" ]; then
+        pkgname=fzpm-git
+        pkgdir="$tree/packaging/aur/fzpm-git"
+        package_pattern="fzpm-git-*.pkg.tar.*"
+        # Do not clone over the source tree itself; keep VCS sources apart.
+        srcdest="$work/aur-sources"
+        mkdir -p "$srcdest"
+        say "-- preparing a local git source for fzpm-git"
+        git init -q "$tree"
+        git -C "$tree" config user.name "fzpm packaging test"
+        git -C "$tree" config user.email "fzpm@example.invalid"
+        git -C "$tree" add -A
+        git -C "$tree" commit -qm "packaging test"
+        # Build the VCS recipe from this checkout instead of the public remote.
+        sed -i "s#^source=.*#source=(\"git+file://$tree\")#" \
+            "$pkgdir/PKGBUILD"
+    else
+        pkgdir="$tree/packaging/arch"
+        package_pattern="fzpm-$version-*.pkg.tar.*"
+        srcdest="$work"
+    fi
     chown -R builder:builder "$work"
 
-    say "-- makepkg"
+    say "-- makepkg ($target)"
     su - builder -c "
-        cd '$tree/packaging/arch' &&
-        CARGO_HOME='$work/cache/cargo' SRCDEST='$work' \
+        cd '$pkgdir' &&
+        CARGO_HOME='$work/cache/cargo' SRCDEST='$srcdest' \
             makepkg -f --nocheck --skipinteg
     " || fail "makepkg failed"
-    package="$(find "$tree/packaging/arch" -maxdepth 1 \
-        -name "fzpm-$version-*.pkg.tar.*" | head -n 1)"
+    package="$(find "$pkgdir" -maxdepth 1 \
+        -name "$package_pattern" | head -n 1)"
     [ -n "$package" ] || fail "makepkg produced no package"
+    contents="$(pacman -Qlp "$package")"
+    case "$contents" in
+    *"usr/share/doc/$pkgname/README.md"*) pass "README is packaged" ;;
+    *) fail "README is missing from the package" ;;
+    esac
     pacman -U --noconfirm "$package" >/dev/null
     pass "pacman installed $(basename "$package")"
     cp "$package" "$artifacts/"
@@ -127,6 +179,10 @@ debian)
     *usr/share/doc/fzpm/copyright*) pass "copyright is packaged" ;;
     *) fail "copyright is missing from the .deb" ;;
     esac
+    case "$contents" in
+    *usr/share/doc/fzpm/LICENSE*) pass "LICENSE is packaged" ;;
+    *) fail "LICENSE is missing from the .deb" ;;
+    esac
     dpkg -i "$package" >/dev/null
     pass "dpkg installed $(basename "$package")"
     cp "$package" "$artifacts/"
@@ -139,6 +195,16 @@ fedora)
         rpm-build cargo rust gcc util-linux findutils patch tar gzip \
         ca-certificates fzf >/dev/null
     check_rust
+
+    say "-- vendoring locked crates for the source RPM"
+    mkdir -p "$tree/.cargo"
+    if ! (cd "$tree" &&
+        CARGO_HOME="$work/cache/cargo" \
+            cargo vendor --locked vendor >.cargo/config.toml); then
+        fail "cargo vendor failed"
+    fi
+    tar -C "$work" --transform "s,^fzpm,fzpm-$version," \
+        -czf "$source_tarball" fzpm
 
     mkdir -p "$work/rpmbuild/BUILD" "$work/rpmbuild/BUILDROOT" \
         "$work/rpmbuild/RPMS" "$work/rpmbuild/SOURCES" \
@@ -167,31 +233,33 @@ flatpak)
     flatpak install --system -y flathub \
         org.freedesktop.Platform//25.08 \
         org.freedesktop.Sdk//25.08 \
+        org.freedesktop.Sdk.Extension.golang//25.08 \
         org.freedesktop.Sdk.Extension.rust-stable//25.08 || fail "flatpak install failed"
 
     dev_manifest="$work/flatpak-dev.yml"
     say "-- preparing the local manifest"
-    # The cargo source list is referenced by filename relative to the
-    # manifest, so keep a copy next to the generated development manifest.
+    # The source lists are referenced by filename relative to the manifest, so
+    # keep copies next to the generated development manifest.
     cp "$tree/packaging/flatpak/cargo-sources.json" "$work/cargo-sources.json"
+    cp "$tree/packaging/flatpak/fzf-sources.json" "$work/fzf-sources.json"
+    cp "$tree/packaging/flatpak/modules.txt" "$work/modules.txt"
     python3 - \
         "$tree/packaging/flatpak/io.github.jstechmann.fzpm.yml" \
         "$tree" "$dev_manifest" <<'PY'
+import re
 import sys
 
 source, tree, destination = sys.argv[1:]
 text = open(source, encoding="utf-8").read()
-old = """      - type: git
-        url: https://github.com/j-stechmann/fzpm.git
-        tag: v0.1.0
-        commit: 626a64588965d826a583a506ec37b49f729e6792
-"""
-new = f"""      - type: dir
-        path: {tree}
-"""
-if old not in text:
-    raise SystemExit("the git source block was not found in the manifest")
-text = text.replace(old, new)
+text, replaced = re.subn(
+    r"(?m)^      - type: git\n"
+    r"        url: https://github\.com/j-stechmann/fzpm\.git\n"
+    r"(?:        .*\n)+",
+    f"      - type: dir\n        path: {tree}\n",
+    text,
+)
+if replaced != 1:
+    raise SystemExit("the fzpm git source block was not found in the manifest")
 text = text.replace(
     "        path: io.github.jstechmann.fzpm.metainfo.xml",
     f"        path: {tree}/packaging/flatpak/io.github.jstechmann.fzpm.metainfo.xml",
@@ -209,11 +277,13 @@ PY
         "$work/flatpak-build/files/bin/fzf" \
         "$work/flatpak-build/files/bin/flatpak-host" \
         "$work/flatpak-build/files/bin/sudo" \
+        "$work/flatpak-build/files/share/licenses/fzf/LICENSE" \
+        "$work/flatpak-build/files/share/licenses/fzpm/LICENSE" \
         "$work/flatpak-build/files/share/metainfo/io.github.jstechmann.fzpm.metainfo.xml" \
         "$work/flatpak-build/files/share/icons/hicolor/512x512/apps/io.github.jstechmann.fzpm.png"; do
         [ -e "$path" ] || fail "missing Flatpak asset: $path"
     done
-    pass "Flatpak build contains the binary, wrapper, metainfo and icon"
+    pass "Flatpak build contains fzf, the binary, wrappers, licenses and metadata"
     out="$(flatpak build "$work/flatpak-build" /app/bin/fzpm --version)" ||
         fail "flatpak build did not run fzpm"
     case "$out" in
@@ -235,20 +305,20 @@ check_binary
 check_desktop
 
 case "$target" in
-arch)
-    # Arch's default pacman.conf excludes usr/share/doc, so the README is in
-    # the package but pacman does not extract it.
-    [ -f /usr/share/licenses/fzpm/LICENSE ] || fail "the license is missing"
+arch | aur)
+    # Arch's default pacman.conf excludes usr/share/doc, so the README was
+    # checked from the package contents above.
+    check_license
     ;;
 fedora)
     check_doc
-    [ -f /usr/share/licenses/fzpm/LICENSE ] || fail "the license is missing"
+    check_license
     ;;
 debian)
     # Debian's slim images exclude /usr/share/doc at install time, so the
-    # documentation was checked from the .deb above.
+    # documentation and license were checked from the .deb above.
     ;;
 esac
-pass "the license is installed"
+check_backend
 
 say "PASS $target ($checks checks)"

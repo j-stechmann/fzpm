@@ -27,7 +27,10 @@ sha256sums=('SKIP')
 
 pkgver() {
     cd "$srcdir/fzpm"
-    printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+    [ -n "$version" ] || version=0
+    printf '%s.r%s.%s' "$version" \
+        "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
 }
 
 build() {

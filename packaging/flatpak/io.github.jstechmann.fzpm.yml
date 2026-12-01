@@ -4,40 +4,32 @@ runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
+  - org.freedesktop.Sdk.Extension.golang
   - org.freedesktop.Sdk.Extension.rust-stable
 command: fzpm
 finish-args:
-  - --share=network
   - --talk-name=org.freedesktop.Flatpak
   - --env=FZPM_BACKENDS=flatpak
   - --env=FZPM_FLATPAK_CMD=/app/bin/flatpak-host
   - --env=FZPM_FZF_CMD=/app/bin/fzf
 modules:
   - name: fzf
-    only-arches:
-      - x86_64
     buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/golang/bin
+      env:
+        GOCACHE: /run/build/fzf/go-cache
+        GOFLAGS: -mod=vendor
     build-commands:
-      - tar --no-same-owner -xzf fzf.tar.gz
+      - go build -trimpath -ldflags "-s -w -X main.version=0.75.0" -o fzf .
       - install -Dm755 fzf ${FLATPAK_DEST}/bin/fzf
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/fzf/LICENSE
     sources:
-      - type: file
-        url: https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_amd64.tar.gz
-        sha256: 0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
-        dest-filename: fzf.tar.gz
-
-  - name: fzf-aarch64
-    only-arches:
-      - aarch64
-    buildsystem: simple
-    build-commands:
-      - tar --no-same-owner -xzf fzf.tar.gz
-      - install -Dm755 fzf ${FLATPAK_DEST}/bin/fzf
-    sources:
-      - type: file
-        url: https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_arm64.tar.gz
-        sha256: bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
-        dest-filename: fzf.tar.gz
+      - type: git
+        url: https://github.com/junegunn/fzf.git
+        tag: v0.75.0
+        commit: c7bf2b8eea25952dd257a466c0afa72faae206fb
+      - fzf-sources.json
 
   - name: fzpm
     buildsystem: simple
@@ -61,7 +53,6 @@ modules:
       - type: git
         url: https://github.com/j-stechmann/fzpm.git
         tag: v0.1.0
-        commit: 626a64588965d826a583a506ec37b49f729e6792
       - cargo-sources.json
       - type: file
         path: io.github.jstechmann.fzpm.metainfo.xml

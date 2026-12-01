@@ -106,8 +106,8 @@ update-desktop-database ~/.local/share/applications
 
 ## Packaging
 
-fzpm ships packaging for the package managers it drives, so users can install
-it with the same manager they use fzpm for:
+fzpm ships source packaging for the package managers it drives, so a package
+can be built and installed with the same manager fzpm uses:
 
 | Manager | Ecosystem | Files |
 | --- | --- | --- |
@@ -131,7 +131,8 @@ Build one package directly:
 dpkg-buildpackage -b -us -uc                       # Debian/Ubuntu
 spectool -g -R packaging/fedora/fzpm.spec && \
     rpmbuild -ba packaging/fedora/fzpm.spec        # Fedora (needs rpmdevtools)
-flatpak-builder --user --install --force-clean build-dir \
+flatpak-builder --user --install --force-clean \
+    --install-deps-from=flathub build-dir \
     packaging/flatpak/io.github.jstechmann.fzpm.yml # Flatpak
 ```
 
@@ -528,7 +529,11 @@ packaging/
   arch/          PKGBUILD and .SRCINFO for Arch Linux and the AUR
   aur/           AUR VCS package
   fedora/        RPM spec
-  flatpak/       Flatpak manifest, metainfo and vendored Cargo sources
+  flatpak/       Flatpak manifest, metainfo and vendored Cargo/Go sources
+  publish/       optional AUR, Copr, PPA and Flathub publishing scripts
+  check-versions.sh   checks the recipes against Cargo.toml
+  update-checksums.sh refreshes the Arch checksum and AUR .SRCINFO files
+  vendor.sh      creates an offline source tree for Debian, Fedora and archives
   README.md      packaging matrix, build commands and release checklist
 src/
   main.rs        clap entry point, command dispatch, exit codes
@@ -613,8 +618,8 @@ The complete suite also includes:
 - a Podman matrix that runs the same statically linked binary on Arch Linux
   (pacman), Debian and Ubuntu (apt), and Fedora (dnf5), including real install
   and removal followed by `pacman -Q` / `dpkg -s` / `rpm -q` checks;
-- a packaging layer that builds and installs the Arch/AUR, Debian/Ubuntu,
-  Fedora and Flatpak packages in native containers;
+- a packaging layer that builds and installs the Arch, AUR `fzpm-git`,
+  Debian/Ubuntu, Fedora and Flatpak packages in native containers;
 - JSON usage-error objects, cancellation/failure picker paths, backend
   fallbacks, stale-generation handling and preview failure paths.
 

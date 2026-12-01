@@ -18,7 +18,10 @@ dest="$work/fzpm"
 mkdir -p "$dest"
 tar -C "$root" \
     --exclude=.git \
+    --exclude=.cargo \
     --exclude=target \
+    --exclude=fuzz/target \
+    --exclude=fuzz/artifacts \
     -cf - . | tar -C "$dest" -xf -
 
 mkdir -p "$dest/.cargo"

@@ -33,8 +33,12 @@ version="$(sed -n '1s/^fzpm (\([^)]*\)).*/\1/p' debian/changelog |
     exit 1
 }
 
-keyfile="${RUNNER_TEMP:-/tmp}/ppa-gpg.key"
 umask 077
+keyfile="$(mktemp "${RUNNER_TEMP:-/tmp}/ppa-gpg.key.XXXXXX")"
+cleanup() {
+    rm -f "$keyfile"
+}
+trap cleanup EXIT
 printf '%s\n' "$PPA_GPG_PRIVATE_KEY" >"$keyfile"
 
 podman run --rm \
@@ -64,6 +68,12 @@ podman run --rm \
             -cf - . | tar -C "$src" -xf -
         rm -rf "$src/target" "$src/fuzz/target" "$src/fuzz/artifacts"
 
+        # Launchpad builds without network access, so vendor the locked crates
+        # into the source package. cargo reads .cargo/config.toml automatically.
+        cd "$src"
+        mkdir -p .cargo
+        cargo vendor --locked vendor >.cargo/config.toml
+
         # Launchpad PPAs are Ubuntu-only; target the configured series.
         sed -i "1s/) [^;]*;/) $PPA_SERIES;/" "$src/debian/changelog"
 
@@ -71,7 +81,6 @@ podman run --rm \
         tar -C /work --exclude="fzpm-$FZPM_VERSION/debian" \
             -czf "/work/fzpm_$FZPM_VERSION.orig.tar.gz" "fzpm-$FZPM_VERSION"
 
-        cd "$src"
         dpkg-buildpackage -S -sa -k"$PPA_GPG_KEY_ID"
         cd /work
         dput "$PPA_TARGET" fzpm_*_source.changes

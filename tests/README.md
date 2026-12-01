@@ -1,6 +1,6 @@
 # fzpm test suite
 
-The suite has five layers, each runnable on its own:
+The suite has six layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ The suite has five layers, each runnable on its own:
 | Fuzz regression | `cargo test --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
-| Packaging | `tests/packaging.sh` | Builds and installs the Arch/AUR, Debian/Ubuntu, Fedora and Flatpak packages in native containers |
+| Packaging | `tests/packaging.sh` | Builds and installs the Arch, AUR `fzpm-git`, Debian/Ubuntu, Fedora and Flatpak packages in native containers |
 
 ## Run everything locally
 
@@ -90,16 +90,20 @@ synthesis) is defensive and not covered by design.
 
 ## Packaging
 
-`tests/packaging.sh` builds each package from the working tree in its native
-Podman image, installs it, and checks that `fzpm --version`, the desktop
-launchers and the icon are present. The Arch build runs `makepkg` as an
-unprivileged builder; Debian and Fedora build with `dpkg-buildpackage` and
-`rpmbuild`; the Flatpak target uses `flatpak-builder` and runs the sandboxed
-binary. Package recipes run their own test phase by default; this layer
-disables it with `--nocheck`/`nocheck` because the unit and end-to-end layers
-already exercise the same tests.
+`tests/packaging.sh` first runs `packaging/check-versions.sh`, then builds each
+package from the working tree in its native Podman image, installs it, and
+checks that `fzpm --version`, the desktop launchers, the icon, the README and
+the license are present, and that the installed binary plans an install with
+the manager the package targets. The Arch build runs `makepkg` as an unprivileged
+builder; the AUR target builds the `fzpm-git` recipe from a temporary local git
+clone; Debian and Fedora build with `dpkg-buildpackage` and `rpmbuild`, with
+the Fedora source RPM carrying vendored crates for offline Copr builds; the
+Flatpak target uses `flatpak-builder` and runs the sandboxed binary. Package
+recipes run their own test phase by default; this layer disables it with
+`--nocheck`/`nocheck` because the unit and end-to-end layers already exercise
+the same tests.
 
-The matrix is `arch debian fedora flatpak` by default. Select a subset with
+The matrix is `arch aur debian fedora flatpak` by default. Select a subset with
 `FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`. The
 Flatpak SDK is cached under `target/packaging-cache/` so repeated runs do not
 download it again. Set `FZPM_PACKAGING_FLATPAK=0` to skip the Flatpak target

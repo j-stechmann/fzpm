@@ -11,7 +11,6 @@
 #   RELEASE_TAG          The published tag (for example v0.1.0)
 # Optional:
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL
-#   RUNNER_TEMP
 
 set -eu
 
@@ -25,7 +24,7 @@ version="${tag#v}"
 repo="${GITHUB_REPOSITORY:-j-stechmann/fzpm}"
 server="${GITHUB_SERVER_URL:-https://github.com}"
 pkgdir="packaging/arch"
-tmp="${RUNNER_TEMP:-/tmp}"
+tmp="$(mktemp -d)"
 
 [ -f "$pkgdir/PKGBUILD" ] || {
     echo "missing $pkgdir/PKGBUILD" >&2
@@ -39,7 +38,28 @@ if [ "$pkgver" != "$version" ]; then
 fi
 
 umask 077
-sum="$(curl -fsSL "$server/$repo/archive/refs/tags/$tag.tar.gz" | sha256sum | awk '{print $1}')"
+key="$tmp/aur-key"
+archive="$tmp/aur-fzpm-$version.tar.gz"
+clone="$tmp/aur-fzpm"
+cleanup() {
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+curl --retry 3 -fsSL -o "$archive" \
+    "$server/$repo/archive/refs/tags/$tag.tar.gz" || {
+    echo "could not download the $tag archive" >&2
+    exit 1
+}
+tar -tzf "$archive" >/dev/null || {
+    echo "the $tag archive is not a valid tarball" >&2
+    exit 1
+}
+tar -tzf "$archive" | grep -q "^fzpm-$version/" || {
+    echo "the $tag archive does not contain fzpm-$version/" >&2
+    exit 1
+}
+sum="$(sha256sum "$archive" | awk '{print $1}')"
 [ -n "$sum" ] || {
     echo "could not checksum the $tag archive" >&2
     exit 1
@@ -48,11 +68,9 @@ sum="$(curl -fsSL "$server/$repo/archive/refs/tags/$tag.tar.gz" | sha256sum | aw
 sed -i "s/^sha256sums=.*/sha256sums=('$sum')/" "$pkgdir/PKGBUILD"
 sed -i "s/^[[:space:]]*sha256sums = .*/\tsha256sums = $sum/" "$pkgdir/.SRCINFO"
 
-key="$tmp/aur-key"
 printf '%s\n' "$AUR_SSH_PRIVATE_KEY" >"$key"
 chmod 600 "$key"
 
-clone="$tmp/aur-fzpm"
 rm -rf "$clone"
 GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
     git clone ssh://aur@aur.archlinux.org/fzpm.git "$clone"

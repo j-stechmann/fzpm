@@ -15,6 +15,8 @@ on:
       - "assets/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "LICENSE"
+      - "README.md"
       - "src/**"
       - "tests/packaging.sh"
       - "tests/packaging/**"
@@ -31,6 +33,8 @@ on:
       - "assets/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "LICENSE"
+      - "README.md"
       - "src/**"
       - "tests/packaging.sh"
       - "tests/packaging/**"
@@ -56,6 +60,7 @@ jobs:
       matrix:
         target:
           - arch
+          - aur
           - debian
           - fedora
           - flatpak
@@ -67,29 +72,7 @@ jobs:
 
       - name: Verify release version
         if: github.event_name == 'release'
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-          tag="${{ github.event.release.tag_name }}"
-          if [ "v$version" != "$tag" ]; then
-            echo "::error::Cargo.toml version v$version does not match release $tag"
-            exit 1
-          fi
-          grep -q "^pkgver=$version$" packaging/arch/PKGBUILD || {
-            echo "::error::packaging/arch/PKGBUILD pkgver does not match v$version"
-            exit 1
-          }
-          grep -q "^Version:[[:space:]]*$version$" packaging/fedora/fzpm.spec || {
-            echo "::error::packaging/fedora/fzpm.spec Version does not match $version"
-            exit 1
-          }
-          grep -q "^fzpm ($version-" debian/changelog || {
-            echo "::error::debian/changelog does not start with fzpm ($version-"
-            exit 1
-          }
-          grep -q "tag: v$version" packaging/flatpak/io.github.jstechmann.fzpm.yml || {
-            echo "::error::the Flatpak manifest does not target v$version"
-            exit 1
-          }
+        run: packaging/check-versions.sh "${{ github.event.release.tag_name }}"
 
       - name: Install Podman
         run: |
@@ -113,7 +96,8 @@ jobs:
           find target/packaging-artifacts -type f -printf '%P\n' 2>/dev/null || true
 
       - name: Upload package artifact
-        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        # fzpm-git is a VCS package, not a release artifact.
+        if: (github.event_name == 'release' || github.event_name == 'workflow_dispatch') && matrix.target != 'aur'
         uses: actions/upload-artifact@v4
         with:
           name: fzpm-${{ matrix.target }}
@@ -241,6 +225,7 @@ jobs:
       FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
       FLATHUB_REPO: ${{ secrets.FLATHUB_REPO }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
+      RELEASE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v5
         with:
