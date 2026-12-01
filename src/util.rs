@@ -37,6 +37,37 @@ pub fn safe_println(args: std::fmt::Arguments<'_>) {
     let _ = writeln!(lock, "{args}");
 }
 
+/// Map `f` over `items` on up to `available_parallelism()` threads.
+///
+/// Results keep the input order, so callers that merge sorted inputs stay
+/// deterministic regardless of which worker finishes first. Small inputs and
+/// single-CPU hosts fall back to a plain serial map.
+pub fn parallel_map<T, R, F>(items: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(items.len());
+    if workers <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let chunk = items.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|slice| scope.spawn(|| slice.iter().map(&f).collect::<Vec<R>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("parallel_map worker panicked"))
+            .collect()
+    })
+}
+
 pub fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -357,6 +388,18 @@ mod extra_tests {
         assert_eq!(count_label(0, "package", "packages"), "0 packages");
         assert_eq!(count_label(1, "package", "packages"), "1 package");
         assert_eq!(count_label(2, "package", "packages"), "2 packages");
+    }
+
+    #[test]
+    fn parallel_map_preserves_input_order() {
+        let items: Vec<usize> = (0..257).collect();
+        let mapped = parallel_map(&items, |value| value * 2);
+        let expected: Vec<usize> = items.iter().map(|value| value * 2).collect();
+        assert_eq!(mapped, expected);
+
+        let empty: &[usize] = &[];
+        assert!(parallel_map(empty, |value| *value).is_empty());
+        assert_eq!(parallel_map(&[7], |value| *value + 1), vec![8]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -252,7 +252,7 @@ fn write_records(mode: Mode, packages: &[&Package]) -> Result<()> {
     let records_dir = records_dir(mode);
     fs::create_dir_all(&records_dir)?;
 
-    let mut shard_lines: HashMap<u64, Vec<String>> = HashMap::new();
+    let mut shard_lines: BTreeMap<u64, Vec<String>> = BTreeMap::new();
     for pkg in packages {
         shard_lines
             .entry(shard_for(&pkg.key))
@@ -260,12 +260,19 @@ fn write_records(mode: Mode, packages: &[&Package]) -> Result<()> {
             .push(pkg.record_line());
     }
 
-    let mut written = Vec::new();
-    for (shard, lines) in &shard_lines {
+    // Shards are independent files. Write them concurrently but report the
+    // first error in shard order, so a failure is deterministic.
+    let shards: Vec<(u64, Vec<String>)> = shard_lines.into_iter().collect();
+    let results = crate::util::parallel_map(&shards, |(shard, lines)| {
         let final_path = records_dir.join(format!("{:03}.tsv", shard));
         let tmp_path = records_dir.join(format!(".{:03}.tsv.{}.tmp", shard, std::process::id()));
-        write_lines_atomic(&tmp_path, &final_path, lines)?;
-        written.push(format!("{:03}.tsv", shard));
+        write_lines_atomic(&tmp_path, &final_path, lines)
+    });
+
+    let mut written = Vec::new();
+    for (index, result) in results.into_iter().enumerate() {
+        result?;
+        written.push(format!("{:03}.tsv", shards[index].0));
     }
     // Remove stale shards from a previous, larger snapshot.
     if let Ok(entries) = fs::read_dir(&records_dir) {
@@ -374,14 +381,19 @@ pub fn load_packages(mode: Mode) -> Vec<Package> {
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let mut packages = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("tsv") {
-            continue;
-        }
-        let Ok(file) = File::open(&path) else {
-            continue;
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .collect();
+    paths.sort();
+
+    // Shards are independent; read them concurrently and concatenate in shard
+    // order so the result does not depend on which read finishes first.
+    let chunks = crate::util::parallel_map(&paths, |path| {
+        let mut packages = Vec::new();
+        let Ok(file) = File::open(path) else {
+            return packages;
         };
         for line in BufReader::new(file)
             .lines()
@@ -391,7 +403,9 @@ pub fn load_packages(mode: Mode) -> Vec<Package> {
                 packages.push(pkg);
             }
         }
-    }
+        packages
+    });
+    let mut packages: Vec<Package> = chunks.into_iter().flatten().collect();
     packages.sort_by_key(|a| a.name.to_lowercase());
     packages
 }
@@ -513,6 +527,26 @@ mod tests {
         let found = lookup_in_mode(Mode::Available, &key).expect("lookup");
         assert_eq!(found.name, "alpha");
         assert_eq!(found.repo, "core");
+    }
+
+    #[test]
+    fn cache_write_and_read_span_many_shards() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        let packages: Vec<Package> = (0..300)
+            .map(|index| pkg(&format!("pkg-{index:03}"), "extra"))
+            .collect();
+        write_cache_at(Mode::Available, &packages, &[], &generation()).unwrap();
+
+        let loaded = load_packages(Mode::Available);
+        assert_eq!(loaded.len(), packages.len());
+        let names: Vec<&str> = loaded.iter().map(|pkg| pkg.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "shards are merged in deterministic order");
     }
 
     #[test]

@@ -173,63 +173,206 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
         return;
     }
 
+    // Resolve every request first, keeping request order. Backends that must
+    // be skipped become warnings in the same position.
+    let mut actions = Vec::new();
     for request in requests {
         if request.needs_root && !is_root() && app.config.no_sudo {
-            app.out.warn(format!(
+            actions.push(RefreshAction::Skip(format!(
                 "skipping {} metadata refresh because sudo is disabled (FZPM_NO_SUDO)",
                 request.backend.label()
-            ));
+            )));
             continue;
         }
-        let use_sudo = request.needs_root && sudo::required(&app.config);
-        match execute_refresh(app, request, use_sudo) {
-            Ok(()) => {
-                refreshed.insert(request.backend.as_str().to_string());
+        let mut argv = request.argv.clone();
+        if request.needs_root && sudo::required(&app.config) {
+            argv.insert(0, "sudo".into());
+            argv.insert(1, "--".into());
+        }
+        actions.push(RefreshAction::Run(RefreshCommand {
+            backend: request.backend.clone(),
+            label: request.label.clone(),
+            argv,
+        }));
+    }
+
+    let command_count = actions
+        .iter()
+        .filter(|action| matches!(action, RefreshAction::Run(_)))
+        .count();
+
+    // The common case is a single root-requiring backend. Keep its output
+    // live and inherited instead of buffering it.
+    if command_count <= 1 {
+        for action in actions {
+            match action {
+                RefreshAction::Skip(message) => app.out.warn(message),
+                RefreshAction::Run(command) => match execute_refresh(app, &command) {
+                    Ok(()) => {
+                        refreshed.insert(command.backend.as_str().to_string());
+                    }
+                    Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
+                },
             }
-            Err(err) => app.out.warn(format!("{}: {err}", request.backend.label())),
+        }
+        return;
+    }
+
+    // Show every skipped backend and every command up front, then run the
+    // commands concurrently and replay their captured output in request order.
+    // Different package managers use different locks, so they do not contend.
+    for action in &actions {
+        if let RefreshAction::Skip(message) = action {
+            app.out.warn(message);
+        }
+    }
+    let commands: Vec<&RefreshCommand> = actions
+        .iter()
+        .filter_map(|action| match action {
+            RefreshAction::Run(command) => Some(command),
+            RefreshAction::Skip(_) => None,
+        })
+        .collect();
+    for command in &commands {
+        app.out.info(format!(
+            "==> {}\n$ {}",
+            command.label,
+            render_argv(&command.argv)
+        ));
+    }
+
+    let results = run_refreshes_parallel(&commands);
+    for (command, result) in commands.into_iter().zip(results) {
+        match result {
+            Ok(output) => {
+                replay(&output.stdout, app.opts.json);
+                replay(&output.stderr, true);
+                if output.status.success() {
+                    refreshed.insert(command.backend.as_str().to_string());
+                } else {
+                    app.out.warn(format!(
+                        "{}: command failed ({})",
+                        command.backend.label(),
+                        output.status
+                    ));
+                }
+            }
+            Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
         }
     }
 }
 
-fn execute_refresh(
-    app: &App,
-    request: &RefreshRequest,
-    use_sudo: bool,
-) -> std::result::Result<(), String> {
-    let mut argv = request.argv.clone();
-    if use_sudo {
-        argv.insert(0, "sudo".into());
-        argv.insert(1, "--".into());
-    }
-    let rendered = render_argv(&argv);
-    app.out
-        .info(format!("==> {}\n$ {}", request.label, rendered));
+/// One resolved refresh command, including its sudo prefix.
+struct RefreshCommand {
+    backend: BackendId,
+    label: String,
+    argv: Vec<String>,
+}
 
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]).stdin(Stdio::null());
+enum RefreshAction {
+    Skip(String),
+    Run(RefreshCommand),
+}
+
+fn execute_refresh(app: &App, command: &RefreshCommand) -> std::result::Result<(), String> {
+    app.out.info(format!(
+        "==> {}\n$ {}",
+        command.label,
+        render_argv(&command.argv)
+    ));
+
+    let mut process = Command::new(&command.argv[0]);
+    process.args(&command.argv[1..]).stdin(Stdio::null());
     if app.opts.json {
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let output = command
+        let output = process
             .output()
-            .map_err(|e| format!("failed to start {}: {e}", argv[0]))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !stdout.is_empty() {
-            eprint!("{stdout}");
-        }
-        if !stderr.is_empty() {
-            eprint!("{stderr}");
-        }
+            .map_err(|e| format!("failed to start {}: {e}", command.argv[0]))?;
+        replay(&output.stdout, true);
+        replay(&output.stderr, true);
         if !output.status.success() {
             return Err(format!("command failed ({})", output.status));
         }
     } else {
-        let status = command
+        let status = process
             .status()
-            .map_err(|e| format!("failed to start {}: {e}", argv[0]))?;
+            .map_err(|e| format!("failed to start {}: {e}", command.argv[0]))?;
         if !status.success() {
             return Err(format!("command failed ({status})"));
         }
     }
     Ok(())
+}
+
+/// Run resolved refresh commands concurrently, joining in input order.
+fn run_refreshes_parallel(
+    commands: &[&RefreshCommand],
+) -> Vec<std::result::Result<std::process::Output, String>> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = commands
+            .iter()
+            .map(|command| scope.spawn(move || capture_refresh(command)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("refresh worker panicked"))
+            .collect()
+    })
+}
+
+fn capture_refresh(command: &RefreshCommand) -> std::result::Result<std::process::Output, String> {
+    let mut process = Command::new(&command.argv[0]);
+    process
+        .args(&command.argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    process
+        .output()
+        .map_err(|e| format!("failed to start {}: {e}", command.argv[0]))
+}
+
+/// Write captured command output to the same stream it would have inherited.
+fn replay(bytes: &[u8], to_stderr: bool) {
+    use std::io::Write;
+    if bytes.is_empty() {
+        return;
+    }
+    if to_stderr {
+        let _ = std::io::stderr().write_all(bytes);
+    } else {
+        let _ = std::io::stdout().write_all(bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_refreshes_keep_request_order() {
+        let commands = [
+            RefreshCommand {
+                backend: BackendId::Pacman,
+                label: "slow".into(),
+                argv: vec!["sh".into(), "-c".into(), "sleep 0.1; printf slow".into()],
+            },
+            RefreshCommand {
+                backend: BackendId::Apt,
+                label: "fast".into(),
+                argv: vec!["sh".into(), "-c".into(), "printf fast".into()],
+            },
+        ];
+        let refs: Vec<&RefreshCommand> = commands.iter().collect();
+        let results = run_refreshes_parallel(&refs);
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            String::from_utf8_lossy(&results[0].as_ref().unwrap().stdout),
+            "slow"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&results[1].as_ref().unwrap().stdout),
+            "fast"
+        );
+    }
 }

@@ -15,7 +15,8 @@ use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::model::{BackendId, Package, Status};
 use crate::util::{
-    command_exists, count_label, format_timestamp, run_capture, run_capture_env, truncate,
+    command_exists, count_label, format_timestamp, parallel_map, run_capture, run_capture_env,
+    truncate,
 };
 
 #[derive(Clone, Debug)]
@@ -255,13 +256,30 @@ impl Pacman {
             .as_ref()
             .map(|dbpath| dbpath.join("sync"))
             .unwrap_or_else(|| self.cfg.pacman_db.join("sync"));
+        let dbs = sync_dbs_in(&sync_dir);
+        let token = cancel::current();
+
+        // Each repository's database is an independent archive. Parse them
+        // concurrently and merge in repository order, so the first repository
+        // still wins exactly as it did when the loop was sequential.
+        let results = parallel_map(&dbs, |(repo, path)| {
+            let token = token.clone();
+            let outcome = cancel::with_token(token.unwrap_or_default(), || {
+                if cancel::cancelled() {
+                    return Ok(Vec::new());
+                }
+                read_db(path)
+            });
+            (repo.clone(), outcome)
+        });
+
         let mut entries: HashMap<String, (String, DescEntry)> = HashMap::new();
         let mut errors = Vec::new();
-        for (repo, path) in sync_dbs_in(&sync_dir) {
+        for (repo, result) in results {
             if cancel::cancelled() {
                 break;
             }
-            match read_db(&path) {
+            match result {
                 Ok(db_entries) => {
                     for entry in db_entries {
                         if let Some(name) = entry.get_one("NAME") {

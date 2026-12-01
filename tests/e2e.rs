@@ -738,7 +738,9 @@ exit 0
         flate2::Compression::default(),
     );
     encoder
-        .write_all(b"Package: baz\nVersion: 3.0\nDescription: baz package\nArchitecture: amd64\n\n")
+        .write_all(
+            b"Package: foo\nVersion: 2.0\nDescription: contrib foo\nArchitecture: amd64\n\nPackage: baz\nVersion: 3.0\nDescription: baz package\nArchitecture: amd64\n\n",
+        )
         .unwrap();
     encoder.finish().unwrap();
     fs::write(lists.join("ignored_Packages.xz"), "not parsed").unwrap();
@@ -776,6 +778,11 @@ exit 0
         .unwrap();
     assert_eq!(foo["status"], "available");
     assert_eq!(foo["version"], "2.0");
+    // Both apt list files contain foo 2.0. Files are merged in sorted path
+    // order, so the contrib list (which sorts first) supplies the metadata.
+    let human = env.run_with_env(&["--no-refresh", "list", "--available"], &extra);
+    assert_success(&human);
+    assert!(stdout(&human).contains("contrib foo"), "{}", stdout(&human));
     let preview = env.run_with_env(&["__preview", foo["key"].as_str().unwrap()], &extra);
     assert_success(&preview);
     assert!(stdout(&preview).contains("Package: foo"));
@@ -831,6 +838,88 @@ exit 0
             .contains("apt-get install -y --only-upgrade -- foo"),
         "{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn root_metadata_refreshes_run_concurrently_and_replay_in_backend_order() {
+    let env = TestEnv::new();
+    let apt_get = env.script(
+        "apt-get",
+        r#"#!/bin/sh
+echo "apt-get $*" >> "$FZPM_TEST_LOG"
+printf 'apt-get-refresh-output\n'
+exit 0
+"#,
+    );
+    let apt = env.script(
+        "apt",
+        r#"#!/bin/sh
+echo "apt $*" >> "$FZPM_TEST_LOG"
+exit 0
+"#,
+    );
+    let dnf = env.script(
+        "dnf",
+        r#"#!/bin/sh
+echo "dnf $*" >> "$FZPM_TEST_LOG"
+case "$*" in
+  *makecache*) printf 'dnf-refresh-output\n' ;;
+esac
+exit 0
+"#,
+    );
+    env.script(
+        "sudo",
+        r#"#!/bin/sh
+echo "sudo $*" >> "$FZPM_TEST_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break;;
+    *) shift;;
+  esac
+done
+exec "$@"
+"#,
+    );
+    let lists = env.dir.path().join("apt-lists");
+    fs::create_dir_all(&lists).unwrap();
+    let status = env.dir.path().join("dpkg-status");
+    fs::write(&status, "").unwrap();
+
+    let extra = [
+        ("FZPM_BACKENDS", "apt,dnf"),
+        ("FZPM_APT_GET", apt_get.to_str().unwrap()),
+        ("FZPM_APT_LIST", apt.to_str().unwrap()),
+        ("FZPM_APT_LISTS", lists.to_str().unwrap()),
+        ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
+        ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+        ("FZPM_NO_SUDO", ""),
+    ];
+    let output = env.run_with_env(&["cache", "refresh", "--mode", "available"], &extra);
+    assert_success(&output);
+
+    // Both privileged refreshes ran, and their captured output is replayed in
+    // backend order (apt before dnf) even though the commands ran concurrently.
+    let text = stdout(&output);
+    let apt_at = text
+        .find("apt-get-refresh-output")
+        .unwrap_or_else(|| panic!("apt refresh output missing:\n{text}"));
+    let dnf_at = text
+        .find("dnf-refresh-output")
+        .unwrap_or_else(|| panic!("dnf refresh output missing:\n{text}"));
+    assert!(
+        apt_at < dnf_at,
+        "refresh output must keep backend order:\n{text}"
+    );
+    let log = env.log_contents();
+    assert!(
+        log.contains("sudo --") && log.contains("apt-get update"),
+        "apt refresh must run through sudo:\n{log}"
+    );
+    assert!(
+        log.contains("dnf makecache --refresh"),
+        "dnf refresh must run:\n{log}"
     );
 }
 

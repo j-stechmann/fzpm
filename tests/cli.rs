@@ -58,6 +58,13 @@ fn pacman_names_and_variants_come_from_the_manager() {
     );
     assert_eq!(neovim[0]["repo"], "");
     assert_eq!(neovim[0]["version"], "");
+    // Two repositories name the same package; the first repository in sorted
+    // order (`core`) supplies the metadata, even though `extra` is newer.
+    let human = env.run(&["list", "--available"]);
+    assert_success(&human);
+    let text = stdout(&human);
+    assert!(text.contains("Fork of Vim (core build)"), "{text}");
+    assert!(!text.contains("Fork of Vim (extra build)"), "{text}");
 
     let preview = env.run(&["__preview", "pacman:::neovim"]);
     assert_success(&preview);

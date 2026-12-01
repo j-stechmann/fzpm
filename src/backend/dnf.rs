@@ -33,27 +33,49 @@ impl Dnf {
         map
     }
 
+    /// Run a query with the refresh thread's cancellation token installed.
+    ///
+    /// Threads spawned for concurrency start with an empty thread-local, so
+    /// the token must be captured on the backend thread and reinstalled here.
+    fn with_token<R>(token: Option<crate::cancel::CancelToken>, f: impl FnOnce() -> R) -> R {
+        crate::cancel::with_token(token.unwrap_or_default(), f)
+    }
+
     fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        let installed = self.installed();
         let format = "%{name}\t%{evr}\t%{summary}\t%{repoid}\t%{size}\t%{installsize}\t%{url}\t%{license}\t%{arch}\n";
         // dnf decides the candidate with --latest-limit=1. We store exactly
         // what it reports; there is no local version comparison.
         // `-C` makes an unprivileged dnf read the root/system cache instead of
         // a separate per-user cache. The system cache is what dnf-makecache or
         // our explicit `sudo dnf makecache --refresh` maintains.
-        let output = super::run_text(
-            &self.cfg.dnf_cmd,
-            &[
-                "-q",
-                "-C",
-                "repoquery",
-                "--available",
-                "--latest-limit=1",
-                "--qf",
-                format,
-            ],
-        )?;
-        let packages = parse_available_rows(&output, &installed);
+        //
+        // The installed-version query is independent of the available query,
+        // and both are cache-only reads, so run them concurrently.
+        let token = crate::cancel::current();
+        let (installed, output) = std::thread::scope(|scope| {
+            let installed_token = token.clone();
+            let installed =
+                scope.spawn(move || Self::with_token(installed_token, || self.installed()));
+            let output = Self::with_token(token, || {
+                super::run_text(
+                    &self.cfg.dnf_cmd,
+                    &[
+                        "-q",
+                        "-C",
+                        "repoquery",
+                        "--available",
+                        "--latest-limit=1",
+                        "--qf",
+                        format,
+                    ],
+                )
+            });
+            (
+                installed.join().expect("dnf installed query panicked"),
+                output,
+            )
+        });
+        let packages = parse_available_rows(&output?, &installed);
         let count = packages.len();
         for pkg in packages {
             sink(pkg);
@@ -81,18 +103,30 @@ impl Dnf {
     }
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        let installed = self.installed();
         // `check-update` is dnf's authoritative upgrade answer (exit 100
-        // means "updates available").
-        let output = run_capture(
-            &self.cfg.dnf_cmd,
-            &[
-                "-q".to_string(),
-                "-C".to_string(),
-                "check-update".to_string(),
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+        // means "updates available"). The installed-version query is
+        // independent and cache-only, so run it alongside.
+        let token = crate::cancel::current();
+        let (installed, output) = std::thread::scope(|scope| {
+            let installed_token = token.clone();
+            let installed =
+                scope.spawn(move || Self::with_token(installed_token, || self.installed()));
+            let output = Self::with_token(token, || {
+                run_capture(
+                    &self.cfg.dnf_cmd,
+                    &[
+                        "-q".to_string(),
+                        "-C".to_string(),
+                        "check-update".to_string(),
+                    ],
+                )
+            });
+            (
+                installed.join().expect("dnf installed query panicked"),
+                output,
+            )
+        });
+        let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() && output.status.code() != Some(100) {
             return Err(format!(
                 "{} check-update failed: {}",

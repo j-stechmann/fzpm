@@ -9,7 +9,7 @@ use std::io::Read;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture};
+use crate::util::{count_label, parallel_map, run_capture};
 
 pub struct Apt {
     cfg: Config,
@@ -76,16 +76,34 @@ impl Apt {
     }
 
     fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        let candidates = self.candidates()?;
-        let installed = self.installed_map();
+        let files = self.lists();
+        let token = crate::cancel::current();
+
+        // The candidate list, the installed versions and the package-list
+        // scan are independent, so run all three at once. `read_lists_parallel`
+        // keeps the sorted file order when it merges the parsed stanzas.
+        let (candidates, installed, parsed) = std::thread::scope(|scope| {
+            let candidate_token = token.clone();
+            let candidates = scope.spawn(move || {
+                crate::cancel::with_token(candidate_token.unwrap_or_default(), || self.candidates())
+            });
+            let installed = scope.spawn(|| self.installed_map());
+            let parsed = read_lists_parallel(&files, token.clone());
+            (
+                candidates.join().expect("apt candidate reader panicked"),
+                installed.join().expect("dpkg status reader panicked"),
+                parsed,
+            )
+        });
+        let candidates = candidates?;
 
         // Full metadata for every (name, version) seen in the apt lists.
         let mut stanzas: HashMap<(String, String), (String, HashMap<String, String>)> =
             HashMap::new();
         let mut other_versions: HashMap<String, Vec<String>> = HashMap::new();
         let mut errors = Vec::new();
-        for (component, path) in self.lists() {
-            let entries = match read_stanzas(&path) {
+        for ((component, path), entries) in files.iter().zip(parsed) {
+            let entries = match entries {
                 Ok(entries) => entries,
                 Err(err) => {
                     errors.push(format!("{}: {}", path.display(), err));
@@ -414,6 +432,23 @@ fn split_list(value: Option<&String>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Parse the apt package lists concurrently. File order is preserved so the
+/// "first stanza wins" merge and the error list stay deterministic.
+fn read_lists_parallel(
+    files: &[(String, std::path::PathBuf)],
+    token: Option<crate::cancel::CancelToken>,
+) -> Vec<std::result::Result<Vec<HashMap<String, String>>, String>> {
+    parallel_map(files, |(_, path)| {
+        let token = token.clone();
+        crate::cancel::with_token(token.unwrap_or_default(), || {
+            if crate::cancel::cancelled() {
+                return Ok(Vec::new());
+            }
+            read_stanzas(path)
+        })
+    })
 }
 
 fn read_stanzas(path: &Path) -> std::result::Result<Vec<HashMap<String, String>>, String> {
