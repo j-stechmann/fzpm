@@ -143,7 +143,7 @@ arch | aur)
             makepkg -f --nocheck --skipinteg
     " || fail "makepkg failed"
     package="$(find "$pkgdir" -maxdepth 1 \
-        -name "$package_pattern" | head -n 1)"
+        -name "$package_pattern" ! -name "*-debug-*" | head -n 1)"
     [ -n "$package" ] || fail "makepkg produced no package"
     contents="$(pacman -Qlp "$package")"
     case "$contents" in
