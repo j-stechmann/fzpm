@@ -4,6 +4,12 @@
 %:
 	dh $@
 
+# Vendored crates carry Cargo.toml.orig files whose checksums Cargo verifies.
+# dh_clean removes *.orig backup files, so keep these when a vendored source
+# tree is used. -X matches the file's basename.
+override_dh_clean:
+	dh_clean -X 'Cargo.toml.orig'
+
 override_dh_auto_build:
 	cargo build --release --locked
 

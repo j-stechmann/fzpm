@@ -9,7 +9,7 @@ cannot drive the manager it was installed with.
 | --- | --- | --- | --- |
 | pacman | Arch Linux | `packaging/arch/PKGBUILD` | Rolling release, rustc >= 1.88 |
 | AUR | Arch Linux | `packaging/arch/PKGBUILD` (stable), `packaging/aur/fzpm-git/PKGBUILD` (VCS) | paru or yay |
-| apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 25.10+ |
+| apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 26.04+ |
 | dnf | Fedora | `packaging/fedora/fzpm.spec` | Fedora 43+ |
 | flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable |
 
@@ -17,9 +17,10 @@ The release workflow builds the native packages from the `v<version>` source
 tag with the distribution's Rust toolchain. Debian trixie and Ubuntu 24.04
 ship rustc older than the project's 1.88 MSRV, so they are intentionally not
 listed as supported targets; `debian/control` encodes the requirement as
-`rustc (>= 1.88)`. `packaging/check-versions.sh` keeps the recipe versions,
-the Arch `.SRCINFO`, and the Flatpak tag in step with `Cargo.toml`; the
-packaging test runs it, and the release workflow runs it with the release tag.
+`rustc (>= 1.88)`. `packaging/check-versions.sh` keeps the Arch
+PKGBUILD/`.SRCINFO`, the Fedora spec, the Debian changelog, the Flatpak tag and
+the Flatpak metainfo release in step with `Cargo.toml`; the packaging test runs
+it, and the release workflow runs it with the release tag.
 
 ## Assets installed by the native packages
 
@@ -40,6 +41,9 @@ dnf backends are relevant on the distributions that ship those managers.
 cd packaging/arch
 makepkg -si
 ```
+
+The `fzpm-git` VCS package builds the same way from
+`packaging/aur/fzpm-git`; it provides and conflicts with the stable package.
 
 Copy `packaging/arch/PKGBUILD` and `.SRCINFO` into the AUR `fzpm` repository
 after a release, or let the optional AUR publish job do it.
@@ -119,9 +123,10 @@ The Flatpak is a documented exception to the backend/packaging rule. A
 sandbox cannot run the host's pacman, apt or dnf, or read their databases
 without fragile host-spawn wrappers, so the manifest sets
 `FZPM_BACKENDS=flatpak` and reaches the host's Flatpak installation through
-`flatpak-spawn --host flatpak`. It also bundles fzf so the picker and its
-preview stay inside the sandbox. For full multi-manager support, use the
-native package; run the Flatpak from a terminal:
+`flatpak-spawn --host flatpak` (or the host `sudo` for system actions). It
+also bundles fzf so the picker and its preview stay inside the sandbox. For
+full multi-manager support, use the native package; run the Flatpak from a
+terminal:
 
 ```sh
 flatpak run io.github.jstechmann.fzpm install
@@ -150,10 +155,10 @@ for local inspection. The workflow sets this automatically and uploads only
 the release packages.
 
 The workflow also has optional jobs for the AUR, Copr, a Launchpad PPA and a
-Flathub PR. Each job is a no-op when its secrets are absent, so a release stays
-green before those accounts are configured; the GitHub Release assets are
-always attached. Until the external repositories are configured, use the
-release assets or build from the recipes above.
+Flathub PR. Each publish step is skipped when its secrets are absent, so a
+release stays green before those accounts are configured; the GitHub Release
+assets are always attached. Until the external repositories are configured,
+use the release assets or build from the recipes above.
 
 ## Publishing secrets
 
@@ -168,16 +173,17 @@ add them under **Settings → Secrets and variables → Actions**.
 | `PPA_GPG_PRIVATE_KEY` | Launchpad PPA | ASCII-armored, passphrase-less private key registered with Launchpad |
 | `PPA_GPG_KEY_ID` | Launchpad PPA | Key ID or fingerprint of the signing key |
 | `PPA_TARGET` | Launchpad PPA | `dput` target, for example `ppa:user/fzpm` |
-| `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `questing` |
+| `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `resolute` |
 | `FLATHUB_TOKEN` | Flathub | GitHub token that can fork the Flathub app repository and open a pull request |
 | `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.jstechmann.fzpm` |
 
 Prerequisites and behavior:
 
-- The source repository must be publicly reachable. AUR and Flathub fetch the
-  `v<version>` archive anonymously, so a private repository cannot serve those
-  source packages; the AUR job fails early with an explanatory message instead
-  of publishing a recipe that cannot be built.
+- The source repository must be publicly reachable. AUR downloads the
+  `v<version>` archive and Flathub fetches the git source anonymously, so a
+  private repository cannot serve those source packages; the AUR and Flathub
+  jobs fail early with an explanatory message instead of publishing a recipe
+  that cannot be built.
 - The AUR `fzpm` package must already exist. The job computes the checksum of
   the `v<version>` archive, updates `PKGBUILD`/`.SRCINFO`, and pushes only when
   the contents changed.
@@ -187,16 +193,16 @@ Prerequisites and behavior:
 - The Launchpad PPA and the signing key must already exist. The job builds a
   signed source package from the tag and uploads it with `dput`. A
   passphrase-less key is required because the build cannot prompt. Set
-  `PPA_SERIES` to an Ubuntu series whose rustc meets the 1.88 MSRV (25.10 /
-  `questing` or newer).
+  `PPA_SERIES` to an Ubuntu series whose rustc meets the 1.88 MSRV (26.04 /
+  `resolute` or newer).
 - The Flathub app repository must already exist and use a YAML manifest. The
   job forks it, pins the release tag and commit in the manifest, updates the
   Cargo and fzf source lists and the metainfo, and opens or updates a pull
   request. It never pushes directly to Flathub.
-- Missing secrets skip the corresponding job with a notice, not a failed
-  release. The Flathub job also skips when the app repository does not exist
-  yet; the AUR package, Copr project and PPA are expected to exist once their
-  secrets are configured.
+- Missing secrets skip the corresponding publish steps; the release and its
+  GitHub assets still succeed. The Flathub step also skips when the app
+  repository does not exist yet; the AUR package, Copr project and PPA are
+  expected to exist once their secrets are configured.
 
 ## Adding a backend or a package
 
@@ -229,11 +235,11 @@ in `tests/README.md` in the same change.
    the manifest it opens.
 4. Once the tag is reachable, optionally run
    `packaging/update-checksums.sh` to refresh the committed Arch checksum and
-   both AUR `.SRCINFO` files (`packaging/arch/.SRCINFO` and
+   both `.SRCINFO` files (`packaging/arch/.SRCINFO` and
    `packaging/aur/fzpm-git/.SRCINFO`). The stable recipe may keep
-   `sha256sums=('SKIP')` in the main repository because the AUR publish job
-   computes the archive checksum before pushing the stable package. The
-   `fzpm-git` `pkgver()` derives its version from `Cargo.toml` and the git
-   history, so it has no release-specific version to bump.
+   `sha256sums=('SKIP')` in the main repository; the AUR publish job computes
+   and writes the archive checksum before pushing the stable package when it is
+   configured. The `fzpm-git` `pkgver()` derives its version from `Cargo.toml`
+   and the git history, so it has no release-specific version to bump.
 5. Optional: configure the publishing secrets below. Without them the AUR,
-   Copr, PPA and Flathub jobs skip and the release still succeeds.
+   Copr, PPA and Flathub publish steps skip and the release still succeeds.

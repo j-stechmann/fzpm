@@ -9,7 +9,7 @@ The suite has six layers, each runnable on its own:
 | Fuzz regression | `cargo test --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
-| Packaging | `tests/packaging.sh` | Builds and installs the Arch, AUR `fzpm-git`, Debian/Ubuntu, Fedora and Flatpak packages in native containers |
+| Packaging | `tests/packaging.sh` | Builds and installs the native Arch, AUR `fzpm-git`, Debian/Ubuntu and Fedora packages in containers, and builds and runs the Flatpak in its sandbox |
 
 ## Run everything locally
 
@@ -93,20 +93,24 @@ synthesis) is defensive and not covered by design.
 `tests/packaging.sh` first runs `packaging/check-versions.sh`, then builds each
 package from the working tree in its native Podman image. The native packages
 are installed and the layer checks that `fzpm --version`, the desktop
-launchers, the icon, the README and the license are present, and that the
-installed binary plans an install with the manager the package targets. The
+launchers, the icon, the README and the license are present (in the package or
+the installed tree; the Arch and Debian container images exclude
+`/usr/share/doc`), and that
+the installed binary plans an install with the manager the package targets. The
 Arch build runs `makepkg` as an unprivileged builder; the AUR target builds the
 `fzpm-git` recipe from a temporary local Git repository; Debian and Fedora
 build with `dpkg-buildpackage` and `rpmbuild`, with the Fedora source RPM
 carrying vendored crates for offline Copr builds. The Flatpak target uses
-`flatpak-builder`, runs the sandboxed binary, and checks the bundled fzf,
-wrappers, licenses and metadata. Because the Flatpak only drives the host
-Flatpak installation, it is not installed and is not asked to plan a
-host-manager action. Package recipes run their own test phase by default; this
-layer disables it with `--nocheck`/`nocheck` because the unit and end-to-end
-layers already exercise the same tests.
+`flatpak-builder`, runs the sandboxed binary and the bundled fzf, exercises the
+host wrappers, and checks the wrappers, licenses and metadata. Because the
+Flatpak only drives the host Flatpak installation, it is not installed and is
+not asked to plan a host-manager action. Package recipes run their own test
+phase by default; this layer disables it with `--nocheck`/`nocheck` because the
+unit and end-to-end layers already exercise the same tests.
 
-The matrix is `arch aur debian fedora flatpak` by default. Select a subset with
+The matrix is `arch aur debian fedora flatpak` by default. The `debian` target
+uses Debian sid; the Launchpad PPA job builds the same `debian/` packaging
+against the configured Ubuntu series (26.04+). Select a subset with
 `FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`. The
 Flatpak SDK is cached under `target/packaging-cache/` so repeated runs do not
 download it again. Set `FZPM_PACKAGING_FLATPAK=0` to skip the Flatpak target

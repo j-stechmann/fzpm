@@ -58,10 +58,10 @@ The flow:
    `develop`.
 
 Publishing the GitHub Release triggers the packaging workflow, which builds
-the release tag and attaches the package artifacts to the release. It does not
-run for branches or pull requests. External AUR, Copr, PPA and Flathub
-publishing runs only when the matching repository secrets are configured;
-missing secrets skip those jobs without failing the release.
+the release tag and attaches the package artifacts to the release. Publishing
+never happens from a branch or pull request. External AUR, Copr, PPA and
+Flathub publishing runs only when the matching repository secrets are
+configured; missing secrets skip those steps without failing the release.
 
 Commit messages use a short imperative subject line, followed by a body that
 explains **why** the change is needed. Reference the issue or pull request when

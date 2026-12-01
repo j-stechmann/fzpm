@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Keep every package recipe on the version in Cargo.toml. The packaging test
-# runs this without an argument, and the release workflow passes the published
-# tag so that a release cannot attach packages built from a different version.
+# Keep the package recipes and the Flatpak release metadata on the version in
+# Cargo.toml. The packaging test runs this without an argument, and the release
+# workflow passes the published tag so that a release cannot attach packages
+# built from a different version.
 #
 # Usage: packaging/check-versions.sh [TAG]
 #        packaging/check-versions.sh v0.1.0
@@ -76,6 +77,11 @@ flatpak_tag="$(awk '
 ' packaging/flatpak/io.github.jstechmann.fzpm.yml)"
 [ "$flatpak_tag" = "v$version" ] ||
     fail "the Flatpak manifest targets $flatpak_tag, expected v$version"
+
+metainfo_version="$(sed -n 's/.*<release version="\([^"]*\)".*/\1/p' \
+    packaging/flatpak/io.github.jstechmann.fzpm.metainfo.xml | head -n 1)"
+[ "$metainfo_version" = "$version" ] ||
+    fail "the Flatpak metainfo release is $metainfo_version, expected $version"
 
 if [ -n "$expected_tag" ]; then
     [ "$expected_tag" = "v$version" ] ||

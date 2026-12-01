@@ -40,7 +40,7 @@ printf '%s\n' "$COPR_CONFIG" >"$config_dir/copr"
 podman run --rm \
     -e "COPR_PROJECT=$COPR_PROJECT" \
     -v "$PWD/dist:/dist:ro" \
-    -v "$config_dir:/root/.config/copr:ro" \
+    -v "$config_dir:/root/.config:ro" \
     fedora:latest /bin/sh -c '
         dnf install -y -q copr-cli >/dev/null
         copr-cli build "$COPR_PROJECT" /dist/fedora/*.src.rpm

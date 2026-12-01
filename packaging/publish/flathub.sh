@@ -70,6 +70,10 @@ if ! gh repo view "$repo" >/dev/null 2>&1; then
 fi
 
 login="$(gh api user --jq .login)"
+[ -n "$login" ] || {
+    echo "could not determine the FLATHUB_TOKEN user" >&2
+    exit 1
+}
 upstream_owner="${repo%%/*}"
 if [ "$login" = "$upstream_owner" ]; then
     echo "FLATHUB_TOKEN belongs to $upstream_owner; use a token for a separate fork account so this job cannot push to $repo directly." >&2
@@ -155,7 +159,11 @@ git -c user.name="fzpm release bot" \
 git push --force origin "$branch"
 
 head="$login:$branch"
-if gh pr list --repo "$repo" --head "$head" --json number --jq '.[0].number' | grep -q .; then
+existing="$(gh pr list --repo "$repo" --head "$head" --json number --jq '.[].number')" || {
+    echo "could not list Flathub pull requests for $branch" >&2
+    exit 1
+}
+if [ -n "$existing" ]; then
     echo "A Flathub PR for $branch already exists."
     exit 0
 fi

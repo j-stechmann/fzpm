@@ -78,10 +78,7 @@ runner="$root/tests/packaging/container-test.sh"
 status_dir="$logs/.status.$$"
 pull_dir="$logs/.pull-status.$$"
 mkdir -p "$status_dir" "$pull_dir"
-cleanup() {
-    rm -rf "$status_dir" "$pull_dir"
-}
-trap cleanup EXIT
+trap 'rm -rf "$status_dir" "$pull_dir"' EXIT
 
 for target in $targets; do
     image="$(image_for "$target")"

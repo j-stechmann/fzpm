@@ -20,6 +20,7 @@ modules:
       env:
         GOCACHE: /run/build/fzf/go-cache
         GOFLAGS: -mod=vendor
+        GOTOOLCHAIN: local
     build-commands:
       - go build -trimpath -ldflags "-s -w -X main.version=0.75.0" -o fzf .
       - install -Dm755 fzf ${FLATPAK_DEST}/bin/fzf
@@ -67,4 +68,11 @@ modules:
         contents: |
           #!/bin/sh
           # SPDX-License-Identifier: GPL-2.0-only
+          # fzpm prefixes system actions with `sudo --`, so this wrapper receives
+          # the sandbox path to flatpak-host. The host does not know that path,
+          # so translate it to the host's flatpak binary.
+          if [ "$#" -ge 2 ] && [ "$1" = "--" ] && [ "$2" = "/app/bin/flatpak-host" ]; then
+              shift 2
+              exec flatpak-spawn --host sudo flatpak "$@"
+          fi
           exec flatpak-spawn --host sudo "$@"

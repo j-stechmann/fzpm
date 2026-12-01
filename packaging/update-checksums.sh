@@ -20,4 +20,4 @@ makepkg --printsrcinfo >.SRCINFO
     makepkg --printsrcinfo >.SRCINFO
 )
 
-printf 'updated %s and the AUR .SRCINFO files\n' "$arch/PKGBUILD"
+printf 'updated %s and both .SRCINFO files\n' "$arch/PKGBUILD"

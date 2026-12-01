@@ -82,10 +82,10 @@ echo "==> cargo fmt"
 cargo fmt --all -- --check
 
 echo "==> cargo clippy"
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 
 echo "==> cargo test"
-cargo test --all-targets
+cargo test --locked --all-targets
 
 if [ "$parallel" = "0" ]; then
     for layer in "${layers[@]}"; do

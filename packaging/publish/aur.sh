@@ -79,7 +79,7 @@ printf '%s\n' "$AUR_SSH_PRIVATE_KEY" >"$key"
 chmod 600 "$key"
 
 rm -rf "$clone"
-GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
     git clone ssh://aur@aur.archlinux.org/fzpm.git "$clone"
 
 cp "$pkgdir/PKGBUILD" "$pkgdir/.SRCINFO" "$clone/"
@@ -92,5 +92,5 @@ if git diff --cached --quiet; then
     exit 0
 fi
 git commit -m "Update to $tag"
-GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes" git push
+GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes" git push
 echo "Published $tag to the AUR fzpm package."

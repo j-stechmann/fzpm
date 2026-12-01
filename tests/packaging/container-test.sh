@@ -228,7 +228,7 @@ fedora)
     ;;
 flatpak)
     say "-- installing Flatpak build dependencies"
-    pacman -Syu --noconfirm --needed flatpak flatpak-builder python git >/dev/null
+    pacman -Syu --noconfirm --needed flatpak flatpak-builder appstream python git >/dev/null
     flatpak remote-add --system --if-not-exists flathub \
         https://flathub.org/repo/flathub.flatpakrepo
 
@@ -287,12 +287,48 @@ PY
         [ -e "$path" ] || fail "missing Flatpak asset: $path"
     done
     pass "Flatpak build contains fzf, the binary, wrappers, licenses and metadata"
+    if ! appstreamcli validate --no-net \
+        "$work/flatpak-build/files/share/metainfo/io.github.jstechmann.fzpm.metainfo.xml"; then
+        fail "the Flatpak metainfo does not validate"
+    fi
+    pass "the Flatpak metainfo validates"
+    out="$(flatpak build "$work/flatpak-build" /app/bin/fzf --version)" ||
+        fail "the bundled fzf did not run"
+    case "$out" in
+    *0.75.0*) pass "the bundled fzf reports $out" ;;
+    *) fail "unexpected bundled fzf --version: $out" ;;
+    esac
     out="$(flatpak build "$work/flatpak-build" /app/bin/fzpm --version)" ||
         fail "flatpak build did not run fzpm"
     case "$out" in
     "fzpm $version"*) pass "Flatpak fzpm reports $out" ;;
     *) fail "unexpected Flatpak fzpm --version: $out" ;;
     esac
+
+    # The sandbox reaches the host through flatpak-spawn. Exercise the two
+    # installed wrappers with a fake spawn so their argument translation is
+    # covered without a real host flatpak.
+    say "-- checking the host wrappers"
+    fakebin="$work/fakebin"
+    spawn_log="$work/spawn.log"
+    mkdir -p "$fakebin"
+    cat >"$fakebin/flatpak-spawn" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FZPM_FAKE_SPAWN_LOG"
+EOF
+    chmod +x "$fakebin/flatpak-spawn"
+    : >"$spawn_log"
+    FZPM_FAKE_SPAWN_LOG="$spawn_log" PATH="$fakebin:$PATH" \
+        "$work/flatpak-build/files/bin/flatpak-host" \
+        install --user org.example.App
+    FZPM_FAKE_SPAWN_LOG="$spawn_log" PATH="$fakebin:$PATH" \
+        "$work/flatpak-build/files/bin/sudo" \
+        -- /app/bin/flatpak-host install --system org.example.App
+    expected="--host flatpak install --user org.example.App
+--host sudo flatpak install --system org.example.App"
+    [ "$(cat "$spawn_log")" = "$expected" ] ||
+        fail "the Flatpak wrappers did not reach the host flatpak through sudo"
+    pass "the Flatpak wrappers reach the host flatpak, with sudo for system actions"
     flatpak build-bundle "$work/flatpak-repo" "$artifacts/fzpm-$version.flatpak" \
         io.github.jstechmann.fzpm master >/dev/null
     pass "Flatpak bundle written"
@@ -309,8 +345,8 @@ check_desktop
 
 case "$target" in
 arch | aur)
-    # Arch's default pacman.conf excludes usr/share/doc, so the README was
-    # checked from the package contents above.
+    # The archlinux container image excludes usr/share/doc in pacman.conf,
+    # so the README was checked from the package contents above.
     check_license
     ;;
 fedora)
