@@ -15,6 +15,7 @@ BuildRequires:  gcc
 BuildRequires:  rust >= 1.88
 BuildRequires:  util-linux
 Requires:       fzf >= 0.71
+Requires:       hicolor-icon-theme
 Recommends:     flatpak
 
 %description
@@ -37,6 +38,10 @@ cargo test --release --locked --all-targets
 
 %install
 install -Dm755 target/release/fzpm %{buildroot}%{_bindir}/fzpm
+# Cargo's release profile strips the binary, but Fedora's Rust flags pass
+# -Cstrip=none. This package has no debuginfo subpackage, so strip the
+# installed binary explicitly instead of shipping its symbols.
+%{__strip} %{buildroot}%{_bindir}/fzpm
 install -Dm755 assets/desktop/fzpm-launch %{buildroot}%{_bindir}/fzpm-launch
 install -Dm644 assets/desktop/fzpm-install.desktop \
     %{buildroot}%{_datadir}/applications/fzpm-install.desktop

@@ -116,8 +116,9 @@ can be built and installed with the same manager fzpm uses:
 | dnf | Fedora | `packaging/fedora/fzpm.spec` |
 | flatpak | Flathub-compatible remotes | `packaging/flatpak/` |
 
-The native packages build from the `v<version>` tag with the distribution's
-Rust toolchain. They require rustc 1.88 or newer and fzf 0.71 or newer. Debian
+The stable native packages build from the `v<version>` tag with the
+distribution's Rust toolchain; the `fzpm-git` VCS package tracks the
+repository. They require rustc 1.88 or newer and fzf 0.71 or newer. Debian
 trixie and Ubuntu 24.04 ship an older rustc and fzf, and Ubuntu 26.04 ships
 fzf 0.67, so use Debian unstable/sid or Ubuntu 26.10+ (or provide a newer
 fzf). The Flatpak is a documented exception: the sandbox cannot drive the

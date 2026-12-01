@@ -55,6 +55,10 @@ jobs:
   build:
     name: Package ${{ matrix.target }}
     runs-on: ubuntu-latest
+    # fzpm-git is a VCS test package, not a release artifact. On a release a
+    # failure stays visible in the matrix but must not block the release-asset
+    # job; on PRs and branches the normal red check still gates the merge.
+    continue-on-error: ${{ matrix.target == 'aur' && github.event_name == 'release' }}
     strategy:
       fail-fast: false
       matrix:

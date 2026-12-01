@@ -13,16 +13,19 @@ cannot drive the manager it was installed with.
 | dnf | Fedora | `packaging/fedora/fzpm.spec` | Fedora 43+ |
 | flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable, bundled fzf 0.75 |
 
-The release workflow builds the native packages from the `v<version>` source
-tag with the distribution's Rust toolchain. The packages require rustc 1.88+
-and fzf 0.71+; Debian trixie and Ubuntu 24.04 ship an older rustc and fzf, and
-Ubuntu 26.04 ships fzf 0.67, so they are intentionally not listed as supported
-apt targets. Use Debian unstable/sid or Ubuntu 26.10+ (or provide a newer fzf);
+The release workflow builds the stable native packages from the `v<version>`
+source tag with the distribution's Rust toolchain; `fzpm-git` is a VCS package
+that tracks the repository and is built as a test, not attached to the
+release. The packages require rustc 1.88+ and fzf 0.71+; Debian trixie and
+Ubuntu 24.04 ship an older rustc and fzf, and Ubuntu 26.04 ships fzf 0.67, so
+they are intentionally not listed as supported apt targets. Use Debian
+unstable/sid or Ubuntu 26.10+ (or provide a newer fzf);
 `debian/control` encodes both requirements as `rustc (>= 1.88)` and
 `fzf (>= 0.71)`. `packaging/check-versions.sh` keeps the Arch and AUR
-PKGBUILDs/`.SRCINFO`, the Fedora spec, the Debian changelog, the Flatpak tag
-and the Flatpak metainfo release in step with `Cargo.toml`; the packaging test
-runs it, and the release workflow runs it with the release tag.
+PKGBUILDs/`.SRCINFO`, the Fedora spec, the Debian changelog and the Flatpak
+tag/metainfo release in step with `Cargo.toml`, and checks that the Flatpak's
+bundled fzf tag matches the version it builds; the packaging test runs it, and
+the release workflow runs it with the release tag.
 
 ## Assets installed by the native packages
 
@@ -60,7 +63,9 @@ job computes the checksum itself before pushing the stable package. The
 packaging test builds the stable package from a local tree and passes
 `--skipinteg`, so it does not depend on the archive URL; it also builds the
 `fzpm-git` recipe from a temporary local Git repository so the VCS package is
-exercised without touching the public repository.
+exercised without touching the public repository. Before building either
+recipe it compares the committed `.SRCINFO` with `makepkg --printsrcinfo`, so
+the generated metadata cannot drift from the `PKGBUILD`.
 
 ### Debian / Ubuntu
 
@@ -150,8 +155,9 @@ itself. On a published GitHub Release it builds every target from the release
 tag and attaches the built `.pkg.tar.zst`, `.deb` (with
 `.changes`/`.buildinfo`), `.rpm` (with `.src.rpm`) and `.flatpak` artifacts to
 the release. The `fzpm-git` VCS package is built as a test but is not a release
-artifact. The `publish` job is gated on `release: published`; branches, pull
-requests and manual runs never publish.
+artifact; on a release its failure remains visible without blocking the other
+packages from being attached. The `publish` job is gated on
+`release: published`; branches, pull requests and manual runs never publish.
 
 The local `tests/packaging.sh` accepts `FZPM_PACKAGING_ARTIFACTS=DIR` to write
 each target's artifacts to `DIR/<target>/`, including the `fzpm-git` package

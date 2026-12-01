@@ -45,6 +45,53 @@ check_fzf() {
     pass "fzf $actual satisfies the 0.71 minimum"
 }
 
+check_runtime_dependencies() {
+    package="$1"
+    case "$target" in
+    arch | aur)
+        metadata="$(pacman -Qip "$package")" ||
+            fail "pacman could not read $package"
+        for dependency in sh fzf\>=0.71 glibc libgcc hicolor-icon-theme; do
+            case "$metadata" in
+            *"$dependency"*) ;;
+            *) fail "$pkgname does not declare the $dependency dependency" ;;
+            esac
+        done
+        pass "$pkgname declares its runtime dependencies"
+        ;;
+    debian)
+        metadata="$(dpkg-deb -f "$package" Depends)" ||
+            fail "dpkg could not read $package"
+        case "$metadata" in
+        *"fzf (>= 0.71)"*) pass "the Debian package declares the fzf (>= 0.71) dependency" ;;
+        *) fail "the Debian package does not declare the fzf (>= 0.71) dependency" ;;
+        esac
+        ;;
+    fedora)
+        metadata="$(rpm -qp --requires "$package")" ||
+            fail "rpm could not read $package"
+        for dependency in "fzf >= 0.71" hicolor-icon-theme; do
+            case "$metadata" in
+            *"$dependency"*) ;;
+            *) fail "the RPM does not declare the $dependency dependency" ;;
+            esac
+        done
+        pass "the RPM declares its runtime dependencies"
+        ;;
+    esac
+}
+
+check_srcinfo() {
+    recipe="$1"
+    expected="$work/$(basename "$recipe").srcinfo"
+    su - builder -c "cd '$recipe' && makepkg --printsrcinfo" >"$expected" ||
+        fail "makepkg --printsrcinfo failed for $recipe"
+    if ! diff -u "$recipe/.SRCINFO" "$expected"; then
+        fail "$recipe/.SRCINFO is not in sync with its PKGBUILD"
+    fi
+    pass "$(basename "$recipe")/.SRCINFO matches makepkg --printsrcinfo"
+}
+
 check_binary() {
     [ -x /usr/bin/fzpm ] || fail "/usr/bin/fzpm is missing"
     [ -x /usr/bin/fzpm-launch ] || fail "/usr/bin/fzpm-launch is missing"
@@ -114,7 +161,8 @@ mkdir -p "$work/cache/cargo"
 case "$target" in
 arch | aur)
     say "-- installing Arch build dependencies"
-    pacman -Syu --noconfirm --needed base-devel rust git fzf >/dev/null
+    pacman -Syu --noconfirm --needed \
+        base-devel rust git fzf hicolor-icon-theme >/dev/null
     check_rust
     check_fzf
 
@@ -135,15 +183,21 @@ arch | aur)
         git -C "$tree" config user.email "fzpm@example.invalid"
         git -C "$tree" add -A
         git -C "$tree" commit -qm "packaging test"
-        # Build the VCS recipe from this checkout instead of the public remote.
-        sed -i "s#^source=.*#source=(\"git+file://$tree\")#" \
-            "$pkgdir/PKGBUILD"
     else
         pkgdir="$tree/packaging/arch"
         package_pattern="fzpm-$version-*.pkg.tar.*"
         srcdest="$work"
     fi
     chown -R builder:builder "$work"
+
+    say "-- checking the committed .SRCINFO"
+    check_srcinfo "$pkgdir"
+    if [ "$target" = "aur" ]; then
+        # Build the VCS recipe from this checkout instead of the public remote.
+        # The committed .SRCINFO was checked before this local-only rewrite.
+        sed -i "s#^source=.*#source=(\"git+file://$tree\")#" \
+            "$pkgdir/PKGBUILD"
+    fi
 
     say "-- makepkg ($target)"
     su - builder -c "
@@ -154,6 +208,7 @@ arch | aur)
     package="$(find "$pkgdir" -maxdepth 1 \
         -name "$package_pattern" ! -name "*-debug-*" | head -n 1)"
     [ -n "$package" ] || fail "makepkg produced no package"
+    check_runtime_dependencies "$package"
     contents="$(pacman -Qlp "$package")"
     case "$contents" in
     *"usr/share/doc/$pkgname/README.md"*) pass "README is packaged" ;;
@@ -183,6 +238,7 @@ debian)
     " || fail "dpkg-buildpackage failed"
     package="$(find "$work" -maxdepth 1 -name "fzpm_${version}-*.deb" | head -n 1)"
     [ -n "$package" ] || fail "dpkg-buildpackage produced no .deb"
+    check_runtime_dependencies "$package"
     contents="$(dpkg-deb -c "$package")"
     case "$contents" in
     *usr/share/doc/fzpm/README.md*) pass "README is packaged" ;;
@@ -209,7 +265,7 @@ fedora)
     say "-- installing Fedora build dependencies"
     dnf install -y --setopt=install_weak_deps=False \
         rpm-build cargo rust gcc util-linux findutils patch tar gzip \
-        ca-certificates fzf >/dev/null
+        ca-certificates fzf hicolor-icon-theme >/dev/null
     check_rust
     check_fzf
 
@@ -235,6 +291,7 @@ fedora)
         "$tree/packaging/fedora/fzpm.spec" || fail "rpmbuild failed"
     package="$(find "$work/rpmbuild/RPMS" -name "fzpm-${version}-*.rpm" | head -n 1)"
     [ -n "$package" ] || fail "rpmbuild produced no RPM"
+    check_runtime_dependencies "$package"
     rpm -i --nosignature "$package" >/dev/null
     pass "rpm installed $(basename "$package")"
     srpm="$(find "$work/rpmbuild/SRPMS" -maxdepth 1 \

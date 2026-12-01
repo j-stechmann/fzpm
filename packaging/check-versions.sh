@@ -100,6 +100,24 @@ metainfo_version="$(sed -n 's/.*<release version="\([^"]*\)".*/\1/p' \
 [ "$metainfo_version" = "$version" ] ||
     fail "the Flatpak metainfo release is $metainfo_version, expected $version"
 
+# The Flatpak builds fzf from a pinned tag and stamps the same version into the
+# binary. Keep those two copies from drifting when fzf is bumped.
+fzf_tag="$(awk '
+    /url: https:\/\/github\.com\/junegunn\/fzf\.git/ { in_fzf = 1; next }
+    in_fzf && /^[[:space:]]*tag:/ {
+        sub(/^[[:space:]]*tag:[[:space:]]*/, "")
+        print
+        exit
+    }
+' packaging/flatpak/io.github.jstechmann.fzpm.yml)"
+[ -n "$fzf_tag" ] || fail "could not read the bundled fzf tag from the Flatpak manifest"
+
+fzf_build_version="$(sed -n \
+    's/.*-X main\.version=\([^"[:space:]]*\).*/\1/p' \
+    packaging/flatpak/io.github.jstechmann.fzpm.yml | head -n 1)"
+[ "$fzf_build_version" = "${fzf_tag#v}" ] ||
+    fail "the Flatpak builds fzf $fzf_build_version, but its source tag is $fzf_tag"
+
 if [ -n "$expected_tag" ]; then
     [ "$expected_tag" = "v$version" ] ||
         fail "release tag $expected_tag does not match Cargo.toml v$version"
