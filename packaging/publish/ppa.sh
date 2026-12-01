@@ -5,19 +5,31 @@
 # no-op when the PPA secrets are not configured.
 #
 # Required:
-#   PPA_GPG_PRIVATE_KEY  ASCII-armored private key registered with Launchpad.
-#                        Use a passphrase-less key: the build cannot prompt.
-#   PPA_GPG_KEY_ID       Key ID or fingerprint of that key
-#   PPA_TARGET           dput target, for example ppa:user/fzpm
-#   PPA_SERIES           Ubuntu series for the changelog, for example questing
+#   PPA_GPG_PRIVATE_KEY       ASCII-armored private key registered with
+#                             Launchpad. Use a passphrase-less key: the build
+#                             cannot prompt.
+#   PPA_GPG_PRIVATE_KEY_FILE  Path to a file with that key; preferred so the
+#                             secret never appears on a command line
+#   PPA_GPG_KEY_ID            Key ID or fingerprint of that key
+#   PPA_TARGET                dput target, for example ppa:user/fzpm
+#   PPA_SERIES                Ubuntu series for the changelog, for example
+#                             resolute
 #
 # The PPA and the signing key must already exist in Launchpad.
 
 set -eu
 
+if [ -n "${PPA_GPG_PRIVATE_KEY_FILE:-}" ]; then
+    [ -r "$PPA_GPG_PRIVATE_KEY_FILE" ] || {
+        echo "PPA_GPG_PRIVATE_KEY_FILE is not readable: $PPA_GPG_PRIVATE_KEY_FILE" >&2
+        exit 1
+    }
+    PPA_GPG_PRIVATE_KEY="$(cat "$PPA_GPG_PRIVATE_KEY_FILE")"
+fi
+
 if [ -z "${PPA_GPG_PRIVATE_KEY:-}" ] || [ -z "${PPA_GPG_KEY_ID:-}" ] \
     || [ -z "${PPA_TARGET:-}" ] || [ -z "${PPA_SERIES:-}" ]; then
-    echo "PPA_GPG_PRIVATE_KEY, PPA_GPG_KEY_ID, PPA_TARGET or PPA_SERIES is not set; skipping PPA publish."
+    echo "PPA_GPG_PRIVATE_KEY/PPA_GPG_PRIVATE_KEY_FILE, PPA_GPG_KEY_ID, PPA_TARGET or PPA_SERIES is not set; skipping PPA publish."
     exit 0
 fi
 

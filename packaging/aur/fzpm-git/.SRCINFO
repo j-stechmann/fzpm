@@ -17,6 +17,7 @@ pkgbase = fzpm-git
 	provides = fzpm
 	conflicts = fzpm
 	options = !lto
+	options = !debug
 	options = docs
 	source = git+https://github.com/j-stechmann/fzpm.git
 	sha256sums = SKIP

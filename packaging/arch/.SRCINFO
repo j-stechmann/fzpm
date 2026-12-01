@@ -14,6 +14,7 @@ pkgbase = fzpm
 	optdepends = yay: AUR backend
 	optdepends = flatpak: Flatpak backend
 	options = !lto
+	options = !debug
 	options = docs
 	source = fzpm-0.1.0.tar.gz::https://github.com/j-stechmann/fzpm/archive/refs/tags/v0.1.0.tar.gz
 	sha256sums = SKIP

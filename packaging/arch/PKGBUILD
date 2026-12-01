@@ -8,8 +8,10 @@ pkgdesc='An instant, automation-friendly fzf frontend for any package manager'
 arch=('x86_64' 'aarch64')
 # GCC LTO on the bundled zstd C sources leaves its symbols out of the final
 # Rust link. Rust's own thin LTO is configured in Cargo.toml. Keep the README
-# even though makepkg's default options may strip documentation.
-options=(!lto docs)
+# even though makepkg's default options may strip documentation. Cargo strips
+# the release binary, so makepkg has no debug symbols to package; !debug avoids
+# an empty fzpm-debug package and the gdb-add-index warning.
+options=(!lto !debug docs)
 url='https://github.com/j-stechmann/fzpm'
 license=('GPL-2.0-only')
 depends=('fzf')

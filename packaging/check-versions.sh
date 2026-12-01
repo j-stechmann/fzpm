@@ -58,9 +58,26 @@ case "$arch_source" in
 *) fail "packaging/arch/.SRCINFO does not source v$version.tar.gz" ;;
 esac
 
+aur_pkgver="$(sed -n 's/^pkgver=//p' packaging/aur/fzpm-git/PKGBUILD | tr -d "'\"" | head -n 1)"
+[ "$aur_pkgver" = "$version" ] ||
+    fail "packaging/aur/fzpm-git/PKGBUILD has pkgver $aur_pkgver, expected $version"
+
+aur_srcinfo="$(sed -n 's/^[[:space:]]*pkgver = //p' packaging/aur/fzpm-git/.SRCINFO | head -n 1)"
+[ "$aur_srcinfo" = "$version" ] ||
+    fail "packaging/aur/fzpm-git/.SRCINFO has pkgver $aur_srcinfo, expected $version"
+
 fedora_version="$(sed -n 's/^Version:[[:space:]]*//p' packaging/fedora/fzpm.spec | head -n 1)"
 [ "$fedora_version" = "$version" ] ||
     fail "packaging/fedora/fzpm.spec has Version $fedora_version, expected $version"
+
+fedora_changelog="$(awk '
+    /^%changelog/ { in_changelog = 1; next }
+    in_changelog && NF { print; exit }
+' packaging/fedora/fzpm.spec)"
+case "$fedora_changelog" in
+*" - $version-"*) ;;
+*) fail "packaging/fedora/fzpm.spec's latest %changelog entry is '$fedora_changelog', expected version $version" ;;
+esac
 
 debian_version="$(sed -n '1s/^fzpm (\([^)]*\)).*/\1/p' debian/changelog |
     sed 's/-[^-]*$//')"

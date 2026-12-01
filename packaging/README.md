@@ -222,10 +222,12 @@ in `tests/README.md` in the same change.
 ## Release checklist
 
 1. Bump the version in `Cargo.toml` and `Cargo.lock`; update `pkgver` in
-   `packaging/arch/PKGBUILD`, `Version` in `packaging/fedora/fzpm.spec`, and
-   add a `debian/changelog` entry. Update the `tag` in the Flatpak manifest and
-   the `<releases>` entry in its metainfo, and regenerate `cargo-sources.json`
-   if the lock file changed.
+   `packaging/arch/PKGBUILD` and `packaging/aur/fzpm-git/PKGBUILD`, then
+   regenerate both `.SRCINFO` files with `makepkg --printsrcinfo`. Bump
+   `Version` in `packaging/fedora/fzpm.spec` and add a matching `%changelog`
+   entry; add a `debian/changelog` entry. Update the `tag` in the Flatpak
+   manifest and the `<releases>` entry in its metainfo, and regenerate
+   `cargo-sources.json` if the lock file changed.
 2. Run `packaging/check-versions.sh` and `tests/packaging.sh` (or the full
    `tests/suite.sh`) and attach the evidence to the pull request.
 3. Merge the release branch into `master`, create the annotated `v<version>`
@@ -239,7 +241,8 @@ in `tests/README.md` in the same change.
    `packaging/aur/fzpm-git/.SRCINFO`). The stable recipe may keep
    `sha256sums=('SKIP')` in the main repository; the AUR publish job computes
    and writes the archive checksum before pushing the stable package when it is
-   configured. The `fzpm-git` `pkgver()` derives its version from `Cargo.toml`
-   and the git history, so it has no release-specific version to bump.
+   configured. The `fzpm-git` `pkgver()` derives the built version from
+   `Cargo.toml` and the git history; its `pkgver` variable and `.SRCINFO`
+   still carry the release version so `check-versions.sh` keeps them in step.
 5. Optional: configure the publishing secrets below. Without them the AUR,
    Copr, PPA and Flathub publish steps skip and the release still succeeds.

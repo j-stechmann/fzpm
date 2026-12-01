@@ -72,7 +72,9 @@ jobs:
 
       - name: Verify release version
         if: github.event_name == 'release'
-        run: packaging/check-versions.sh "${{ github.event.release.tag_name }}"
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: packaging/check-versions.sh "$RELEASE_TAG"
 
       - name: Install Podman
         run: |
@@ -126,8 +128,9 @@ jobs:
       - name: Upload assets to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber
+          gh release upload "$RELEASE_TAG" dist/* --clobber
 
   aur:
     name: Publish to AUR
@@ -177,8 +180,12 @@ jobs:
       - name: Submit to Copr
         if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
         run: |
+          umask 077
+          config="$RUNNER_TEMP/copr"
+          trap 'rm -f "$config"' EXIT
+          printf '%s\n' "$COPR_CONFIG" > "$config"
           sudo env \
-            COPR_CONFIG="$COPR_CONFIG" \
+            COPR_CONFIG_FILE="$config" \
             COPR_PROJECT="$COPR_PROJECT" \
             packaging/publish/copr.sh
 
@@ -208,9 +215,13 @@ jobs:
       - name: Build and upload the source package
         if: env.PPA_GPG_PRIVATE_KEY != '' && env.PPA_GPG_KEY_ID != '' && env.PPA_TARGET != '' && env.PPA_SERIES != ''
         run: |
+          umask 077
+          key="$RUNNER_TEMP/ppa-gpg.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$PPA_GPG_PRIVATE_KEY" > "$key"
           sudo env \
             RUNNER_TEMP="$RUNNER_TEMP" \
-            PPA_GPG_PRIVATE_KEY="$PPA_GPG_PRIVATE_KEY" \
+            PPA_GPG_PRIVATE_KEY_FILE="$key" \
             PPA_GPG_KEY_ID="$PPA_GPG_KEY_ID" \
             PPA_TARGET="$PPA_TARGET" \
             PPA_SERIES="$PPA_SERIES" \

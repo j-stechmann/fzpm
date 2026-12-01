@@ -2,19 +2,29 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Submit the release source RPM to Copr. The script is a no-op when
-# COPR_CONFIG or COPR_PROJECT is not configured.
+# COPR_CONFIG/COPR_CONFIG_FILE or COPR_PROJECT is not configured.
 #
 # Required:
-#   COPR_CONFIG   Contents of ~/.config/copr
-#   COPR_PROJECT  Copr project, for example fzpm or owner/fzpm
+#   COPR_CONFIG        Contents of ~/.config/copr
+#   COPR_CONFIG_FILE   Path to a file with the same contents; preferred so the
+#                      secret never appears on a command line
+#   COPR_PROJECT       Copr project, for example fzpm or owner/fzpm
 #
 # The workflow downloads the Fedora artifacts to dist/fedora before calling
 # this script.
 
 set -eu
 
+if [ -n "${COPR_CONFIG_FILE:-}" ]; then
+    [ -r "$COPR_CONFIG_FILE" ] || {
+        echo "COPR_CONFIG_FILE is not readable: $COPR_CONFIG_FILE" >&2
+        exit 1
+    }
+    COPR_CONFIG="$(cat "$COPR_CONFIG_FILE")"
+fi
+
 if [ -z "${COPR_CONFIG:-}" ] || [ -z "${COPR_PROJECT:-}" ]; then
-    echo "COPR_CONFIG/COPR_PROJECT are not set; skipping Copr publish."
+    echo "COPR_CONFIG/COPR_CONFIG_FILE and COPR_PROJECT are not set; skipping Copr publish."
     exit 0
 fi
 
