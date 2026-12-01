@@ -46,18 +46,33 @@ The flow:
 2. Keep the branch focused. Rebase on `develop` and clean up your own commits
    before review; never force-push a shared branch.
 3. Open a pull request into `develop`. Wait for an independent review (see
-   below) and for the full suite to pass.
+   below) and for the full suite and CI to pass.
 4. Merge with `--no-ff` so the branch remains visible in history, then delete
    the feature branch.
 5. For a release, branch `release/<version>` from `develop`, finish testing and
-   version bumps there, merge into `master`, tag the release, and merge the
-   release branch back into `develop`.
+   version bumps there, merge into `master`, publish a GitHub Release for the
+   `v<version>` tag, and merge the release branch back into `develop`.
 6. For a hotfix, branch `hotfix/<version>` from `master`, merge into `master`,
-   tag it, and merge it back into `develop`.
+   publish a GitHub Release, and merge it back into `develop`.
 
 Commit messages use a short imperative subject line, followed by a body that
 explains **why** the change is needed. Reference the issue or pull request when
 one exists.
+
+## Versioning and releases
+
+A version exists only when it is published as a GitHub Release. The release
+carries the annotated `v<version>` tag and the notes users read; pushing a tag
+by itself is not a release and must not be treated as one.
+
+- Keep `Cargo.toml` and the release tag in agreement: version `0.1.0` is
+  released as `v0.1.0`.
+- Create the tag on the merge commit on `master`, then publish the GitHub
+  Release from that tag.
+- Write the notes around user-visible changes, breaking changes and anything
+  users must do to upgrade.
+- Never move or delete a published release tag. Publish a new patch release
+  instead.
 
 ## Run the whole suite before every commit
 
