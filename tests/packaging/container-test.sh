@@ -224,7 +224,7 @@ fedora)
     rpm -i --nosignature "$package" >/dev/null
     pass "rpm installed $(basename "$package")"
     cp "$package" "$artifacts/"
-    cp "$work/rpmbuild/SRPMS/"fzpm-"$version"-*.src.rpm "$artifacts/" 2>/dev/null || true
+    cp "$work/rpmbuild/SRPMS/fzpm-$version-"*.src.rpm "$artifacts/" 2>/dev/null || true
     ;;
 flatpak)
     say "-- installing Flatpak build dependencies"

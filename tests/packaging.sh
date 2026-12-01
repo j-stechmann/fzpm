@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Build and install fzpm's packaging in each supported ecosystem.
+# Build fzpm's packaging in each supported ecosystem and install the native
+# packages.
 #
 # The repository is mounted read-only into a native container; the container
-# copies it, builds the package, installs it and checks the installed binary
-# and assets. Nothing is installed on the host.
+# copies it, builds the package, installs native packages and checks the
+# installed binary and assets. The Flatpak is built and run in its sandbox.
+# Nothing is installed on the host.
 #
 # Usage:
 #   tests/packaging.sh

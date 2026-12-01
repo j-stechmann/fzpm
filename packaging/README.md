@@ -51,7 +51,7 @@ Run `packaging/update-checksums.sh` once the `v<version>` tag is reachable; it
 runs `updpkgsums` (from `pacman-contrib`) and regenerates `.SRCINFO`. The
 packaging test builds the stable package from a local tree and passes
 `--skipinteg`, so it does not depend on the archive URL; it also builds the
-`fzpm-git` recipe from a temporary local git clone so the VCS package is
+`fzpm-git` recipe from a temporary local Git repository so the VCS package is
 exercised without touching the public repository.
 
 ### Debian / Ubuntu
@@ -100,6 +100,10 @@ python3 flatpak-cargo-generator.py Cargo.lock \
     -o packaging/flatpak/cargo-sources.json
 ```
 
+The generator writes the Cargo source-replacement file as `cargo/config`. The
+committed list uses `cargo/config.toml`, which newer Cargo prefers; rename the
+inline entry after regenerating if your generator still emits the legacy name.
+
 `packaging/flatpak/fzf-sources.json` and `modules.txt` vendor fzf's Go modules
 the same way, using `flatpak-go-mod` from the same tools repository. They are
 checked in so the module build needs no network access and does not ship a
@@ -132,12 +136,13 @@ the manifest invokes.
 
 `.github/workflows/packaging.yml` runs `tests/packaging.sh` for changes under
 `packaging/`, `debian/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
-`README.md` or the source. On a published GitHub Release it builds every
-target from the release tag and attaches the built `.pkg.tar.zst`, `.deb`
-(with `.changes`/`.buildinfo`), `.rpm` (with `.src.rpm`) and `.flatpak`
-artifacts to the release. The `fzpm-git` VCS package is built as a test but is
-not a release artifact. The `publish` job is gated on `release: published`;
-branches, pull requests and manual runs never publish.
+`README.md`, `src/`, `tests/packaging.sh`, `tests/packaging/` or the workflow
+itself. On a published GitHub Release it builds every target from the release
+tag and attaches the built `.pkg.tar.zst`, `.deb` (with
+`.changes`/`.buildinfo`), `.rpm` (with `.src.rpm`) and `.flatpak` artifacts to
+the release. The `fzpm-git` VCS package is built as a test but is not a release
+artifact. The `publish` job is gated on `release: published`; branches, pull
+requests and manual runs never publish.
 
 The local `tests/packaging.sh` accepts `FZPM_PACKAGING_ARTIFACTS=DIR` to write
 each target's artifacts to `DIR/<target>/`, including the `fzpm-git` package
@@ -169,6 +174,10 @@ add them under **Settings → Secrets and variables → Actions**.
 
 Prerequisites and behavior:
 
+- The source repository must be publicly reachable. AUR and Flathub fetch the
+  `v<version>` archive anonymously, so a private repository cannot serve those
+  source packages; the AUR job fails early with an explanatory message instead
+  of publishing a recipe that cannot be built.
 - The AUR `fzpm` package must already exist. The job computes the checksum of
   the `v<version>` archive, updates `PKGBUILD`/`.SRCINFO`, and pushes only when
   the contents changed.
@@ -206,21 +215,25 @@ in `tests/README.md` in the same change.
 
 ## Release checklist
 
-1. Bump the version in `Cargo.toml` and `Cargo.lock`, then tag and publish the
-   GitHub Release as described in `CONTRIBUTING.md`.
-2. Update `pkgver` in `packaging/arch/PKGBUILD` and `Version` in
-   `packaging/fedora/fzpm.spec`.
-3. Add a `debian/changelog` entry with the new version.
-4. Update the `tag` in the Flatpak manifest and the `<releases>` entry in its
-   metainfo, and regenerate `cargo-sources.json` if the lock file changed. The
-   Flathub publish job adds the release commit to the manifest it opens.
-5. Run `packaging/check-versions.sh` and `packaging/update-checksums.sh` after
-   the tag is public, then regenerate both AUR `.SRCINFO` files
-   (`packaging/arch/.SRCINFO` and `packaging/aur/fzpm-git/.SRCINFO`). The
+1. Bump the version in `Cargo.toml` and `Cargo.lock`; update `pkgver` in
+   `packaging/arch/PKGBUILD`, `Version` in `packaging/fedora/fzpm.spec`, and
+   add a `debian/changelog` entry. Update the `tag` in the Flatpak manifest and
+   the `<releases>` entry in its metainfo, and regenerate `cargo-sources.json`
+   if the lock file changed.
+2. Run `packaging/check-versions.sh` and `tests/packaging.sh` (or the full
+   `tests/suite.sh`) and attach the evidence to the pull request.
+3. Merge the release branch into `master`, create the annotated `v<version>`
+   tag there, and publish the GitHub Release from that tag as described in
+   `CONTRIBUTING.md`. The packaging workflow builds the release and attaches
+   the package artifacts; the Flathub publish job adds the release commit to
+   the manifest it opens.
+4. Once the tag is reachable, optionally run
+   `packaging/update-checksums.sh` to refresh the committed Arch checksum and
+   both AUR `.SRCINFO` files (`packaging/arch/.SRCINFO` and
+   `packaging/aur/fzpm-git/.SRCINFO`). The stable recipe may keep
+   `sha256sums=('SKIP')` in the main repository because the AUR publish job
+   computes the archive checksum before pushing the stable package. The
    `fzpm-git` `pkgver()` derives its version from `Cargo.toml` and the git
    history, so it has no release-specific version to bump.
-6. Run `tests/packaging.sh` (or the full `tests/suite.sh`) and attach the
-   evidence to the pull request. Publishing the GitHub Release runs the
-   packaging workflow, which attaches the built package artifacts to it.
-7. Optional: configure the publishing secrets below. Without them the AUR,
+5. Optional: configure the publishing secrets below. Without them the AUR,
    Copr, PPA and Flathub jobs skip and the release still succeeds.

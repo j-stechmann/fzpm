@@ -103,11 +103,12 @@ work when you only need one layer.
 CI runs formatting, clippy, tests and the declared 1.88 MSRV on pull requests
 that target `develop`, `master`, `release/**` or `hotfix/**`. The packaging
 workflow also builds every package for changes under `packaging/`, `debian/`,
-`assets/` or the source, and attaches the built packages to a published GitHub
-Release. It never publishes from a branch or pull request. Coverage needs LLVM
-tools and fuzzing needs `cargo-fuzz` on nightly; the Podman matrix needs
-containers and network access. Those stay local, so the suite evidence in the
-pull request is how reviewers verify them.
+`assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`,
+`tests/packaging.sh` or `tests/packaging/`, and attaches the built packages to
+a published GitHub Release. It never publishes from a branch or pull request.
+Coverage needs LLVM tools and fuzzing needs `cargo-fuzz` on nightly; the Podman
+matrix needs containers and network access. Those stay local, so the suite
+evidence in the pull request is how reviewers verify them.
 
 Notes on the maximum-effort configuration:
 
@@ -116,13 +117,13 @@ Notes on the maximum-effort configuration:
   default) so real install/remove checks execute inside the containers.
   Distros run concurrently; set `FZPM_PODMAN_JOBS` to cap that. Per-distro
   logs are written to `target/podman-logs/`.
-- **Packaging:** `tests/packaging.sh` builds and installs the Arch, AUR
-  `fzpm-git`, Debian/Ubuntu, Fedora and Flatpak packages. The Flatpak target
-  runs `flatpak-builder` in a disposable privileged container because it
-  needs a nested sandbox and a large SDK download. If Flathub is unreachable,
-  set `FZPM_PACKAGING_FLATPAK=0` and record the reason in the pull request
-  instead of silently skipping it. Logs are written to
-  `target/packaging-logs/`.
+- **Packaging:** `tests/packaging.sh` builds and installs the native Arch, AUR
+  `fzpm-git`, Debian/Ubuntu and Fedora packages, and builds and runs the
+  Flatpak. The Flatpak target runs `flatpak-builder` in a disposable
+  privileged container because it needs a nested sandbox and a large SDK
+  download. If Flathub is unreachable, set `FZPM_PACKAGING_FLATPAK=0` and
+  record the reason in the pull request instead of silently skipping it. Logs
+  are written to `target/packaging-logs/`.
 - **Fuzzing:** `FZPM_FUZZ_SECONDS=600` runs each libFuzzer target for ten
   minutes. Every target runs in its own process, all at once (one per CPU by
   default, capped by the number of targets); set `FZPM_FUZZ_JOBS` to reduce
@@ -148,8 +149,8 @@ A change is not complete without tests that would fail without it:
 - Backend or distro behavior: extend `tests/podman/container-test.sh` and, when
   needed, the matrix in `tests/podman/run.sh`.
 - Packaging changes: extend `tests/packaging.sh` and the matrix in
-  `packaging/README.md`; a package must build and install in its native
-  container.
+  `packaging/README.md`; a native package must build and install in its native
+  container, and the Flatpak must build and run in its sandbox.
 - User-visible behavior, flags, environment variables, or output: update the
   relevant section of `README.md`.
 

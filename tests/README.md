@@ -91,17 +91,20 @@ synthesis) is defensive and not covered by design.
 ## Packaging
 
 `tests/packaging.sh` first runs `packaging/check-versions.sh`, then builds each
-package from the working tree in its native Podman image, installs it, and
-checks that `fzpm --version`, the desktop launchers, the icon, the README and
-the license are present, and that the installed binary plans an install with
-the manager the package targets. The Arch build runs `makepkg` as an unprivileged
-builder; the AUR target builds the `fzpm-git` recipe from a temporary local git
-clone; Debian and Fedora build with `dpkg-buildpackage` and `rpmbuild`, with
-the Fedora source RPM carrying vendored crates for offline Copr builds; the
-Flatpak target uses `flatpak-builder` and runs the sandboxed binary. Package
-recipes run their own test phase by default; this layer disables it with
-`--nocheck`/`nocheck` because the unit and end-to-end layers already exercise
-the same tests.
+package from the working tree in its native Podman image. The native packages
+are installed and the layer checks that `fzpm --version`, the desktop
+launchers, the icon, the README and the license are present, and that the
+installed binary plans an install with the manager the package targets. The
+Arch build runs `makepkg` as an unprivileged builder; the AUR target builds the
+`fzpm-git` recipe from a temporary local Git repository; Debian and Fedora
+build with `dpkg-buildpackage` and `rpmbuild`, with the Fedora source RPM
+carrying vendored crates for offline Copr builds. The Flatpak target uses
+`flatpak-builder`, runs the sandboxed binary, and checks the bundled fzf,
+wrappers, licenses and metadata. Because the Flatpak only drives the host
+Flatpak installation, it is not installed and is not asked to plan a
+host-manager action. Package recipes run their own test phase by default; this
+layer disables it with `--nocheck`/`nocheck` because the unit and end-to-end
+layers already exercise the same tests.
 
 The matrix is `arch aur debian fedora flatpak` by default. Select a subset with
 `FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`. The
@@ -112,7 +115,8 @@ when no Flathub access is available. The Flatpak target runs
 Flatpak needs a nested sandbox.
 
 `.github/workflows/packaging.yml` runs this layer for changes under
-`packaging/`, `debian/`, `assets/` or the source, and attaches the built
-packages to a published GitHub Release. It never publishes from a branch or
-pull request. Set `FZPM_PACKAGING_ARTIFACTS=DIR` to write the artifacts to
-`DIR/<target>/` locally.
+`packaging/`, `debian/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
+`README.md`, `src/`, `tests/packaging.sh`, `tests/packaging/` or the workflow
+itself, and attaches the built packages to a published GitHub Release. It never
+publishes from a branch or pull request. Set `FZPM_PACKAGING_ARTIFACTS=DIR` to
+write the artifacts to `DIR/<target>/` locally.

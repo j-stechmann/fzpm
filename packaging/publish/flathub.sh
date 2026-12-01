@@ -33,7 +33,16 @@ esac
     exit 1
 }
 repo="${FLATHUB_REPO:-flathub/io.github.jstechmann.fzpm}"
+source_repo="${GITHUB_REPOSITORY:-j-stechmann/fzpm}"
 root="${GITHUB_WORKSPACE:-$(pwd)}"
+
+# Flathub fetches the release source anonymously; fail before opening a PR
+# that its builders cannot reproduce.
+if ! curl --retry 3 -fsS -o /dev/null "https://github.com/$source_repo"; then
+    echo "$source_repo is not publicly reachable; Flathub cannot fetch its source archives" >&2
+    exit 1
+fi
+
 if git -C "$root" rev-parse -q --verify "$tag^{}" >/dev/null 2>&1; then
     tag_commit="$(git -C "$root" rev-parse "$tag^{}")"
     [ "$tag_commit" = "$commit" ] || {
@@ -61,6 +70,12 @@ if ! gh repo view "$repo" >/dev/null 2>&1; then
 fi
 
 login="$(gh api user --jq .login)"
+upstream_owner="${repo%%/*}"
+if [ "$login" = "$upstream_owner" ]; then
+    echo "FLATHUB_TOKEN belongs to $upstream_owner; use a token for a separate fork account so this job cannot push to $repo directly." >&2
+    exit 1
+fi
+
 branch="update-$tag"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -69,7 +84,13 @@ gh repo fork "$repo" --clone=false >/dev/null 2>&1 || true
 gh repo clone "$login/${repo##*/}" "$tmp/flathub" -- --depth=1
 cd "$tmp/flathub"
 
-manifest="$(ls *.yml *.yaml 2>/dev/null | head -n 1 || true)"
+manifest=""
+for candidate in ./*.yml ./*.yaml; do
+    if [ -f "$candidate" ]; then
+        manifest="${candidate#./}"
+        break
+    fi
+done
 if [ -z "$manifest" ]; then
     echo "$repo does not contain a YAML manifest; skipping Flathub update."
     exit 0

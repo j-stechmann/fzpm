@@ -37,6 +37,13 @@ if [ "$pkgver" != "$version" ]; then
     exit 1
 fi
 
+# AUR users fetch the source archive anonymously, so a private repository
+# would publish a recipe that nobody can build.
+if ! curl --retry 3 -fsS -o /dev/null "$server/$repo"; then
+    echo "$server/$repo is not publicly reachable; AUR users cannot fetch its source archives" >&2
+    exit 1
+fi
+
 umask 077
 key="$tmp/aur-key"
 archive="$tmp/aur-fzpm-$version.tar.gz"

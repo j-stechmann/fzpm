@@ -137,8 +137,9 @@ flatpak-builder --user --install --force-clean \
 ```
 
 `packaging/README.md` has the per-manager details, the Flatpak limitation and
-the release checklist. `tests/packaging.sh` builds and installs each package
-in its native container.
+the release checklist. `tests/packaging.sh` builds each package in its native
+container and installs the native ones; the Flatpak is built and run in its
+sandbox.
 
 Publishing a GitHub Release triggers `.github/workflows/packaging.yml`, which
 builds every package from the release tag and attaches the `.pkg.tar.zst`,
