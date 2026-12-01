@@ -16,7 +16,7 @@ cd "$root"
 
 if ! command -v llvm-profdata >/dev/null 2>&1 || ! command -v llvm-cov >/dev/null 2>&1; then
   # rustup installs llvm-tools under the sysroot instead of putting them on
-  # PATH. Fall back to that location, which is what CI uses.
+  # PATH. Fall back to that location.
   sysroot="$(rustc --print sysroot)"
   host="$(rustc -vV | sed -n 's/^host: //p')"
   llvm_bin="$sysroot/lib/rustlib/$host/bin"
