@@ -12,7 +12,7 @@ Rules-Requires-Root: no
 
 Package: fzpm
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, fzf (>= 0.71)
+Depends: ${shlibs:Depends}, ${misc:Depends}, fzf (>= 0.71), hicolor-icon-theme
 Recommends: flatpak
 Description: instant, automation-friendly fzf frontend for package managers
  fzpm is a frontend to package managers rather than a replacement for

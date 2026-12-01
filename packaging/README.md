@@ -34,7 +34,8 @@ the release workflow runs it with the release tag.
 - the `fzpm` icon under `hicolor/512x512/apps`
 - the license and the README
 
-`fzf` 0.71+ is a hard runtime dependency. `pacman-contrib` (rootless update
+`fzf` 0.71+ and the hicolor icon theme are hard runtime dependencies.
+`pacman-contrib` (rootless update
 checks), `paru`/`yay` (AUR) and `flatpak` are optional where they apply. The
 apt and dnf backends are relevant on the distributions that ship those managers.
 

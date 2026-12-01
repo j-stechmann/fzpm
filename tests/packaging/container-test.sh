@@ -62,10 +62,13 @@ check_runtime_dependencies() {
     debian)
         metadata="$(dpkg-deb -f "$package" Depends)" ||
             fail "dpkg could not read $package"
-        case "$metadata" in
-        *"fzf (>= 0.71)"*) pass "the Debian package declares the fzf (>= 0.71) dependency" ;;
-        *) fail "the Debian package does not declare the fzf (>= 0.71) dependency" ;;
-        esac
+        for dependency in "fzf (>= 0.71)" hicolor-icon-theme; do
+            case "$metadata" in
+            *"$dependency"*) ;;
+            *) fail "the Debian package does not declare the $dependency dependency" ;;
+            esac
+        done
+        pass "the Debian package declares its runtime dependencies"
         ;;
     fedora)
         metadata="$(rpm -qp --requires "$package")" ||
@@ -223,7 +226,8 @@ debian)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y --no-install-recommends \
-        build-essential ca-certificates debhelper cargo rustc fakeroot fzf >/dev/null
+        build-essential ca-certificates debhelper cargo rustc fakeroot fzf \
+        hicolor-icon-theme >/dev/null
     check_rust
     check_fzf
 
