@@ -118,6 +118,9 @@ arch | aur)
         srcdest="$work/aur-sources"
         mkdir -p "$srcdest"
         say "-- preparing a local git source for fzpm-git"
+        # A rootful container can see the checkout as another user's files;
+        # normalize ownership before creating the local Git repository.
+        chown -R 0:0 "$tree"
         git init -q "$tree"
         git -C "$tree" config user.name "fzpm packaging test"
         git -C "$tree" config user.email "fzpm@example.invalid"
