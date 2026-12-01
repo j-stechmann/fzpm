@@ -325,7 +325,7 @@ flatpak)
     cp "$tree/packaging/flatpak/fzf-sources.json" "$work/fzf-sources.json"
     cp "$tree/packaging/flatpak/modules.txt" "$work/modules.txt"
     python3 - \
-        "$tree/packaging/flatpak/io.github.jstechmann.fzpm.yml" \
+        "$tree/packaging/flatpak/io.github.j_stechmann.fzpm.yml" \
         "$tree" "$dev_manifest" <<'PY'
 import re
 import sys
@@ -342,8 +342,8 @@ text, replaced = re.subn(
 if replaced != 1:
     raise SystemExit("the fzpm git source block was not found in the manifest")
 text = text.replace(
-    "        path: io.github.jstechmann.fzpm.metainfo.xml",
-    f"        path: {tree}/packaging/flatpak/io.github.jstechmann.fzpm.metainfo.xml",
+    "        path: io.github.j_stechmann.fzpm.metainfo.xml",
+    f"        path: {tree}/packaging/flatpak/io.github.j_stechmann.fzpm.metainfo.xml",
 )
 open(destination, "w", encoding="utf-8").write(text)
 PY
@@ -360,13 +360,13 @@ PY
         "$work/flatpak-build/files/bin/sudo" \
         "$work/flatpak-build/files/share/licenses/fzf/LICENSE" \
         "$work/flatpak-build/files/share/licenses/fzpm/LICENSE" \
-        "$work/flatpak-build/files/share/metainfo/io.github.jstechmann.fzpm.metainfo.xml" \
-        "$work/flatpak-build/files/share/icons/hicolor/512x512/apps/io.github.jstechmann.fzpm.png"; do
+        "$work/flatpak-build/files/share/metainfo/io.github.j_stechmann.fzpm.metainfo.xml" \
+        "$work/flatpak-build/files/share/icons/hicolor/512x512/apps/io.github.j_stechmann.fzpm.png"; do
         [ -e "$path" ] || fail "missing Flatpak asset: $path"
     done
     pass "Flatpak build contains fzf, the binary, wrappers, licenses and metadata"
     if ! appstreamcli validate --no-net \
-        "$work/flatpak-build/files/share/metainfo/io.github.jstechmann.fzpm.metainfo.xml"; then
+        "$work/flatpak-build/files/share/metainfo/io.github.j_stechmann.fzpm.metainfo.xml"; then
         fail "the Flatpak metainfo does not validate"
     fi
     pass "the Flatpak metainfo validates"
@@ -408,7 +408,7 @@ EOF
         fail "the Flatpak wrappers did not reach the host flatpak through sudo"
     pass "the Flatpak wrappers reach the host flatpak, with sudo for system actions"
     flatpak build-bundle "$work/flatpak-repo" "$artifacts/fzpm-$version.flatpak" \
-        io.github.jstechmann.fzpm master >/dev/null
+        io.github.j_stechmann.fzpm master >/dev/null
     pass "Flatpak bundle written"
     say "PASS $target ($checks checks)"
     exit 0

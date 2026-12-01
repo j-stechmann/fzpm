@@ -101,7 +101,7 @@ job can build offline. A Fedora/EPEL submission should use the
 ```sh
 flatpak-builder --user --install --force-clean \
     --install-deps-from=flathub build-dir \
-    packaging/flatpak/io.github.jstechmann.fzpm.yml
+    packaging/flatpak/io.github.j_stechmann.fzpm.yml
 ```
 
 `packaging/flatpak/cargo-sources.json` is generated from `Cargo.lock` with
@@ -139,10 +139,16 @@ full multi-manager support, use the native package; run the Flatpak from a
 terminal:
 
 ```sh
-flatpak run io.github.jstechmann.fzpm install
-flatpak run io.github.jstechmann.fzpm update
-flatpak run io.github.jstechmann.fzpm remove
+flatpak run io.github.j_stechmann.fzpm install
+flatpak run io.github.j_stechmann.fzpm update
+flatpak run io.github.j_stechmann.fzpm remove
 ```
+
+The app ID is `io.github.j_stechmann.fzpm`. Flathub's code-hosting convention
+maps the underscore back to the hyphen in the `j-stechmann` GitHub account, so
+the linter computes `https://github.com/j-stechmann/fzpm`. The repository must
+be public before Flathub can verify the ID; the Flathub publish script refuses
+to run while it is private.
 
 System-scope Flatpak actions go through the host `sudo`, which the wrapper in
 the manifest invokes.
@@ -186,7 +192,7 @@ add them under **Settings → Secrets and variables → Actions**.
 | `PPA_TARGET` | Launchpad PPA | `dput` target, for example `ppa:user/fzpm` |
 | `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `stonking` (26.10) |
 | `FLATHUB_TOKEN` | Flathub | GitHub token that can fork the Flathub app repository and open a pull request |
-| `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.jstechmann.fzpm` |
+| `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.j_stechmann.fzpm` |
 
 Prerequisites and behavior:
 

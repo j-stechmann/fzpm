@@ -91,12 +91,12 @@ flatpak_tag="$(awk '
         print
         exit
     }
-' packaging/flatpak/io.github.jstechmann.fzpm.yml)"
+' packaging/flatpak/io.github.j_stechmann.fzpm.yml)"
 [ "$flatpak_tag" = "v$version" ] ||
     fail "the Flatpak manifest targets $flatpak_tag, expected v$version"
 
 metainfo_version="$(sed -n 's/.*<release version="\([^"]*\)".*/\1/p' \
-    packaging/flatpak/io.github.jstechmann.fzpm.metainfo.xml | head -n 1)"
+    packaging/flatpak/io.github.j_stechmann.fzpm.metainfo.xml | head -n 1)"
 [ "$metainfo_version" = "$version" ] ||
     fail "the Flatpak metainfo release is $metainfo_version, expected $version"
 
@@ -109,12 +109,12 @@ fzf_tag="$(awk '
         print
         exit
     }
-' packaging/flatpak/io.github.jstechmann.fzpm.yml)"
+' packaging/flatpak/io.github.j_stechmann.fzpm.yml)"
 [ -n "$fzf_tag" ] || fail "could not read the bundled fzf tag from the Flatpak manifest"
 
 fzf_build_version="$(sed -n \
     's/.*-X main\.version=\([^"[:space:]]*\).*/\1/p' \
-    packaging/flatpak/io.github.jstechmann.fzpm.yml | head -n 1)"
+    packaging/flatpak/io.github.j_stechmann.fzpm.yml | head -n 1)"
 [ "$fzf_build_version" = "${fzf_tag#v}" ] ||
     fail "the Flatpak builds fzf $fzf_build_version, but its source tag is $fzf_tag"
 

@@ -11,7 +11,7 @@
 #   RELEASE_TAG     The published tag (for example v0.1.0)
 #   RELEASE_COMMIT  The commit the release tag points at
 # Optional:
-#   FLATHUB_REPO    Defaults to flathub/io.github.jstechmann.fzpm
+#   FLATHUB_REPO    Defaults to flathub/io.github.j_stechmann.fzpm
 
 set -eu
 
@@ -32,7 +32,7 @@ esac
     echo "RELEASE_COMMIT is not a full commit hash: $commit" >&2
     exit 1
 }
-repo="${FLATHUB_REPO:-flathub/io.github.jstechmann.fzpm}"
+repo="${FLATHUB_REPO:-flathub/io.github.j_stechmann.fzpm}"
 source_repo="${GITHUB_REPOSITORY:-j-stechmann/fzpm}"
 root="${GITHUB_WORKSPACE:-$(pwd)}"
 
@@ -100,9 +100,9 @@ if [ -z "$manifest" ]; then
     exit 0
 fi
 
-metainfo="io.github.jstechmann.fzpm.metainfo.xml"
-generated="$tmp/io.github.jstechmann.fzpm.yml"
-cp "$root/packaging/flatpak/io.github.jstechmann.fzpm.yml" "$generated"
+metainfo="io.github.j_stechmann.fzpm.metainfo.xml"
+generated="$tmp/io.github.j_stechmann.fzpm.yml"
+cp "$root/packaging/flatpak/io.github.j_stechmann.fzpm.yml" "$generated"
 python3 - "$generated" "$tag" "$commit" <<'PY'
 import re
 import sys

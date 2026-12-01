@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <component type="console-application">
-  <id>io.github.jstechmann.fzpm</id>
+  <id>io.github.j_stechmann.fzpm</id>
   <name>fzpm</name>
   <summary>Pick and manage packages with fzf</summary>
   <description>
@@ -21,7 +21,7 @@
     <binary>fzpm</binary>
   </provides>
   <url type="homepage">https://github.com/j-stechmann/fzpm</url>
-  <developer id="io.github.jstechmann">
+  <developer id="io.github.j_stechmann">
     <name>Jonathan Stechmann</name>
   </developer>
   <content_rating type="oars-1.1"/>

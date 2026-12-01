@@ -137,7 +137,7 @@ spectool -g -R packaging/fedora/fzpm.spec && \
     rpmbuild -ba packaging/fedora/fzpm.spec        # Fedora (needs rpmdevtools)
 flatpak-builder --user --install --force-clean \
     --install-deps-from=flathub build-dir \
-    packaging/flatpak/io.github.jstechmann.fzpm.yml # Flatpak
+    packaging/flatpak/io.github.j_stechmann.fzpm.yml # Flatpak
 ```
 
 `packaging/README.md` has the per-manager details, the Flatpak limitation and
