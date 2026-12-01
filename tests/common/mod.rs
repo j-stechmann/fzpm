@@ -97,6 +97,11 @@ impl TestEnv {
             .push((name.to_string(), from.to_string(), to.to_string()));
     }
 
+    /// Make the fake managers report that no updates remain.
+    pub fn clear_updates(&self) {
+        self.updates.borrow_mut().clear();
+    }
+
     pub fn write_sync(&self) {
         let sync = self.sync.borrow();
         for (repo, packages) in sync.iter() {

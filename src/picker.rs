@@ -307,7 +307,10 @@ fn write_initial_list(
 ) -> (BufWriter<std::process::ChildStdin>, bool) {
     let mut initial = BufWriter::new(stdin);
     let mut pipe_open = true;
-    if show_all && writeln!(initial, "{}", Package::all_marker().index_line()).is_err() {
+    if show_all
+        && !cached.is_empty()
+        && writeln!(initial, "{}", Package::all_marker().index_line()).is_err()
+    {
         pipe_open = false;
     }
     if pipe_open {
@@ -347,14 +350,26 @@ fn write_refresh_stream(
         .expect("initial writer is present while the refresh runs");
     let mut seen = std::mem::take(&mut context.cached_keys);
     let mut displayed: HashSet<String> = context.cached_lines.drain(..).collect();
-    if context.show_all {
-        displayed.insert(Package::all_marker().index_line());
+    let all_line = Package::all_marker().index_line();
+    let mut all_displayed = context.show_all && !displayed.is_empty();
+    if all_displayed {
+        displayed.insert(all_line.clone());
     }
     let mut pipe_open = context.pipe_open;
 
     while let Ok(msg) = rx.recv() {
         match msg {
             RefreshMsg::Package(pkg) => {
+                // The initial list only carries ALL when it already had cached
+                // update rows. Stream the marker ahead of the first fresh row
+                // otherwise, so the live/append-only list still offers it.
+                if context.show_all && !all_displayed {
+                    if pipe_open && writeln!(writer, "{all_line}").is_err() {
+                        pipe_open = false;
+                    }
+                    displayed.insert(all_line.clone());
+                    all_displayed = true;
+                }
                 // Always keep the freshest record for previews.
                 let _ = cache::append_session(&mut context.session_file, &pkg);
                 if seen.insert(pkg.key.clone())

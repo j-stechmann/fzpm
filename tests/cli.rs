@@ -804,6 +804,57 @@ fn picker_reload_drops_entries_that_disappeared() {
 }
 
 #[test]
+fn picker_reload_drops_all_marker_when_updates_disappear() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.fake_fzf_script();
+    env.add_installed("foo", "1.0-1", "Outdated package");
+    env.add_sync("extra", "foo", "1.1-1", "Outdated package");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+
+    // The next refresh is fresh and reports no updates, as after the package
+    // was upgraded in another terminal. The cached row is stale, so neither
+    // it nor the synthetic ALL entry may survive the reload.
+    env.checkupdates_script("2");
+    env.clear_updates();
+
+    let input_path = env.dir.path().join("fzf-input.tsv");
+    let snapshot_copy = env.dir.path().join("snapshot-copy.tsv");
+    let output = env.run_with_env(
+        &["--yes", "update"],
+        &[
+            ("FZPM_FZF_CMD", env.bin.join("fake-fzf").to_str().unwrap()),
+            ("FZPM_TEST_SELECT", "nothing"),
+            ("FZPM_TEST_INPUT", input_path.to_str().unwrap()),
+            ("FZPM_TEST_SNAPSHOT", snapshot_copy.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+
+    let contents =
+        fs::read_to_string(&snapshot_copy).expect("fake fzf captured the reload snapshot");
+    assert!(
+        !contents.lines().any(|line| line.ends_with("\t__all__")),
+        "ALL must disappear when no updates remain: {contents}"
+    );
+    assert!(
+        contents.trim().is_empty(),
+        "the reloaded list must be empty: {contents}"
+    );
+    assert!(
+        snapshot_files(&env).is_empty(),
+        "the picker must remove its own snapshot after exiting"
+    );
+}
+
+#[test]
 fn cache_info_and_path() {
     let env = TestEnv::new();
     env.pacman_script();

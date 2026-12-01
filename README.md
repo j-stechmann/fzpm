@@ -142,8 +142,9 @@ Package names may be prefixed with a backend to disambiguate duplicates:
    `checkupdates` (a rootless scratch database), AUR via `paru -Qua`, flatpak
    via `remote-ls --updates`, apt via `apt list --upgradable`, and dnf via
    `check-update`. If `checkupdates` is unavailable or fails, fzpm falls back
-   to `pacman -Qu`. The first entry, `ALL`, updates every backend (including a
-   full `paru -Syu` when an AUR helper is available).
+   to `pacman -Qu`. When there is at least one update, the first entry, `ALL`,
+   updates every backend (including a full `paru -Syu` when an AUR helper is
+   available).
 3. Select updates (or `ALL`), confirm. The confirmation table uses the
    old/new versions and source already recorded from the manager's update
    query; fzpm does not run `pacman -Si` once per update.

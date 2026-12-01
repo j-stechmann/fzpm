@@ -325,9 +325,11 @@ fn sorted_packages(packages: &[Package]) -> Vec<&Package> {
 }
 
 /// Index lines for a fresh snapshot, in the same order as the cache index.
-/// `include_all` prepends the synthetic `ALL` row used by the update picker.
+/// `include_all` prepends the synthetic `ALL` row used by the update picker,
+/// but only when there is at least one update to apply.
 pub fn snapshot_lines(packages: &[Package], include_all: bool) -> Vec<String> {
     let sorted = sorted_packages(packages);
+    let include_all = include_all && !sorted.is_empty();
     let mut lines = Vec::with_capacity(sorted.len() + usize::from(include_all));
     if include_all {
         lines.push(Package::all_marker().index_line());
@@ -521,6 +523,12 @@ mod tests {
         assert!(lines[1].starts_with("alpha\t"));
         assert!(lines[2].starts_with("beta\t"));
         assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn snapshot_lines_omit_all_marker_without_updates() {
+        let lines = snapshot_lines(&[], true);
+        assert!(lines.is_empty(), "no updates means no ALL row: {lines:?}");
     }
 
     #[test]
