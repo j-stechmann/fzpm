@@ -14,7 +14,9 @@ You need:
 - `llvm-tools` (`llvm-profdata` and `llvm-cov`) for the coverage report.
 
 If a prerequisite is missing, set it up first. Skipping a test layer is not an
-acceptable shortcut.
+acceptable shortcut; the only exception is the documented
+`FZPM_PACKAGING_FLATPAK=0` skip when Flathub is unreachable, and the pull
+request must record the reason.
 
 New files that contain code or shell scripts start with an
 `SPDX-License-Identifier: GPL-2.0-only` header, matching the rest of the

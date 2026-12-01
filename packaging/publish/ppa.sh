@@ -13,7 +13,7 @@
 #   PPA_GPG_KEY_ID            Key ID or fingerprint of that key
 #   PPA_TARGET                dput target, for example ppa:user/fzpm
 #   PPA_SERIES                Ubuntu series for the changelog, for example
-#                             resolute
+#                             stonking (26.10; 26.04 ships fzf 0.67)
 #
 # The PPA and the signing key must already exist in Launchpad.
 

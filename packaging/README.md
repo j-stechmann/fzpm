@@ -7,20 +7,22 @@ cannot drive the manager it was installed with.
 
 | Manager | Ecosystem | Packaging | Baseline |
 | --- | --- | --- | --- |
-| pacman | Arch Linux | `packaging/arch/PKGBUILD` | Rolling release, rustc >= 1.88 |
-| AUR | Arch Linux | `packaging/arch/PKGBUILD` (stable), `packaging/aur/fzpm-git/PKGBUILD` (VCS) | paru or yay |
-| apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 26.04+ |
+| pacman | Arch Linux | `packaging/arch/PKGBUILD` | Rolling release, rustc >= 1.88, fzf >= 0.71 |
+| AUR | Arch Linux | `packaging/arch/PKGBUILD` (stable), `packaging/aur/fzpm-git/PKGBUILD` (VCS) | Rolling release; paru or yay |
+| apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 26.10+ |
 | dnf | Fedora | `packaging/fedora/fzpm.spec` | Fedora 43+ |
-| flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable |
+| flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable, bundled fzf 0.75 |
 
 The release workflow builds the native packages from the `v<version>` source
-tag with the distribution's Rust toolchain. Debian trixie and Ubuntu 24.04
-ship rustc older than the project's 1.88 MSRV, so they are intentionally not
-listed as supported targets; `debian/control` encodes the requirement as
-`rustc (>= 1.88)`. `packaging/check-versions.sh` keeps the Arch
-PKGBUILD/`.SRCINFO`, the Fedora spec, the Debian changelog, the Flatpak tag and
-the Flatpak metainfo release in step with `Cargo.toml`; the packaging test runs
-it, and the release workflow runs it with the release tag.
+tag with the distribution's Rust toolchain. The packages require rustc 1.88+
+and fzf 0.71+; Debian trixie and Ubuntu 24.04 ship an older rustc and fzf, and
+Ubuntu 26.04 ships fzf 0.67, so they are intentionally not listed as supported
+apt targets. Use Debian unstable/sid or Ubuntu 26.10+ (or provide a newer fzf);
+`debian/control` encodes both requirements as `rustc (>= 1.88)` and
+`fzf (>= 0.71)`. `packaging/check-versions.sh` keeps the Arch and AUR
+PKGBUILDs/`.SRCINFO`, the Fedora spec, the Debian changelog, the Flatpak tag
+and the Flatpak metainfo release in step with `Cargo.toml`; the packaging test
+runs it, and the release workflow runs it with the release tag.
 
 ## Assets installed by the native packages
 
@@ -29,9 +31,9 @@ it, and the release workflow runs it with the release tag.
 - the `fzpm` icon under `hicolor/512x512/apps`
 - the license and the README
 
-`fzf` is a hard runtime dependency. `pacman-contrib` (rootless update checks),
-`paru`/`yay` (AUR) and `flatpak` are optional where they apply. The apt and
-dnf backends are relevant on the distributions that ship those managers.
+`fzf` 0.71+ is a hard runtime dependency. `pacman-contrib` (rootless update
+checks), `paru`/`yay` (AUR) and `flatpak` are optional where they apply. The
+apt and dnf backends are relevant on the distributions that ship those managers.
 
 ## Building each package
 
@@ -50,9 +52,11 @@ after a release, or let the optional AUR publish job do it.
 `packaging/aur/fzpm-git/` contains the `fzpm-git` AUR package and its generated
 `.SRCINFO`.
 
-The PKGBUILD uses `sha256sums=('SKIP')` until the release archive is public.
-Run `packaging/update-checksums.sh` once the `v<version>` tag is reachable; it
-runs `updpkgsums` (from `pacman-contrib`) and regenerates `.SRCINFO`. The
+The repository PKGBUILD keeps `sha256sums=('SKIP')` as a placeholder because
+the release archive may not be public when the packaging merge lands. Once the
+`v<version>` tag is reachable, run `packaging/update-checksums.sh`; it runs
+`updpkgsums` (from `pacman-contrib`) and regenerates `.SRCINFO`. The AUR publish
+job computes the checksum itself before pushing the stable package. The
 packaging test builds the stable package from a local tree and passes
 `--skipinteg`, so it does not depend on the archive URL; it also builds the
 `fzpm-git` recipe from a temporary local Git repository so the VCS package is
@@ -173,7 +177,7 @@ add them under **Settings → Secrets and variables → Actions**.
 | `PPA_GPG_PRIVATE_KEY` | Launchpad PPA | ASCII-armored, passphrase-less private key registered with Launchpad |
 | `PPA_GPG_KEY_ID` | Launchpad PPA | Key ID or fingerprint of the signing key |
 | `PPA_TARGET` | Launchpad PPA | `dput` target, for example `ppa:user/fzpm` |
-| `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `resolute` |
+| `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `stonking` (26.10) |
 | `FLATHUB_TOKEN` | Flathub | GitHub token that can fork the Flathub app repository and open a pull request |
 | `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.jstechmann.fzpm` |
 
@@ -193,8 +197,9 @@ Prerequisites and behavior:
 - The Launchpad PPA and the signing key must already exist. The job builds a
   signed source package from the tag and uploads it with `dput`. A
   passphrase-less key is required because the build cannot prompt. Set
-  `PPA_SERIES` to an Ubuntu series whose rustc meets the 1.88 MSRV (26.04 /
-  `resolute` or newer).
+  `PPA_SERIES` to an Ubuntu series whose rustc meets the 1.88 MSRV and whose
+  fzf meets the 0.71 minimum (26.10 / `stonking` or newer; 26.04 ships fzf
+  0.67).
 - The Flathub app repository must already exist and use a YAML manifest. The
   job forks it, pins the release tag and commit in the manifest, updates the
   Cargo and fzf source lists and the metainfo, and opens or updates a pull

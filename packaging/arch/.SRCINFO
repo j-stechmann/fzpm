@@ -8,7 +8,7 @@ pkgbase = fzpm
 	license = GPL-2.0-only
 	makedepends = cargo
 	makedepends = rust>=1.88
-	depends = fzf
+	depends = fzf>=0.71
 	optdepends = pacman-contrib: rootless update checks for the pacman backend
 	optdepends = paru: AUR backend
 	optdepends = yay: AUR backend

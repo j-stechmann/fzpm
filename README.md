@@ -64,7 +64,7 @@ in `Cargo.toml`, and bump the packaging versions in the same release (see
 ## Build
 
 ```sh
-cargo build --release
+cargo build --release --locked
 install -Dm755 target/release/fzpm ~/.local/bin/fzpm
 ```
 
@@ -117,9 +117,10 @@ can be built and installed with the same manager fzpm uses:
 | flatpak | Flathub-compatible remotes | `packaging/flatpak/` |
 
 The native packages build from the `v<version>` tag with the distribution's
-Rust toolchain. They require rustc 1.88 or newer, so Debian trixie and Ubuntu
-24.04 are below the supported baseline; Debian unstable/sid and Ubuntu 26.04+
-are. The Flatpak is a documented exception: the sandbox cannot drive the
+Rust toolchain. They require rustc 1.88 or newer and fzf 0.71 or newer. Debian
+trixie and Ubuntu 24.04 ship an older rustc and fzf, and Ubuntu 26.04 ships
+fzf 0.67, so use Debian unstable/sid or Ubuntu 26.10+ (or provide a newer
+fzf). The Flatpak is a documented exception: the sandbox cannot drive the
 host's pacman, apt or dnf, so it sets `FZPM_BACKENDS=flatpak` and reaches the
 host's Flatpak installation through `flatpak-spawn --host flatpak` (and the
 host `sudo` for system actions). Use a native package for full multi-manager
@@ -593,7 +594,7 @@ backend-agnostic.
 
 ```sh
 tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman/packaging in parallel
-cargo test --all-targets       # unit + end-to-end + fuzz regressions
+cargo test --locked --all-targets # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)

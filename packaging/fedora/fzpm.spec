@@ -14,7 +14,7 @@ BuildRequires:  cargo
 BuildRequires:  gcc
 BuildRequires:  rust >= 1.88
 BuildRequires:  util-linux
-Requires:       fzf
+Requires:       fzf >= 0.71
 Recommends:     flatpak
 
 %description

@@ -9,7 +9,7 @@ pkgbase = fzpm-git
 	makedepends = cargo
 	makedepends = git
 	makedepends = rust>=1.88
-	depends = fzf
+	depends = fzf>=0.71
 	optdepends = pacman-contrib: rootless update checks for the pacman backend
 	optdepends = paru: AUR backend
 	optdepends = yay: AUR backend

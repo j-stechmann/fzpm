@@ -4,9 +4,9 @@ The suite has six layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |
-| Unit | `cargo test --lib` | Parsers, cache records, formatting, error/output helpers |
-| End-to-end | `cargo test --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
-| Fuzz regression | `cargo test --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
+| Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
+| End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
+| Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
 | Packaging | `tests/packaging.sh` | Builds and installs the native Arch, AUR `fzpm-git`, Debian/Ubuntu and Fedora packages in containers, and builds and runs the Flatpak in its sandbox |
@@ -96,8 +96,8 @@ package from the working tree in its native Podman image. The native packages
 are installed and the layer checks that `fzpm --version`, the desktop
 launchers, the icon, the README and the license are present (in the package or
 the installed tree; the Arch and Debian container images exclude
-`/usr/share/doc`), and that
-the installed binary plans an install with the manager the package targets. The
+`/usr/share/doc`), that the installed binary plans an install with the manager
+the package targets, and that the distro's fzf meets the 0.71 minimum. The
 Arch build runs `makepkg` as an unprivileged builder; the AUR target builds the
 `fzpm-git` recipe from a temporary local Git repository; Debian and Fedora
 build with `dpkg-buildpackage` and `rpmbuild`, with the Fedora source RPM
@@ -111,7 +111,7 @@ unit and end-to-end layers already exercise the same tests.
 
 The matrix is `arch aur debian fedora flatpak` by default. The `debian` target
 uses Debian sid; the Launchpad PPA job builds the same `debian/` packaging
-against the configured Ubuntu series (26.04+). Select a subset with
+against the configured Ubuntu series (26.10+). Select a subset with
 `FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`. The
 Flatpak SDK is cached under `target/packaging-cache/` so repeated runs do not
 download it again. Set `FZPM_PACKAGING_FLATPAK=0` to skip the Flatpak target

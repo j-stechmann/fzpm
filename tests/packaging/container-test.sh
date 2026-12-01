@@ -37,6 +37,14 @@ check_rust() {
     pass "rustc $actual satisfies the 1.88 MSRV"
 }
 
+check_fzf() {
+    fzf --version >/dev/null 2>&1 || fail "fzf is not installed"
+    actual="$(fzf --version | awk '{print $1}')"
+    lowest="$(printf '%s\n%s\n' 0.71 "$actual" | sort -V | head -n 1)"
+    [ "$lowest" = "0.71" ] || fail "fzf $actual is older than the 0.71 minimum"
+    pass "fzf $actual satisfies the 0.71 minimum"
+}
+
 check_binary() {
     [ -x /usr/bin/fzpm ] || fail "/usr/bin/fzpm is missing"
     [ -x /usr/bin/fzpm-launch ] || fail "/usr/bin/fzpm-launch is missing"
@@ -108,6 +116,7 @@ arch | aur)
     say "-- installing Arch build dependencies"
     pacman -Syu --noconfirm --needed base-devel rust git fzf >/dev/null
     check_rust
+    check_fzf
 
     id builder >/dev/null 2>&1 || useradd -m builder
     if [ "$target" = "aur" ]; then
@@ -161,6 +170,7 @@ debian)
     apt-get install -y --no-install-recommends \
         build-essential ca-certificates debhelper cargo rustc fakeroot fzf >/dev/null
     check_rust
+    check_fzf
 
     id builder >/dev/null 2>&1 || useradd -m builder
     chown -R builder:builder "$work"
@@ -188,9 +198,12 @@ debian)
     esac
     dpkg -i "$package" >/dev/null
     pass "dpkg installed $(basename "$package")"
-    cp "$package" "$artifacts/"
-    cp "$work"/fzpm_*.changes "$artifacts/" 2>/dev/null || true
-    cp "$work"/fzpm_*.buildinfo "$artifacts/" 2>/dev/null || true
+    changes="$(find "$work" -maxdepth 1 -name 'fzpm_*.changes' | head -n 1)"
+    buildinfo="$(find "$work" -maxdepth 1 -name 'fzpm_*.buildinfo' | head -n 1)"
+    [ -n "$changes" ] || fail "dpkg-buildpackage produced no .changes"
+    [ -n "$buildinfo" ] || fail "dpkg-buildpackage produced no .buildinfo"
+    cp "$package" "$changes" "$buildinfo" "$artifacts/"
+    pass "Debian changes and buildinfo written"
     ;;
 fedora)
     say "-- installing Fedora build dependencies"
@@ -198,6 +211,7 @@ fedora)
         rpm-build cargo rust gcc util-linux findutils patch tar gzip \
         ca-certificates fzf >/dev/null
     check_rust
+    check_fzf
 
     say "-- vendoring locked crates for the source RPM"
     mkdir -p "$tree/.cargo"
@@ -223,8 +237,11 @@ fedora)
     [ -n "$package" ] || fail "rpmbuild produced no RPM"
     rpm -i --nosignature "$package" >/dev/null
     pass "rpm installed $(basename "$package")"
-    cp "$package" "$artifacts/"
-    cp "$work/rpmbuild/SRPMS/fzpm-$version-"*.src.rpm "$artifacts/" 2>/dev/null || true
+    srpm="$(find "$work/rpmbuild/SRPMS" -maxdepth 1 \
+        -name "fzpm-${version}-*.src.rpm" | head -n 1)"
+    [ -n "$srpm" ] || fail "rpmbuild produced no source RPM"
+    cp "$package" "$srpm" "$artifacts/"
+    pass "source RPM written"
     ;;
 flatpak)
     say "-- installing Flatpak build dependencies"
