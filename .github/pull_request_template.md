@@ -4,7 +4,7 @@
 
 ## Target branch
 
-- [ ] This PR targets `develop` (features, refactors and documentation)
+- [ ] This PR targets `develop` (features, refactors, documentation and release/hotfix back-merges)
 - [ ] This PR targets `master` (only `release/<version>` and `hotfix/<version>` branches)
 
 ## Tests
@@ -19,13 +19,20 @@ Paste the suite summary here. Logs live under target/suite-logs/.
 
 ## Review and documentation
 
-- [ ] An independent reviewer is recorded on this PR (a human or an AI agent, not the author)
-- [ ] `README.md`, `tests/README.md` or `tests/podman/README.md` is updated for user-visible changes
+Reviewer and link to the review:
+
+<!-- For example: @reviewer — https://github.com/j-stechmann/fzpm/pull/1#pullrequestreview-123 -->
+
+- [ ] An independent reviewer is recorded above (a human or an AI agent, not the author)
+- [ ] The relevant documentation is updated (`README.md`, `tests/README.md`, `tests/podman/README.md`)
+- [ ] Names, messages and user-facing behavior are clear and consistent
 - [ ] Unrelated changes are not mixed in
 - [ ] Sudo, destructive and package-manager paths are safe
 
 ## Release impact
 
 - [ ] No release is needed for this change
-- [ ] This change needs release notes
-- [ ] Versioning is published as a GitHub Release, not as a bare Git tag
+- [ ] Release notes are needed and have been drafted
+
+> A version is published only as a GitHub Release with an annotated `v<version>`
+> tag. A bare Git tag is not a release.

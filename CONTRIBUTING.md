@@ -26,7 +26,7 @@ This repository follows the classic Git flow model:
 
 | Branch | Purpose |
 | --- | --- |
-| `master` | Production branch. Always release-ready and tagged. |
+| `master` | Production branch. Always release-ready; versions are published as GitHub Releases. |
 | `develop` | Integration branch. All finished work lands here first. |
 | `feature/<slug>` | A single feature or refactor, branched from `develop`. |
 | `release/<version>` | Release stabilization, branched from `develop`. |
@@ -52,8 +52,9 @@ The flow:
 5. For a release, branch `release/<version>` from `develop`, finish testing and
    version bumps there, merge into `master`, publish a GitHub Release for the
    `v<version>` tag, and merge the release branch back into `develop`.
-6. For a hotfix, branch `hotfix/<version>` from `master`, merge into `master`,
-   publish a GitHub Release, and merge it back into `develop`.
+6. For a hotfix, branch `hotfix/<version>` from `master`, bump the patch version
+   there, merge into `master`, publish a GitHub Release, and merge it back into
+   `develop`.
 
 Commit messages use a short imperative subject line, followed by a body that
 explains **why** the change is needed. Reference the issue or pull request when
@@ -91,6 +92,11 @@ finished, with per-layer logs in `target/suite-logs/`. Set
 `FZPM_SUITE_PARALLEL=0` to run the layers one after another, or
 `FZPM_SUITE_JOBS` to cap concurrency. The individual commands still work when
 you only need one layer.
+
+CI runs formatting, clippy, tests and the declared 1.88 MSRV on every pull
+request. Coverage, fuzzing and the Podman matrix stay local because they need
+nightly tooling, containers, network access and long runtimes; the suite
+evidence in the pull request is how reviewers verify them.
 
 Notes on the maximum-effort configuration:
 
