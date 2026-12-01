@@ -584,11 +584,11 @@ fuzz/
 
 Adding a backend means implementing `Backend` (`id`, `is_available`, `list`,
 `plans`) and registering it in `Manager::detect`. It also means adding
-packaging for that manager's ecosystem under `packaging/` (and the reverse:
-new packaging must add the matching backend, or document why it cannot). See
-`packaging/README.md` and the rule in `CONTRIBUTING.md`. Everything else — the
-picker, cache format, preview, confirmation, sudo, JSON output — is
-backend-agnostic.
+packaging for that manager's ecosystem under `packaging/` or `debian/` (and
+the reverse: new packaging must add the matching backend, or document why it
+cannot). See `packaging/README.md` and the rule in `CONTRIBUTING.md`.
+Everything else — the picker, cache format, preview, confirmation, sudo, JSON
+output — is backend-agnostic.
 
 ## Testing
 

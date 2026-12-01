@@ -214,8 +214,8 @@ Prerequisites and behavior:
 Backends and packaging are added together:
 
 - **New backend** (a package manager fzpm can drive): add packaging under
-  `packaging/` for that manager's ecosystem, install the same binary and
-  desktop assets, and add the matching package-build test.
+  `packaging/` or `debian/` for that manager's ecosystem, install the same
+  binary and desktop assets, and add the matching package-build test.
 - **New packaging** (a manager fzpm can be installed with): add the matching
   backend, or document why the package cannot drive that manager. The Flatpak
   sandbox is the current documented exception.
