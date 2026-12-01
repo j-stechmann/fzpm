@@ -25,6 +25,10 @@ repo="${GITHUB_REPOSITORY:-j-stechmann/fzpm}"
 server="${GITHUB_SERVER_URL:-https://github.com}"
 pkgdir="packaging/arch"
 tmp="$(mktemp -d)"
+cleanup() {
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 
 [ -f "$pkgdir/PKGBUILD" ] || {
     echo "missing $pkgdir/PKGBUILD" >&2
@@ -48,10 +52,6 @@ umask 077
 key="$tmp/aur-key"
 archive="$tmp/aur-fzpm-$version.tar.gz"
 clone="$tmp/aur-fzpm"
-cleanup() {
-    rm -rf "$tmp"
-}
-trap cleanup EXIT
 
 curl --retry 3 -fsSL -o "$archive" \
     "$server/$repo/archive/refs/tags/$tag.tar.gz" || {
