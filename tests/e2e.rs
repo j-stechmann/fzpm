@@ -1464,7 +1464,21 @@ fn picker_keeps_failed_backend_rows_and_handles_timeout() {
         &[("FZPM_BACKENDS", "pacman")],
     );
     assert_success(&primed);
-    let immediate = fake_fzf(&timeout_env, "#!/bin/sh\nexit 0\n");
+    // Do not exit before the background refresh has started the helper: the
+    // cancellation path skips spawning a command when the token is already
+    // cancelled, so an immediate exit can leave no child pid to inspect. The
+    // bounded wait keeps a real failure from hanging the test.
+    let wait_for_helper = format!(
+        "#!/bin/sh\n\
+         i=0\n\
+         while [ ! -s '{pid}' ] && [ \"$i\" -lt 500 ]; do\n\
+           sleep 0.01\n\
+           i=$((i + 1))\n\
+         done\n\
+         exit 0\n",
+        pid = slow_pid.display()
+    );
+    let immediate = fake_fzf(&timeout_env, &wait_for_helper);
     let started = std::time::Instant::now();
     let output = timeout_env.run_with_env(
         &["--refresh-timeout", "1", "install"],

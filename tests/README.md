@@ -17,10 +17,11 @@ The suite has six layers, each runnable on its own:
 FZPM_FUZZ_SECONDS=600 tests/suite.sh
 ```
 
-`tests/suite.sh` runs the formatting, lint and `cargo test --all-targets`
-phases in order, then runs coverage, fuzzing, the Podman matrix and the
-packaging builds concurrently (each layer already has its own build tree). It
-prints a summary and exits non-zero if any layer failed; logs go to
+`tests/suite.sh` runs the formatting, lint and
+`cargo test --locked --all-targets` phases in order, then runs coverage,
+fuzzing, the Podman matrix and the packaging builds concurrently (each layer
+already has its own build tree). It prints a summary and exits non-zero if any
+layer failed; logs go to
 `target/suite-logs/`. Use `FZPM_SUITE_PARALLEL=0` to serialize the layers, or
 run a single layer:
 

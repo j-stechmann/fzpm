@@ -91,11 +91,11 @@ Do not rely on CI to discover failures first. Run:
 FZPM_FUZZ_SECONDS=600 tests/suite.sh
 ```
 
-`tests/suite.sh` runs `cargo fmt --check`, `cargo clippy` and
-`cargo test --all-targets` first, then runs coverage, fuzzing, the Podman
-matrix and the packaging builds concurrently because each uses its own build
-tree. A failing layer does not stop the others; the summary and the exit code
-appear once all layers have finished, with per-layer logs in
+`tests/suite.sh` runs `cargo fmt --check`, `cargo clippy --locked` and
+`cargo test --locked --all-targets` first, then runs coverage, fuzzing, the
+Podman matrix and the packaging builds concurrently because each uses its own
+build tree. A failing layer does not stop the others; the summary and the exit
+code appear once all layers have finished, with per-layer logs in
 `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to run the layers one after
 another, or `FZPM_SUITE_JOBS` to cap concurrency. The individual commands still
 work when you only need one layer.
