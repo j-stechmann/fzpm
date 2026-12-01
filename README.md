@@ -52,6 +52,14 @@ $ fzpm remove           # pick installed packages, confirm, remove
   `reload-sync` and `--id-nth`)
 - At least one supported package manager
 
+## Releases
+
+Official versions are published as
+[GitHub Releases](https://github.com/j-stechmann/fzpm/releases). Each release
+carries an annotated `v<version>` tag and human-readable release notes; a bare
+Git tag is not a released version. Build from the tag that matches the version
+in `Cargo.toml`.
+
 ## Build
 
 ```sh

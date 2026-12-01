@@ -26,7 +26,7 @@ This repository follows the classic Git flow model:
 
 | Branch | Purpose |
 | --- | --- |
-| `master` | Production branch. Always release-ready and tagged. |
+| `master` | Production branch. Always release-ready; versions are published as GitHub Releases. |
 | `develop` | Integration branch. All finished work lands here first. |
 | `feature/<slug>` | A single feature or refactor, branched from `develop`. |
 | `release/<version>` | Release stabilization, branched from `develop`. |
@@ -46,18 +46,35 @@ The flow:
 2. Keep the branch focused. Rebase on `develop` and clean up your own commits
    before review; never force-push a shared branch.
 3. Open a pull request into `develop`. Wait for an independent review (see
-   below) and for the full suite to pass.
+   below) and for the full suite and CI to pass.
 4. Merge with `--no-ff` so the branch remains visible in history, then delete
    the feature branch.
 5. For a release, branch `release/<version>` from `develop`, finish testing and
-   version bumps there, merge into `master`, tag the release, and merge the
-   release branch back into `develop`.
-6. For a hotfix, branch `hotfix/<version>` from `master`, merge into `master`,
-   tag it, and merge it back into `develop`.
+   version bumps there, merge into `master`, create the annotated `v<version>`
+   tag there, publish the GitHub Release, and merge the release branch back into
+   `develop`.
+6. For a hotfix, branch `hotfix/<version>` from `master`, bump the patch version
+   there, merge into `master`, publish a GitHub Release, and merge it back into
+   `develop`.
 
 Commit messages use a short imperative subject line, followed by a body that
 explains **why** the change is needed. Reference the issue or pull request when
 one exists.
+
+## Versioning and releases
+
+A version exists only when it is published as a GitHub Release. The release
+carries the annotated `v<version>` tag and the notes users read; pushing a tag
+by itself is not a release and must not be treated as one.
+
+- Keep `Cargo.toml` and the release tag in agreement: version `0.1.0` is
+  released as `v0.1.0`.
+- Create the tag on the merge commit on `master`, then publish the GitHub
+  Release from that tag.
+- Write the notes around user-visible changes, breaking changes and anything
+  users must do to upgrade.
+- Never move or delete a published release tag. Publish a new patch release
+  instead.
 
 ## Run the whole suite before every commit
 
@@ -76,6 +93,12 @@ finished, with per-layer logs in `target/suite-logs/`. Set
 `FZPM_SUITE_PARALLEL=0` to run the layers one after another, or
 `FZPM_SUITE_JOBS` to cap concurrency. The individual commands still work when
 you only need one layer.
+
+CI runs formatting, clippy, tests and the declared 1.88 MSRV on pull requests
+that target `develop`, `master`, `release/**` or `hotfix/**`. Coverage needs
+LLVM tools, fuzzing needs `cargo-fuzz` on nightly, and the Podman matrix needs
+containers and network access; all three are long-running, so they stay local.
+The suite evidence in the pull request is how reviewers verify them.
 
 Notes on the maximum-effort configuration:
 
@@ -124,8 +147,8 @@ Clarity applies to both the code and the user experience:
   commands. Automation depends on them.
 - Preview, confirmation and destructive operation behavior must stay
   predictable; never add a surprise prompt or silent action.
-- Update `README.md`, `tests/README.md` and `tests/podman/README.md` whenever
-  commands, prerequisites or behavior change.
+- Update the relevant sections of `README.md`, `tests/README.md` and
+  `tests/podman/README.md` whenever commands, prerequisites or behavior change.
 
 If a reviewer has to ask what a name, message or test means, the change is not
 ready.
