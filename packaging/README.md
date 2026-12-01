@@ -1,0 +1,198 @@
+# Packaging fzpm
+
+fzpm is packaged for the package managers it drives. The two sides are
+reviewed together: a backend without a package leaves users of that manager
+unable to install fzpm, and a package without a backend ships a frontend that
+cannot drive the manager it was installed with.
+
+| Manager | Ecosystem | Packaging | Baseline |
+| --- | --- | --- | --- |
+| pacman | Arch Linux | `packaging/arch/PKGBUILD` | Rolling release, rustc >= 1.88 |
+| AUR | Arch Linux | `packaging/arch/PKGBUILD` (stable), `packaging/aur/fzpm-git/PKGBUILD` (VCS) | paru or yay |
+| apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 25.10+ |
+| dnf | Fedora | `packaging/fedora/fzpm.spec` | Fedora 43+ |
+| flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable |
+
+The native packages build from the `v<version>` source tag with the
+distribution's Rust toolchain. Debian trixie and Ubuntu 24.04 ship rustc
+older than the project's 1.88 MSRV, so they are intentionally not listed as
+supported targets; `debian/control` encodes the requirement as
+`rustc (>= 1.88)`.
+
+## Assets installed by the native packages
+
+- `fzpm` and `fzpm-launch` in `/usr/bin`
+- `fzpm-install.desktop`, `fzpm-update.desktop`, `fzpm-remove.desktop`
+- the `fzpm` icon under `hicolor/512x512/apps`
+- the license and the README
+
+`fzf` is a hard runtime dependency. `pacman-contrib` (rootless update checks),
+`paru`/`yay` (AUR) and `flatpak` are optional where they apply. The apt and
+dnf backends are relevant on the distributions that ship those managers.
+
+## Building each package
+
+### Arch / AUR
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+Copy `packaging/arch/PKGBUILD` and `.SRCINFO` into the AUR `fzpm` repository
+after a release. `packaging/aur/fzpm-git/` contains the `fzpm-git` AUR package
+and its generated `.SRCINFO`.
+
+The PKGBUILD uses `sha256sums=('SKIP')` until the release archive is public.
+Run `packaging/update-checksums.sh` once the `v<version>` tag is reachable; it
+runs `updpkgsums` and regenerates `.SRCINFO`. The packaging test builds from a
+local tree and passes `--skipinteg`, so it does not depend on the archive URL.
+
+### Debian / Ubuntu
+
+```sh
+dpkg-buildpackage -b -us -uc
+sudo apt install ../fzpm_<version>-1_<arch>.deb
+```
+
+Building from a PPA or another repository with network access lets cargo
+fetch the locked dependencies. For an offline or archive build, generate a
+vendored tree with `packaging/vendor.sh` and use it as the source directory;
+Debian archive inclusion additionally needs the usual `dh-cargo`/vendored
+crate work.
+
+### Fedora
+
+```sh
+spectool -g -R packaging/fedora/fzpm.spec   # needs rpmdevtools
+rpmbuild -ba packaging/fedora/fzpm.spec
+```
+
+`spectool` downloads the release archive into `~/rpmbuild/SOURCES` under the
+name the spec expects. The spec builds with cargo from the distribution and
+runs the test suite. A Fedora/EPEL submission should use the
+`rust2rpm`/vendored-crate workflow instead of fetching from crates.io.
+
+### Flatpak
+
+```sh
+flatpak-builder --user --install --force-clean build-dir \
+    packaging/flatpak/io.github.jstechmann.fzpm.yml
+```
+
+`packaging/flatpak/cargo-sources.json` is generated from `Cargo.lock` with
+`flatpak-cargo-generator` from
+[flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools) and
+committed. Regenerate it whenever the lock file changes:
+
+```sh
+python3 flatpak-cargo-generator.py Cargo.lock \
+    -o packaging/flatpak/cargo-sources.json
+```
+
+The Flatpak is a documented exception to the backend/packaging rule. A
+sandbox cannot run the host's pacman, apt or dnf, or read their databases
+without fragile host-spawn wrappers, so the manifest sets
+`FZPM_BACKENDS=flatpak` and reaches the host's Flatpak installation through
+`flatpak-spawn --host flatpak`. It also bundles fzf so the picker and its
+preview stay inside the sandbox. For full multi-manager support, use the
+native package; run the Flatpak from a terminal:
+
+```sh
+flatpak run io.github.jstechmann.fzpm install
+flatpak run io.github.jstechmann.fzpm update
+flatpak run io.github.jstechmann.fzpm remove
+```
+
+System-scope Flatpak actions go through the host `sudo`, which the wrapper in
+the manifest invokes.
+
+## CI and releases
+
+`.github/workflows/packaging.yml` runs `tests/packaging.sh` for changes under
+`packaging/`, `debian/`, `assets/` or the source. On a published GitHub
+Release it builds every target from the release tag and attaches the built
+`.pkg.tar.zst`, `.deb` (with `.changes`/`.buildinfo`), `.rpm` (with
+`.src.rpm`) and `.flatpak` artifacts to the release. The `publish` job is
+gated on `release: published`; branches, pull requests and manual runs never
+publish.
+
+The local `tests/packaging.sh` accepts `FZPM_PACKAGING_ARTIFACTS=DIR` to write
+the same artifacts to `DIR/<target>/`. The workflow sets this automatically.
+
+The workflow also has optional jobs for the AUR, Copr, a Launchpad PPA and a
+Flathub PR. Each job is a no-op when its secrets are absent, so a release stays
+green before those accounts are configured; the GitHub Release assets are
+always attached.
+
+## Publishing secrets
+
+External publishing is optional and secret-gated. Never commit these values;
+add them under **Settings → Secrets and variables → Actions**.
+
+| Secret | Used by | Value |
+| --- | --- | --- |
+| `AUR_SSH_PRIVATE_KEY` | AUR | OpenSSH private key that may push the `fzpm` package on `aur.archlinux.org` |
+| `COPR_CONFIG` | Copr | Contents of `~/.config/copr` (username, login, token, Copr URL) |
+| `COPR_PROJECT` | Copr | Copr project name, for example `fzpm` or `owner/fzpm` |
+| `PPA_GPG_PRIVATE_KEY` | Launchpad PPA | ASCII-armored, passphrase-less private key registered with Launchpad |
+| `PPA_GPG_KEY_ID` | Launchpad PPA | Key ID or fingerprint of the signing key |
+| `PPA_TARGET` | Launchpad PPA | `dput` target, for example `ppa:user/fzpm` |
+| `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `questing` |
+| `FLATHUB_TOKEN` | Flathub | GitHub token that can fork the Flathub app repository and open a pull request |
+| `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.jstechmann.fzpm` |
+
+Prerequisites and behavior:
+
+- The AUR `fzpm` package must already exist. The job computes the checksum of
+  the `v<version>` archive, updates `PKGBUILD`/`.SRCINFO`, and pushes only when
+  the contents changed.
+- The Copr project must already exist. The job downloads the Fedora source RPM
+  from the release build and submits it with `copr-cli` in a disposable Fedora
+  container.
+- The Launchpad PPA and the signing key must already exist. The job builds a
+  signed source package from the tag and uploads it with `dput`. A
+  passphrase-less key is required because the build cannot prompt. Set
+  `PPA_SERIES` to an Ubuntu series whose rustc meets the 1.88 MSRV (25.10 /
+  `questing` or newer).
+- The Flathub app repository must already exist and use a YAML manifest. The
+  job forks it, updates the manifest and `cargo-sources.json`, and opens or
+  updates a pull request. It never pushes directly to Flathub.
+- Missing secrets skip the corresponding job with a notice, not a failed
+  release. The Flathub job also skips when the app repository does not exist
+  yet; the AUR package, Copr project and PPA are expected to exist once their
+  secrets are configured.
+
+## Adding a backend or a package
+
+Backends and packaging are added together:
+
+- **New backend** (a package manager fzpm can drive): add packaging under
+  `packaging/` for that manager's ecosystem, install the same binary and
+  desktop assets, and add the matching package-build test.
+- **New packaging** (a manager fzpm can be installed with): add the matching
+  backend, or document why the package cannot drive that manager. The Flatpak
+  sandbox is the current documented exception.
+
+A pull request that adds only one half is incomplete. Update the table above,
+the backend table in `README.md`, `CONTRIBUTING.md`, and the packaging layer
+in `tests/README.md` in the same change.
+
+## Release checklist
+
+1. Bump the version in `Cargo.toml` and `Cargo.lock`, then tag and publish the
+   GitHub Release as described in `CONTRIBUTING.md`.
+2. Update `pkgver` in `packaging/arch/PKGBUILD` and
+   `packaging/aur/fzpm-git/PKGBUILD`, and `Version` in
+   `packaging/fedora/fzpm.spec`.
+3. Add a `debian/changelog` entry with the new version.
+4. Update the `tag`, `commit` and `releases` entries in the Flatpak manifest
+   and metainfo, and regenerate `cargo-sources.json` if the lock file changed.
+5. Run `packaging/update-checksums.sh` after the tag is public, then regenerate
+   both AUR `.SRCINFO` files (`packaging/arch/.SRCINFO` and
+   `packaging/aur/fzpm-git/.SRCINFO`).
+6. Run `tests/packaging.sh` (or the full `tests/suite.sh`) and attach the
+   evidence to the pull request. Publishing the GitHub Release runs the
+   packaging workflow, which attaches the built package artifacts to it.
+7. Optional: configure the publishing secrets below. Without them the AUR,
+   Copr, PPA and Flathub jobs skip and the release still succeeds.

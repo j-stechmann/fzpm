@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+name: Packaging
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - master
+      - "release/**"
+      - "hotfix/**"
+    paths:
+      - "packaging/**"
+      - "debian/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "tests/packaging.sh"
+      - "tests/packaging/**"
+      - ".github/workflows/packaging.yml"
+  push:
+    branches:
+      - develop
+      - master
+      - "release/**"
+      - "hotfix/**"
+    paths:
+      - "packaging/**"
+      - "debian/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "tests/packaging.sh"
+      - "tests/packaging/**"
+      - ".github/workflows/packaging.yml"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Package ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - arch
+          - debian
+          - fedora
+          - flatpak
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Verify release version
+        if: github.event_name == 'release'
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          tag="${{ github.event.release.tag_name }}"
+          if [ "v$version" != "$tag" ]; then
+            echo "::error::Cargo.toml version v$version does not match release $tag"
+            exit 1
+          fi
+          grep -q "^pkgver=$version$" packaging/arch/PKGBUILD || {
+            echo "::error::packaging/arch/PKGBUILD pkgver does not match v$version"
+            exit 1
+          }
+          grep -q "^Version:[[:space:]]*$version$" packaging/fedora/fzpm.spec || {
+            echo "::error::packaging/fedora/fzpm.spec Version does not match $version"
+            exit 1
+          }
+          grep -q "^fzpm ($version-" debian/changelog || {
+            echo "::error::debian/changelog does not start with fzpm ($version-"
+            exit 1
+          }
+          grep -q "tag: v$version" packaging/flatpak/io.github.jstechmann.fzpm.yml || {
+            echo "::error::the Flatpak manifest does not target v$version"
+            exit 1
+          }
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Build and install ${{ matrix.target }} package
+        env:
+          FZPM_PACKAGING_TARGETS: ${{ matrix.target }}
+          FZPM_PACKAGING_ARTIFACTS: ${{ github.workspace }}/target/packaging-artifacts
+        run: |
+          sudo env \
+            FZPM_PACKAGING_TARGETS="$FZPM_PACKAGING_TARGETS" \
+            FZPM_PACKAGING_ARTIFACTS="$FZPM_PACKAGING_ARTIFACTS" \
+            tests/packaging.sh
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" target || true
+          find target/packaging-artifacts -type f -printf '%P\n' 2>/dev/null || true
+
+      - name: Upload package artifact
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fzpm-${{ matrix.target }}
+          path: target/packaging-artifacts/${{ matrix.target }}/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release assets
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -l dist
+
+      - name: Upload assets to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber
+
+  aur:
+    name: Publish to AUR
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Publish the stable package
+        if: env.AUR_SSH_PRIVATE_KEY != ''
+        run: packaging/publish/aur.sh
+
+  copr:
+    name: Publish to Copr
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+      COPR_PROJECT: ${{ secrets.COPR_PROJECT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Install Podman
+        if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Download the Fedora source RPM
+        if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: fzpm-fedora
+          path: dist/fedora
+
+      - name: Submit to Copr
+        if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
+        run: |
+          sudo env \
+            COPR_CONFIG="$COPR_CONFIG" \
+            COPR_PROJECT="$COPR_PROJECT" \
+            packaging/publish/copr.sh
+
+  ppa:
+    name: Publish to Launchpad PPA
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      PPA_GPG_PRIVATE_KEY: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
+      PPA_GPG_KEY_ID: ${{ secrets.PPA_GPG_KEY_ID }}
+      PPA_TARGET: ${{ secrets.PPA_TARGET }}
+      PPA_SERIES: ${{ secrets.PPA_SERIES }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Install Podman
+        if: env.PPA_GPG_PRIVATE_KEY != '' && env.PPA_GPG_KEY_ID != '' && env.PPA_TARGET != '' && env.PPA_SERIES != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Build and upload the source package
+        if: env.PPA_GPG_PRIVATE_KEY != '' && env.PPA_GPG_KEY_ID != '' && env.PPA_TARGET != '' && env.PPA_SERIES != ''
+        run: |
+          sudo env \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            PPA_GPG_PRIVATE_KEY="$PPA_GPG_PRIVATE_KEY" \
+            PPA_GPG_KEY_ID="$PPA_GPG_KEY_ID" \
+            PPA_TARGET="$PPA_TARGET" \
+            PPA_SERIES="$PPA_SERIES" \
+            packaging/publish/ppa.sh
+
+  flathub:
+    name: Update Flathub
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+      FLATHUB_REPO: ${{ secrets.FLATHUB_REPO }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Open or update the Flathub PR
+        if: env.FLATHUB_TOKEN != ''
+        run: packaging/publish/flathub.sh

@@ -1,0 +1,25 @@
+Source: fzpm
+Section: admin
+Priority: optional
+Maintainer: Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>
+Build-Depends: ca-certificates,
+               cargo,
+               debhelper-compat (= 13),
+               rustc (>= 1.88)
+Standards-Version: 4.7.0
+Homepage: https://github.com/j-stechmann/fzpm
+Rules-Requires-Root: no
+
+Package: fzpm
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, fzf
+Recommends: flatpak
+Description: instant, automation-friendly fzf frontend for package managers
+ fzpm is a frontend to package managers rather than a replacement for
+ them. It opens fzf immediately from a cached package list and streams
+ fresh results from pacman/AUR, apt, dnf and Flatpak in the background.
+ .
+ Explicit package names skip the picker, --yes skips confirmation, --json
+ produces machine-readable output, and every command has a stable exit
+ code. Preview and action commands are delegated to the package managers
+ themselves.

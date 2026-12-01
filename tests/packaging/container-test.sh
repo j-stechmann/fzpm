@@ -1,0 +1,254 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Runs inside an ephemeral distro container. The host runner mounts the
+# repository read-only at /src and this script at
+# /usr/local/bin/fzpm-packaging-test. The container copies the tree, builds
+# the package for FZPM_PACKAGING_TARGET, installs it and verifies the result.
+set -eu
+
+target="${FZPM_PACKAGING_TARGET:?FZPM_PACKAGING_TARGET is required}"
+version="${FZPM_PACKAGING_VERSION:?FZPM_PACKAGING_VERSION is required}"
+work=/work
+src=/src
+tree="$work/fzpm"
+source_tarball="$work/fzpm-$version.tar.gz"
+artifacts=/artifacts
+checks=0
+
+mkdir -p "$artifacts"
+
+say() { printf '%s\n' "$*"; }
+pass() {
+    checks=$((checks + 1))
+    say "ok $checks - $*"
+}
+fail() {
+    say "not ok - $*"
+    exit 1
+}
+
+check_rust() {
+    rustc --version >/dev/null 2>&1 || fail "rustc is not installed"
+    actual="$(rustc --version | awk '{print $2}')"
+    lowest="$(printf '%s\n%s\n' 1.88 "$actual" | sort -V | head -n 1)"
+    [ "$lowest" = "1.88" ] || fail "rustc $actual is older than the 1.88 MSRV"
+    pass "rustc $actual satisfies the 1.88 MSRV"
+}
+
+check_binary() {
+    [ -x /usr/bin/fzpm ] || fail "/usr/bin/fzpm is missing"
+    [ -x /usr/bin/fzpm-launch ] || fail "/usr/bin/fzpm-launch is missing"
+    out="$(fzpm --version)"
+    case "$out" in
+    "fzpm $version"*) pass "installed fzpm reports $out" ;;
+    *) fail "unexpected fzpm --version: $out" ;;
+    esac
+    fzpm --help >/dev/null
+    pass "fzpm --help works"
+}
+
+check_desktop() {
+    for action in install update remove; do
+        [ -f "/usr/share/applications/fzpm-$action.desktop" ] ||
+            fail "fzpm-$action.desktop is missing"
+    done
+    [ -f /usr/share/icons/hicolor/512x512/apps/fzpm.png ] ||
+        fail "the fzpm icon is missing"
+    pass "desktop launchers and icon are installed"
+}
+
+check_doc() {
+    [ -f /usr/share/doc/fzpm/README.md ] ||
+        [ -f /usr/share/doc/fzpm/README.md.gz ] ||
+        fail "README.md is missing"
+    pass "README is installed"
+}
+
+say "== fzpm packaging test: $target =="
+mkdir -p "$tree"
+say "-- copying the working tree"
+tar -C "$src" --exclude=target --exclude=.git \
+    --exclude=fuzz/artifacts -cf - . | tar -C "$tree" -xf -
+rm -rf "$tree/target" "$tree/fuzz/target" "$tree/fuzz/artifacts"
+
+say "-- creating fzpm-$version.tar.gz"
+tar -C "$work" --transform "s,^fzpm,fzpm-$version," \
+    -czf "$source_tarball" fzpm
+mkdir -p "$work/cache/cargo"
+
+case "$target" in
+arch)
+    say "-- installing Arch build dependencies"
+    pacman -Syu --noconfirm --needed base-devel rust git fzf >/dev/null
+    check_rust
+
+    id builder >/dev/null 2>&1 || useradd -m builder
+    chown -R builder:builder "$work"
+
+    say "-- makepkg"
+    su - builder -c "
+        cd '$tree/packaging/arch' &&
+        CARGO_HOME='$work/cache/cargo' SRCDEST='$work' \
+            makepkg -f --nocheck --skipinteg
+    " || fail "makepkg failed"
+    package="$(find "$tree/packaging/arch" -maxdepth 1 \
+        -name "fzpm-$version-*.pkg.tar.*" | head -n 1)"
+    [ -n "$package" ] || fail "makepkg produced no package"
+    pacman -U --noconfirm "$package" >/dev/null
+    pass "pacman installed $(basename "$package")"
+    cp "$package" "$artifacts/"
+    ;;
+debian)
+    say "-- installing Debian build dependencies"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates debhelper cargo rustc fakeroot fzf >/dev/null
+    check_rust
+
+    id builder >/dev/null 2>&1 || useradd -m builder
+    chown -R builder:builder "$work"
+
+    say "-- dpkg-buildpackage"
+    su - builder -c "
+        cd '$tree' &&
+        CARGO_HOME='$work/cache/cargo' DEB_BUILD_OPTIONS=nocheck \
+            dpkg-buildpackage -b -us -uc
+    " || fail "dpkg-buildpackage failed"
+    package="$(find "$work" -maxdepth 1 -name "fzpm_${version}-*.deb" | head -n 1)"
+    [ -n "$package" ] || fail "dpkg-buildpackage produced no .deb"
+    contents="$(dpkg-deb -c "$package")"
+    case "$contents" in
+    *usr/share/doc/fzpm/README.md*) pass "README is packaged" ;;
+    *) fail "README is missing from the .deb" ;;
+    esac
+    case "$contents" in
+    *usr/share/doc/fzpm/copyright*) pass "copyright is packaged" ;;
+    *) fail "copyright is missing from the .deb" ;;
+    esac
+    dpkg -i "$package" >/dev/null
+    pass "dpkg installed $(basename "$package")"
+    cp "$package" "$artifacts/"
+    cp "$work"/fzpm_*.changes "$artifacts/" 2>/dev/null || true
+    cp "$work"/fzpm_*.buildinfo "$artifacts/" 2>/dev/null || true
+    ;;
+fedora)
+    say "-- installing Fedora build dependencies"
+    dnf install -y --setopt=install_weak_deps=False \
+        rpm-build cargo rust gcc util-linux findutils patch tar gzip \
+        ca-certificates fzf >/dev/null
+    check_rust
+
+    mkdir -p "$work/rpmbuild/BUILD" "$work/rpmbuild/BUILDROOT" \
+        "$work/rpmbuild/RPMS" "$work/rpmbuild/SOURCES" \
+        "$work/rpmbuild/SPECS" "$work/rpmbuild/SRPMS"
+    cp "$source_tarball" "$work/rpmbuild/SOURCES/"
+
+    say "-- rpmbuild"
+    CARGO_HOME="$work/cache/cargo" rpmbuild -ba --nocheck \
+        --define "_topdir $work/rpmbuild" \
+        --define "_sourcedir $work/rpmbuild/SOURCES" \
+        "$tree/packaging/fedora/fzpm.spec" || fail "rpmbuild failed"
+    package="$(find "$work/rpmbuild/RPMS" -name "fzpm-${version}-*.rpm" | head -n 1)"
+    [ -n "$package" ] || fail "rpmbuild produced no RPM"
+    rpm -i --nosignature "$package" >/dev/null
+    pass "rpm installed $(basename "$package")"
+    cp "$package" "$artifacts/"
+    cp "$work/rpmbuild/SRPMS/"fzpm-"$version"-*.src.rpm "$artifacts/" 2>/dev/null || true
+    ;;
+flatpak)
+    say "-- installing Flatpak build dependencies"
+    pacman -Syu --noconfirm --needed flatpak flatpak-builder python git >/dev/null
+    flatpak remote-add --system --if-not-exists flathub \
+        https://flathub.org/repo/flathub.flatpakrepo
+
+    say "-- installing the Freedesktop SDK and rust extension"
+    flatpak install --system -y flathub \
+        org.freedesktop.Platform//25.08 \
+        org.freedesktop.Sdk//25.08 \
+        org.freedesktop.Sdk.Extension.rust-stable//25.08 || fail "flatpak install failed"
+
+    dev_manifest="$work/flatpak-dev.yml"
+    say "-- preparing the local manifest"
+    # The cargo source list is referenced by filename relative to the
+    # manifest, so keep a copy next to the generated development manifest.
+    cp "$tree/packaging/flatpak/cargo-sources.json" "$work/cargo-sources.json"
+    python3 - \
+        "$tree/packaging/flatpak/io.github.jstechmann.fzpm.yml" \
+        "$tree" "$dev_manifest" <<'PY'
+import sys
+
+source, tree, destination = sys.argv[1:]
+text = open(source, encoding="utf-8").read()
+old = """      - type: git
+        url: https://github.com/j-stechmann/fzpm.git
+        tag: v0.1.0
+        commit: 626a64588965d826a583a506ec37b49f729e6792
+"""
+new = f"""      - type: dir
+        path: {tree}
+"""
+if old not in text:
+    raise SystemExit("the git source block was not found in the manifest")
+text = text.replace(old, new)
+text = text.replace(
+    "        path: io.github.jstechmann.fzpm.metainfo.xml",
+    f"        path: {tree}/packaging/flatpak/io.github.jstechmann.fzpm.metainfo.xml",
+)
+open(destination, "w", encoding="utf-8").write(text)
+PY
+
+    say "-- flatpak-builder"
+    flatpak-builder --force-clean --disable-rofiles-fuse \
+        --repo="$work/flatpak-repo" --install-deps-from=flathub \
+        "$work/flatpak-build" "$dev_manifest" || fail "flatpak-builder failed"
+
+    for path in \
+        "$work/flatpak-build/files/bin/fzpm" \
+        "$work/flatpak-build/files/bin/fzf" \
+        "$work/flatpak-build/files/bin/flatpak-host" \
+        "$work/flatpak-build/files/bin/sudo" \
+        "$work/flatpak-build/files/share/metainfo/io.github.jstechmann.fzpm.metainfo.xml" \
+        "$work/flatpak-build/files/share/icons/hicolor/512x512/apps/io.github.jstechmann.fzpm.png"; do
+        [ -e "$path" ] || fail "missing Flatpak asset: $path"
+    done
+    pass "Flatpak build contains the binary, wrapper, metainfo and icon"
+    out="$(flatpak build "$work/flatpak-build" /app/bin/fzpm --version)" ||
+        fail "flatpak build did not run fzpm"
+    case "$out" in
+    "fzpm $version"*) pass "Flatpak fzpm reports $out" ;;
+    *) fail "unexpected Flatpak fzpm --version: $out" ;;
+    esac
+    flatpak build-bundle "$work/flatpak-repo" "$artifacts/fzpm-$version.flatpak" \
+        io.github.jstechmann.fzpm master >/dev/null
+    pass "Flatpak bundle written"
+    say "PASS $target ($checks checks)"
+    exit 0
+    ;;
+*)
+    fail "unknown packaging target: $target"
+    ;;
+esac
+
+check_binary
+check_desktop
+
+case "$target" in
+arch)
+    # Arch's default pacman.conf excludes usr/share/doc, so the README is in
+    # the package but pacman does not extract it.
+    [ -f /usr/share/licenses/fzpm/LICENSE ] || fail "the license is missing"
+    ;;
+fedora)
+    check_doc
+    [ -f /usr/share/licenses/fzpm/LICENSE ] || fail "the license is missing"
+    ;;
+debian)
+    # Debian's slim images exclude /usr/share/doc at install time, so the
+    # documentation was checked from the .deb above.
+    ;;
+esac
+pass "the license is installed"
+
+say "PASS $target ($checks checks)"

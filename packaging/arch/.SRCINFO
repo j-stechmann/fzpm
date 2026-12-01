@@ -1,0 +1,21 @@
+pkgbase = fzpm
+	pkgdesc = An instant, automation-friendly fzf frontend for any package manager
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/j-stechmann/fzpm
+	arch = x86_64
+	arch = aarch64
+	license = GPL-2.0-only
+	makedepends = cargo
+	makedepends = rust>=1.88
+	depends = fzf
+	optdepends = pacman-contrib: rootless update checks for the pacman backend
+	optdepends = paru: AUR backend
+	optdepends = yay: AUR backend
+	optdepends = flatpak: Flatpak backend
+	options = !lto
+	options = docs
+	source = fzpm-0.1.0.tar.gz::https://github.com/j-stechmann/fzpm/archive/refs/tags/v0.1.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = fzpm

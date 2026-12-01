@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-2.0-only
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --locked
+
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+override_dh_auto_test:
+	cargo test --release --locked --all-targets
+endif
+
+override_dh_auto_install:
+	install -Dm755 target/release/fzpm debian/tmp/usr/bin/fzpm
+	install -Dm755 assets/desktop/fzpm-launch debian/tmp/usr/bin/fzpm-launch
+	install -Dm644 assets/desktop/fzpm-install.desktop \
+		debian/tmp/usr/share/applications/fzpm-install.desktop
+	install -Dm644 assets/desktop/fzpm-update.desktop \
+		debian/tmp/usr/share/applications/fzpm-update.desktop
+	install -Dm644 assets/desktop/fzpm-remove.desktop \
+		debian/tmp/usr/share/applications/fzpm-remove.desktop
+	install -Dm644 assets/desktop/fzpm.png \
+		debian/tmp/usr/share/icons/hicolor/512x512/apps/fzpm.png

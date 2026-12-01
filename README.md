@@ -58,7 +58,8 @@ Official versions are published as
 [GitHub Releases](https://github.com/j-stechmann/fzpm/releases). Each release
 carries an annotated `v<version>` tag and human-readable release notes; a bare
 Git tag is not a released version. Build from the tag that matches the version
-in `Cargo.toml`.
+in `Cargo.toml`, and bump the packaging versions in the same release (see
+`packaging/README.md`).
 
 ## Build
 
@@ -102,6 +103,54 @@ rm -f ~/.local/share/applications/fzpm-install.desktop \
       ~/.local/share/icons/hicolor/512x512/apps/fzpm.png
 update-desktop-database ~/.local/share/applications
 ```
+
+## Packaging
+
+fzpm ships packaging for the package managers it drives, so users can install
+it with the same manager they use fzpm for:
+
+| Manager | Ecosystem | Files |
+| --- | --- | --- |
+| pacman / AUR | Arch Linux | `packaging/arch/PKGBUILD`, `packaging/aur/fzpm-git/PKGBUILD` |
+| apt | Debian, Ubuntu | `debian/` |
+| dnf | Fedora | `packaging/fedora/fzpm.spec` |
+| flatpak | Flathub-compatible remotes | `packaging/flatpak/` |
+
+The native packages build from the `v<version>` tag with the distribution's
+Rust toolchain. They require rustc 1.88 or newer, so Debian trixie and Ubuntu
+24.04 are below the supported baseline; Debian unstable/sid and Ubuntu 25.10+
+are. The Flatpak is a documented exception: the sandbox cannot drive the
+host's pacman, apt or dnf, so it sets `FZPM_BACKENDS=flatpak` and reaches the
+host's Flatpak installation through `flatpak-spawn --host flatpak`. Use a
+native package for full multi-manager support.
+
+Build one package directly:
+
+```sh
+(cd packaging/arch && makepkg -si)                 # Arch/AUR
+dpkg-buildpackage -b -us -uc                       # Debian/Ubuntu
+spectool -g -R packaging/fedora/fzpm.spec && \
+    rpmbuild -ba packaging/fedora/fzpm.spec        # Fedora (needs rpmdevtools)
+flatpak-builder --user --install --force-clean build-dir \
+    packaging/flatpak/io.github.jstechmann.fzpm.yml # Flatpak
+```
+
+`packaging/README.md` has the per-manager details, the Flatpak limitation and
+the release checklist. `tests/packaging.sh` builds and installs each package
+in its native container.
+
+Publishing a GitHub Release triggers `.github/workflows/packaging.yml`, which
+builds every package from the release tag and attaches the `.pkg.tar.zst`,
+`.deb`, `.rpm` and `.flatpak` artifacts to the release. When the corresponding
+repository secrets are configured, the same workflow also publishes to the
+AUR, Copr, a Launchpad PPA and a Flathub pull request; without them those jobs
+skip and the GitHub Release assets are still attached. The workflow never
+publishes from a branch or pull request.
+
+Adding a backend and adding packaging are one change: a new backend must also
+ship packaging for that manager's ecosystem, and new packaging must also add
+the matching backend (or document why it cannot, as the Flatpak does). See
+`CONTRIBUTING.md` and `packaging/README.md`.
 
 ## Commands
 
@@ -474,6 +523,13 @@ lookups, and Flatpak remote access are always done by that manager.
 ```
 assets/
   desktop/       .desktop launchers, terminal wrapper and icon
+debian/          Debian/Ubuntu source packaging
+packaging/
+  arch/          PKGBUILD and .SRCINFO for Arch Linux and the AUR
+  aur/           AUR VCS package
+  fedora/        RPM spec
+  flatpak/       Flatpak manifest, metainfo and vendored Cargo sources
+  README.md      packaging matrix, build commands and release checklist
 src/
   main.rs        clap entry point, command dispatch, exit codes
   lib.rs         library entry point shared by the binary, tests and fuzzers
@@ -508,6 +564,7 @@ tests/
   fuzz.sh        libFuzzer runner for every untrusted parser
   coverage.sh    LLVM line/region coverage report
   suite.sh       runs the whole pre-commit gate (heavy layers in parallel)
+  packaging.sh   builds and installs each package in its native container
   podman/        real Arch, Debian, Ubuntu and Fedora container tests
 fuzz/
   fuzz_targets/  one libFuzzer harness per input format
@@ -516,24 +573,30 @@ fuzz/
 ```
 
 Adding a backend means implementing `Backend` (`id`, `is_available`, `list`,
-`plans`) and registering it in `Manager::detect`. Everything else — the picker,
-cache format, preview, confirmation, sudo, JSON output — is backend-agnostic.
+`plans`) and registering it in `Manager::detect`. It also means adding
+packaging for that manager's ecosystem under `packaging/` (and the reverse:
+new packaging must add the matching backend, or document why it cannot). See
+`packaging/README.md` and the rule in `CONTRIBUTING.md`. Everything else — the
+picker, cache format, preview, confirmation, sudo, JSON output — is
+backend-agnostic.
 
 ## Testing
 
 ```sh
-tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman in parallel
+tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman/packaging in parallel
 cargo test --all-targets       # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
+tests/packaging.sh             # build/install every package (needs podman + network)
 ```
 
-`tests/suite.sh` runs the heavy layers concurrently because coverage, fuzzing
-and the Podman matrix use separate build trees; it prints a per-layer summary
-and logs to `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to serialize
-them. `tests/fuzz.sh` and `tests/podman/run.sh` also run their targets
-concurrently and accept `FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` caps.
+`tests/suite.sh` runs the heavy layers concurrently because coverage, fuzzing,
+the Podman matrix and packaging use separate build trees; it prints a per-layer
+summary and logs to `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to
+serialize them. `tests/fuzz.sh`, `tests/podman/run.sh` and
+`tests/packaging.sh` also run their targets concurrently and accept
+`FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` / `FZPM_PACKAGING_JOBS` caps.
 
 See `tests/README.md` for the full matrix and prerequisites. The fixture-based
 suite uses temporary pacman databases (gzip, zstd and plain tar archives), fake
@@ -550,6 +613,8 @@ The complete suite also includes:
 - a Podman matrix that runs the same statically linked binary on Arch Linux
   (pacman), Debian and Ubuntu (apt), and Fedora (dnf5), including real install
   and removal followed by `pacman -Q` / `dpkg -s` / `rpm -q` checks;
+- a packaging layer that builds and installs the Arch/AUR, Debian/Ubuntu,
+  Fedora and Flatpak packages in native containers;
 - JSON usage-error objects, cancellation/failure picker paths, backend
   fallbacks, stale-generation handling and preview failure paths.
 

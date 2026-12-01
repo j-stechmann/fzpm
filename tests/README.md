@@ -1,6 +1,6 @@
 # fzpm test suite
 
-The suite has four layers, each runnable on its own:
+The suite has five layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ The suite has four layers, each runnable on its own:
 | Fuzz regression | `cargo test --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
+| Packaging | `tests/packaging.sh` | Builds and installs the Arch/AUR, Debian/Ubuntu, Fedora and Flatpak packages in native containers |
 
 ## Run everything locally
 
@@ -17,22 +18,25 @@ FZPM_FUZZ_SECONDS=600 tests/suite.sh
 ```
 
 `tests/suite.sh` runs the formatting, lint and `cargo test --all-targets`
-phases in order, then runs coverage, fuzzing and the Podman matrix
-concurrently (each layer already has its own build tree). It prints a summary
-and exits non-zero if any layer failed; logs go to `target/suite-logs/`. Use
-`FZPM_SUITE_PARALLEL=0` to serialize the layers, or run a single layer:
+phases in order, then runs coverage, fuzzing, the Podman matrix and the
+packaging builds concurrently (each layer already has its own build tree). It
+prints a summary and exits non-zero if any layer failed; logs go to
+`target/suite-logs/`. Use `FZPM_SUITE_PARALLEL=0` to serialize the layers, or
+run a single layer:
 
 ```sh
 tests/coverage.sh
 tests/fuzz.sh                  # needs cargo-fuzz on a nightly toolchain
 tests/podman/run.sh            # needs podman and network access
+tests/packaging.sh             # needs podman and network access
 ```
 
-`tests/fuzz.sh` and `tests/podman/run.sh` never install tools on the host.
-The Podman runner builds a statically linked fzpm binary so the same artifact
-runs on older glibc distros; package installs happen only inside the disposable
-containers. Both runners execute their targets concurrently and accept a jobs
-cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`).
+`tests/fuzz.sh`, `tests/podman/run.sh` and `tests/packaging.sh` never install
+tools on the host. The Podman runner builds a statically linked fzpm binary so
+the same artifact runs on older glibc distros; package installs happen only
+inside the disposable containers. The runners execute their targets
+concurrently and accept a jobs cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`,
+`FZPM_PACKAGING_JOBS`).
 
 ## Fuzzing
 
@@ -79,3 +83,32 @@ synthesis) is defensive and not covered by design.
 - Add a distro to `tests/podman/run.sh` with
   `FZPM_PODMAN_DISTROS="..."` and teach `tests/podman/container-test.sh` how
   to detect its package manager and preview stanza.
+- Add a packaging target to `tests/packaging.sh` with
+  `FZPM_PACKAGING_TARGETS="..."` and teach the target script how to build and
+  install that ecosystem's package. Every new backend and every new package
+  must keep this matrix in sync with `packaging/README.md`.
+
+## Packaging
+
+`tests/packaging.sh` builds each package from the working tree in its native
+Podman image, installs it, and checks that `fzpm --version`, the desktop
+launchers and the icon are present. The Arch build runs `makepkg` as an
+unprivileged builder; Debian and Fedora build with `dpkg-buildpackage` and
+`rpmbuild`; the Flatpak target uses `flatpak-builder` and runs the sandboxed
+binary. Package recipes run their own test phase by default; this layer
+disables it with `--nocheck`/`nocheck` because the unit and end-to-end layers
+already exercise the same tests.
+
+The matrix is `arch debian fedora flatpak` by default. Select a subset with
+`FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`. The
+Flatpak SDK is cached under `target/packaging-cache/` so repeated runs do not
+download it again. Set `FZPM_PACKAGING_FLATPAK=0` to skip the Flatpak target
+when no Flathub access is available. The Flatpak target runs
+`flatpak-builder` in a disposable privileged container because building a
+Flatpak needs a nested sandbox.
+
+`.github/workflows/packaging.yml` runs this layer for changes under
+`packaging/`, `debian/`, `assets/` or the source, and attaches the built
+packages to a published GitHub Release. It never publishes from a branch or
+pull request. Set `FZPM_PACKAGING_ARTIFACTS=DIR` to write the artifacts to
+`DIR/<target>/` locally.

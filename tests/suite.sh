@@ -4,13 +4,14 @@
 # Run the complete pre-commit gate.
 #
 # The formatting, lint and unit/integration phases share the default target
-# directory, so they run in order first. The three heavy layers that follow
+# directory, so they run in order first. The four heavy layers that follow
 # use separate build trees and run concurrently by default:
 #
 #   fmt -> clippy -> cargo test
 #   coverage  (target/coverage/build)
 #   fuzz      (fuzz/target)
 #   podman    (target/podman-build)
+#   packaging (target/packaging-cache)
 #
 # Usage:
 #   tests/suite.sh
@@ -19,8 +20,10 @@
 #   FZPM_FUZZ_SECONDS=600 tests/suite.sh   # the required pre-commit fuzz run
 #
 # Each runner keeps its own default parallelism (fuzzing one target per CPU,
-# Podman one distro per CPU). Set FZPM_FUZZ_JOBS or FZPM_PODMAN_JOBS to cap
-# them when the suite is sharing the machine with other work.
+# Podman one distro per CPU, packaging one target per CPU). Set FZPM_FUZZ_JOBS,
+# FZPM_PODMAN_JOBS or FZPM_PACKAGING_JOBS to cap them when the suite is sharing
+# the machine with other work. Set FZPM_PACKAGING_FLATPAK=0 to skip the large
+# Flatpak build.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,10 +72,11 @@ layer_command() {
         coverage) printf '%s\n' tests/coverage.sh ;;
         fuzz) printf '%s\n' tests/fuzz.sh ;;
         podman) printf '%s\n' tests/podman/run.sh ;;
+        packaging) printf '%s\n' tests/packaging.sh ;;
     esac
 }
 
-layers=(coverage fuzz podman)
+layers=(coverage fuzz podman packaging)
 
 echo "==> cargo fmt"
 cargo fmt --all -- --check
@@ -98,7 +102,7 @@ if [ "$parallel" = "0" ]; then
 fi
 
 echo
-echo "==> running coverage, fuzz and podman concurrently (FZPM_SUITE_JOBS=$jobs)"
+echo "==> running coverage, fuzz, podman and packaging concurrently (FZPM_SUITE_JOBS=$jobs)"
 running=0
 for layer in "${layers[@]}"; do
     log="$log_root/$layer.log"

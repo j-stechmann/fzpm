@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Maintainer: Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>
+
+pkgname=fzpm-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='An instant, automation-friendly fzf frontend for any package manager (VCS)'
+arch=('x86_64' 'aarch64')
+# GCC LTO on the bundled zstd C sources leaves its symbols out of the final
+# Rust link. Rust's own thin LTO is configured in Cargo.toml. Keep the README
+# even though makepkg's default options may strip documentation.
+options=(!lto docs)
+url='https://github.com/j-stechmann/fzpm'
+license=('GPL-2.0-only')
+depends=('fzf')
+makedepends=('cargo' 'git' 'rust>=1.88')
+optdepends=(
+    'pacman-contrib: rootless update checks for the pacman backend'
+    'paru: AUR backend'
+    'yay: AUR backend'
+    'flatpak: Flatpak backend'
+)
+provides=('fzpm')
+conflicts=('fzpm')
+source=("git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$srcdir/fzpm"
+    printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+    cd "$srcdir/fzpm"
+    cargo build --release --locked
+}
+
+check() {
+    cd "$srcdir/fzpm"
+    cargo test --release --locked --all-targets
+}
+
+package() {
+    cd "$srcdir/fzpm"
+    install -Dm755 target/release/fzpm "$pkgdir/usr/bin/fzpm"
+    install -Dm755 assets/desktop/fzpm-launch "$pkgdir/usr/bin/fzpm-launch"
+    install -Dm644 assets/desktop/fzpm-install.desktop \
+        "$pkgdir/usr/share/applications/fzpm-install.desktop"
+    install -Dm644 assets/desktop/fzpm-update.desktop \
+        "$pkgdir/usr/share/applications/fzpm-update.desktop"
+    install -Dm644 assets/desktop/fzpm-remove.desktop \
+        "$pkgdir/usr/share/applications/fzpm-remove.desktop"
+    install -Dm644 assets/desktop/fzpm.png \
+        "$pkgdir/usr/share/icons/hicolor/512x512/apps/fzpm.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
