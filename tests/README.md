@@ -8,12 +8,21 @@ The suite has four layers, each runnable on its own:
 | End-to-end | `cargo test --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
 | Fuzz regression | `cargo test --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
-| Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers |
+| Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
 
 ## Run everything locally
 
 ```sh
-cargo test --all-targets
+FZPM_FUZZ_SECONDS=600 tests/suite.sh
+```
+
+`tests/suite.sh` runs the formatting, lint and `cargo test --all-targets`
+phases in order, then runs coverage, fuzzing and the Podman matrix
+concurrently (each layer already has its own build tree). It prints a summary
+and exits non-zero if any layer failed; logs go to `target/suite-logs/`. Use
+`FZPM_SUITE_PARALLEL=0` to serialize the layers, or run a single layer:
+
+```sh
 tests/coverage.sh
 tests/fuzz.sh                  # needs cargo-fuzz on a nightly toolchain
 tests/podman/run.sh            # needs podman and network access
@@ -22,7 +31,8 @@ tests/podman/run.sh            # needs podman and network access
 `tests/fuzz.sh` and `tests/podman/run.sh` never install tools on the host.
 The Podman runner builds a statically linked fzpm binary so the same artifact
 runs on older glibc distros; package installs happen only inside the disposable
-containers.
+containers. Both runners execute their targets concurrently and accept a jobs
+cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`).
 
 ## Fuzzing
 

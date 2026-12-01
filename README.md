@@ -499,6 +499,7 @@ tests/
   fuzz_regressions.rs  deterministic random-input regressions (always on)
   fuzz.sh        libFuzzer runner for every untrusted parser
   coverage.sh    LLVM line/region coverage report
+  suite.sh       runs the whole pre-commit gate (heavy layers in parallel)
   podman/        real Arch, Debian, Ubuntu and Fedora container tests
 fuzz/
   fuzz_targets/  one libFuzzer harness per input format
@@ -513,11 +514,18 @@ cache format, preview, confirmation, sudo, JSON output — is backend-agnostic.
 ## Testing
 
 ```sh
+tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman in parallel
 cargo test --all-targets       # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
 ```
+
+`tests/suite.sh` runs the heavy layers concurrently because coverage, fuzzing
+and the Podman matrix use separate build trees; it prints a per-layer summary
+and logs to `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to serialize
+them. `tests/fuzz.sh` and `tests/podman/run.sh` also run their targets
+concurrently and accept `FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` caps.
 
 See `tests/README.md` for the full matrix and prerequisites. The fixture-based
 suite uses temporary pacman databases (gzip, zstd and plain tar archives), fake

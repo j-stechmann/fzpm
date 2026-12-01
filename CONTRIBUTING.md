@@ -62,27 +62,33 @@ one exists.
 ## Run the whole suite before every commit
 
 Every commit must be made with the complete suite passing on your machine.
-Do not rely on CI to discover failures first. Run, in this order:
+Do not rely on CI to discover failures first. Run:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-tests/coverage.sh
-FZPM_FUZZ_SECONDS=600 tests/fuzz.sh
-tests/podman/run.sh
+FZPM_FUZZ_SECONDS=600 tests/suite.sh
 ```
+
+`tests/suite.sh` runs `cargo fmt --check`, `cargo clippy` and
+`cargo test --all-targets` first, then runs coverage, fuzzing and the Podman
+matrix concurrently because each uses its own build tree. A failing layer does
+not stop the others; the summary and the exit code appear once all layers have
+finished, with per-layer logs in `target/suite-logs/`. Set
+`FZPM_SUITE_PARALLEL=0` to run the layers one after another, or
+`FZPM_SUITE_JOBS` to cap concurrency. The individual commands still work when
+you only need one layer.
 
 Notes on the maximum-effort configuration:
 
 - **Podman:** leave `FZPM_PODMAN_DISTROS` unset so all four images run (Arch
   Linux, Debian, Ubuntu and Fedora), and keep `FZPM_PODMAN_LIVE=1` (the
   default) so real install/remove checks execute inside the containers.
-  Per-distro logs are written to `target/podman-logs/`.
+  Distros run concurrently; set `FZPM_PODMAN_JOBS` to cap that. Per-distro
+  logs are written to `target/podman-logs/`.
 - **Fuzzing:** `FZPM_FUZZ_SECONDS=600` runs each libFuzzer target for ten
-  minutes. Targets run concurrently (one per CPU by default); set
-  `FZPM_FUZZ_JOBS` to cap the parallelism. This is the required pre-commit
-  run; a shorter smoke run does not satisfy the gate.
+  minutes. Every target runs in its own process, all at once (one per CPU by
+  default, capped by the number of targets); set `FZPM_FUZZ_JOBS` to reduce
+  that parallelism. This is the required pre-commit run; a shorter smoke run
+  does not satisfy the gate.
 - **Coverage:** `tests/coverage.sh` must complete without errors. Investigate
   any unexplained drop in coverage rather than lowering expectations.
 

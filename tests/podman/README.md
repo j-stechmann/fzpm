@@ -22,9 +22,16 @@ FZPM_PODMAN_LIVE=0 tests/podman/run.sh
 
 # a subset
 FZPM_PODMAN_DISTROS="archlinux:latest fedora:latest" tests/podman/run.sh
+
+# cap how many distros run at once (default: one per CPU)
+FZPM_PODMAN_JOBS=2 tests/podman/run.sh
 ```
 
-Per-distro logs are written to `target/podman-logs/`.
+Distros run concurrently: missing images are pulled with the same bounded
+concurrency, then the containers run in parallel. Per-distro logs are written
+to `target/podman-logs/`, and the summary appears once every distro has
+finished. A failed distro does not stop the others; the runner exits non-zero
+after all of them complete and prints the log tail for each failure.
 
 ## What is checked
 
