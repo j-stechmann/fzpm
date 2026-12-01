@@ -80,8 +80,9 @@ Notes on the maximum-effort configuration:
   default) so real install/remove checks execute inside the containers.
   Per-distro logs are written to `target/podman-logs/`.
 - **Fuzzing:** `FZPM_FUZZ_SECONDS=600` runs each libFuzzer target for ten
-  minutes. This is the required pre-commit run; a shorter smoke run does not
-  satisfy the gate.
+  minutes. Targets run concurrently (one per CPU by default); set
+  `FZPM_FUZZ_JOBS` to cap the parallelism. This is the required pre-commit
+  run; a shorter smoke run does not satisfy the gate.
 - **Coverage:** `tests/coverage.sh` must complete without errors. Investigate
   any unexplained drop in coverage rather than lowering expectations.
 

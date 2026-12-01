@@ -7,7 +7,7 @@ The suite has four layers, each runnable on its own:
 | Unit | `cargo test --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
 | Fuzz regression | `cargo test --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
-| Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format |
+| Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers |
 
 ## Run everything locally
@@ -44,6 +44,11 @@ Run one target longer:
 ```sh
 FZPM_FUZZ_SECONDS=300 FZPM_FUZZ_TARGETS=fuzz_pacman_db tests/fuzz.sh
 ```
+
+Targets run concurrently, one per CPU by default. Set `FZPM_FUZZ_JOBS` to cap
+the number of simultaneous fuzzers, for example `FZPM_FUZZ_JOBS=4`. Each
+target's output goes to `target/fuzz-logs/<target>.log`, and a failure makes
+the script exit non-zero after all running targets finish.
 
 ## Coverage
 
