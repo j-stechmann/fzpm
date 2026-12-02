@@ -1983,8 +1983,9 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
         ("FZPM_NO_SUDO", "1"),
     ];
 
-    // A cache written before the metadata_stale field existed carries the
-    // evidence only in the note.
+    // A snapshot from a build before the metadata_stale field existed can
+    // carry the evidence only in the note; migration must keep it when the
+    // rows are preserved.
     let updates_dir = env.cache.join("v9/updates");
     fs::create_dir_all(updates_dir.join("records")).unwrap();
     fs::write(updates_dir.join("index.tsv"), "").unwrap();
