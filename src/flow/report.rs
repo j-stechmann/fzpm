@@ -41,6 +41,8 @@ pub(super) struct JsonCommand {
     label: String,
     command: String,
     pub(super) success: bool,
+    /// A dry-run command that was planned but not executed.
+    pub(super) planned: bool,
     exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stdout: Option<String>,
@@ -61,10 +63,17 @@ impl JsonCommand {
             label: label.to_string(),
             command,
             success,
+            planned: false,
             exit_code,
             stdout: None,
             stderr: None,
         }
+    }
+
+    pub(super) fn planned(mut self) -> Self {
+        self.planned = true;
+        self.success = false;
+        self
     }
 
     pub(super) fn with_output(mut self, stdout: String, stderr: String) -> Self {

@@ -254,19 +254,6 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
         labels.join(", ")
     ));
 
-    if app.opts.dry_run {
-        for request in requests {
-            let mut argv = request.argv.clone();
-            if request.needs_root && sudo::required(&app.config) {
-                argv.insert(0, "sudo".into());
-                argv.insert(1, "--".into());
-            }
-            app.out
-                .info(format!("==> {}\n$ {}", request.label, render_argv(&argv)));
-        }
-        return;
-    }
-
     let needs_sudo = requests
         .iter()
         .any(|request| request.needs_root && sudo::required(&app.config));

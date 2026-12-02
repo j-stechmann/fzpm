@@ -262,7 +262,9 @@ Pressing `ESC` cancels the picker and prints the corresponding
   input order; it deliberately avoids `length`, which would rank by the whole
   line and push exact names down. The key stays hidden in the second field and
   resolves the package identity. The cache holds one row per package name (or
-  flatpak app ID). Entries from different package managers remain separate.
+  flatpak app ID for available/update views; the installed Flatpak view keeps
+  one row per installed ref so distinct branches remain removable). Entries
+  from different package managers remain separate.
 - Matching is **package-name only** in both the picker and `fzpm search`.
   `neo` finds names containing it; fzf users can still type `^neo` for a prefix
   match, `'neovim` for an exact name or `neovim$` for a suffix.
@@ -347,7 +349,10 @@ Backend details that matter for correctness:
   both pacman and the AUR; the preview shows the source. `fzpm install
   aur:<name>` forces the AUR build with `--aur`. Selected AUR installs and
   updates pass `--refresh` so paru's repository databases are current too.
-- Flatpak stores one row per app ID; it does not choose a remote. The preview
+- Flatpak's available and update views store one row per app ID; the installed
+  view stores one row per installed ref (origin, installation, branch and
+  arch), so two installed branches of the same app remain distinct removal
+  targets. Flatpak does not choose a remote. The preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
   `flatpak install <app>` lets flatpak resolve. System, user and named system
   installations remain distinct; a named installation is addressed with
@@ -393,11 +398,13 @@ $XDG_CACHE_HOME/fzpm/v10/
   generation                 # token bumped after a successful action
 ```
 
-- Index and record files are written atomically (temp file + rename), so a crash
-  never leaves a half-written file behind. Concurrent instances may race on the
-  final snapshot, but each individual file is always complete. `checkupdates`
-  runs are serialized with a cross-process lock, and transient failures are
-  retried briefly, so instances do not fight over the scratch database.
+- Index and record files are written atomically (temp file + rename), a
+  per-mode cross-process lock serializes writers, and `meta.json` records the
+  shard manifest plus index/record digests. A reader therefore either sees a
+  coherent snapshot or rejects it as stale instead of returning a mixed or
+  silently empty list. `checkupdates` runs are serialized with the same kind of
+  lock, and transient failures are retried briefly, so instances do not fight
+  over the scratch database.
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.
@@ -473,8 +480,9 @@ $XDG_CACHE_HOME/fzpm/v10/
 - `cache clear` removes fzpm's version directories, including older formats,
   but only when they carry fzpm's marker or recognizable cache contents. It
   never deletes unrelated files or arbitrary `vN` directories in a shared
-  `FZPM_CACHE_DIR`. `--dry-run cache clear` reports what would be removed
-  without deleting anything.
+  `FZPM_CACHE_DIR`. `--dry-run cache clear` reports that it would clear the
+  cache without deleting anything; it does not enumerate old version
+  directories.
 - Cache version is part of the path (`v10`), so format changes never read
   incompatible files. `meta.json` also records its version and is rejected if
   it does not match.
@@ -495,10 +503,14 @@ fzpm --yes --dry-run update
 fzpm --yes --json remove foo | jq '.success'
 
 # Query the cache from scripts (search matches package names only)
-fzpm search --json neovim | jq -r '.[] | "\(.backend)\t\(.name)\t\(.version)"'
+fzpm search --json --installed neovim | jq -r '.[] | "\(.backend)\t\(.name)\t\(.version)"'
 fzpm list --updates --json
 fzpm cache info --json
 ```
+
+Available rows may have an empty `version` because the cache stores the
+manager's package list, not a resolved candidate for every name; installed and
+update rows carry the version the manager reported.
 
 - Without `--yes`, a non-interactive session refuses to make changes and exits
   with code 2 instead of hanging on a prompt.
@@ -511,9 +523,10 @@ fzpm cache info --json
   the hidden preview command.
 - `--dry-run` never prompts, never authenticates with sudo, never executes an
   install/update/remove command, never runs a cache refresh, and never deletes
-  a cache. Privileged metadata refresh commands are printed instead of run;
-  `cache clear` reports that nothing was deleted, and explicit refreshes
-  reject the contradictory combination.
+  a cache. `cache clear` reports that nothing was deleted, and explicit
+  refreshes reject the contradictory combination rather than printing
+  privileged commands they will not run. Planned commands in a dry-run JSON
+  result carry `planned: true` and `success: false`.
 - Exit codes: `0` success (also a declined prompt, a genuinely empty fresh
   view, or nothing to do), `1` a backend command failed during an action, a
   `cache refresh` where every enabled backend failed, or `search` found
@@ -542,7 +555,7 @@ Example JSON result:
       "scope": "",
       "status": "available",
       "installed_version": null,
-      "key": "pacman:extra::neovim"
+      "key": "pacman:::neovim"
     }
   ],
   "commands": [

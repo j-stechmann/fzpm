@@ -610,7 +610,7 @@ fn picker_launches_instantly_and_streams_late_results() {
     assert!(
         log.contains("--preview-window=down:50%:wrap")
             && log.contains(
-                "--preview-label=alt-p: toggle preview, alt-j/k: scroll, tab: multi-select"
+                "--preview-label=alt-p: toggle preview, alt-j/k/u/d: scroll, tab: multi-select"
             )
             && log.contains("--preview-label-pos=bottom")
             && log.contains("--bind=alt-p:toggle-preview")

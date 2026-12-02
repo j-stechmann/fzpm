@@ -150,7 +150,9 @@ impl Drop for PickerCleanup {
 }
 
 pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
-    let cached_all = cache::load_index(options.mode);
+    let cached_all = cache::load_coherent(options.mode)
+        .map(|snapshot| snapshot.index)
+        .unwrap_or_default();
     // An explicit `--backend`/FZPM_BACKENDS filter must hide disabled rows
     // here as well as in the preview and action; otherwise selecting one
     // looks like a no-op action. Keep the unfiltered rows for the refresh
@@ -301,7 +303,7 @@ fn picker_command(
         .arg("--tiebreak=begin,index")
         .arg("--preview")
         .arg(&preview_cmd)
-        .arg("--preview-label=alt-p: toggle preview, alt-j/k: scroll, tab: multi-select")
+        .arg("--preview-label=alt-p: toggle preview, alt-j/k/u/d: scroll, tab: multi-select")
         .arg("--preview-label-pos=bottom")
         .arg("--preview-window=down:50%:wrap")
         .arg("--bind=alt-p:toggle-preview")

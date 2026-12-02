@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::model::{BackendStat, Package};
 use crate::util::{cache_root, ensure_parent, fnv1a, now_secs};
 
@@ -65,6 +65,13 @@ pub struct CacheMeta {
     /// partial list.
     #[serde(default)]
     pub shards: Vec<ShardInfo>,
+    /// Canonical digest of the index lines and of the record lines. The byte
+    /// manifest catches truncation; the digests catch same-size corruption and
+    /// an index that no longer describes the records.
+    #[serde(default)]
+    pub index_hash: u64,
+    #[serde(default)]
+    pub records_hash: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -247,14 +254,74 @@ fn is_coherent_unlocked(mode: Mode) -> bool {
     let Some(meta) = load_meta(mode) else {
         return false;
     };
-    if meta.count != load_index(mode).len() {
+    let index = load_index_unlocked(mode);
+    if meta.count != index.len() {
         return false;
     }
     let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
     if backend_total != meta.count {
         return false;
     }
-    shard_manifest_matches(mode, &meta.shards)
+    index_hash(&index) == meta.index_hash && shard_manifest_matches(mode, &meta.shards)
+}
+
+fn index_hash(index: &[IndexEntry]) -> u64 {
+    line_hash(index.iter().map(|entry| entry.line.clone()))
+}
+
+fn records_hash(packages: &[Package]) -> u64 {
+    line_hash(packages.iter().map(Package::record_line))
+}
+
+fn line_hash(lines: impl Iterator<Item = String>) -> u64 {
+    let mut lines: Vec<String> = lines.collect();
+    lines.sort_unstable();
+    fnv1a(&lines.join("\n"))
+}
+
+fn parts_are_coherent(
+    mode: Mode,
+    meta: &CacheMeta,
+    index: &[IndexEntry],
+    packages: &[Package],
+) -> bool {
+    if meta.count != index.len() || packages.len() != meta.count {
+        return false;
+    }
+    let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
+    if backend_total != meta.count {
+        return false;
+    }
+    if index_hash(index) != meta.index_hash || records_hash(packages) != meta.records_hash {
+        return false;
+    }
+    let index_keys: HashSet<&str> = index.iter().map(|entry| entry.key.as_str()).collect();
+    let package_keys: HashSet<&str> = packages.iter().map(|pkg| pkg.key.as_str()).collect();
+    index_keys == package_keys && shard_manifest_matches(mode, &meta.shards)
+}
+
+/// A validated snapshot read under one shared lock.
+pub struct CoherentSnapshot {
+    pub meta: CacheMeta,
+    pub index: Vec<IndexEntry>,
+    pub packages: Vec<Package>,
+}
+
+/// Read and validate the index and records together. Returns `None` for a
+/// missing, partial, corrupt or concurrently changing snapshot.
+pub fn load_coherent(mode: Mode) -> Option<CoherentSnapshot> {
+    let _lock = ModeLock::acquire(mode, false);
+    let meta = load_meta(mode)?;
+    let index = load_index_unlocked(mode);
+    let packages = load_packages_unlocked(mode);
+    if !parts_are_coherent(mode, &meta, &index, &packages) {
+        return None;
+    }
+    Some(CoherentSnapshot {
+        meta,
+        index,
+        packages,
+    })
 }
 
 fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
@@ -290,7 +357,9 @@ fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
 /// freshness rule; the planner itself only uses rows from the backends it
 /// handles.
 pub(crate) fn cached_updates() -> Vec<Package> {
-    let mut packages = load_packages(Mode::Updates);
+    let mut packages = load_coherent(Mode::Updates)
+        .map(|snapshot| snapshot.packages)
+        .unwrap_or_default();
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     packages
 }
@@ -397,6 +466,10 @@ fn prune_snapshots_in(dir: &Path) {
 }
 
 pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
+    load_index_unlocked(mode)
+}
+
+fn load_index_unlocked(mode: Mode) -> Vec<IndexEntry> {
     let path = index_path(mode);
     let Ok(file) = File::open(&path) else {
         return Vec::new();
@@ -475,9 +548,19 @@ fn write_cache_at_locked(
     let mut stats = stats.to_vec();
     normalize_stats(&packages, &mut stats, &previous);
     mark_cache_root()?;
+    let index_digest = line_hash(packages.iter().map(|pkg| pkg.index_line()));
+    let records_digest = line_hash(packages.iter().map(|pkg| pkg.record_line()));
     let shards = write_records(mode, &packages)?;
     write_index(mode, &packages)?;
-    write_meta(mode, packages.len(), &stats, generation, &shards)?;
+    write_meta(
+        mode,
+        packages.len(),
+        &stats,
+        generation,
+        &shards,
+        index_digest,
+        records_digest,
+    )?;
     Ok(packages.len())
 }
 
@@ -601,6 +684,8 @@ fn write_meta(
     stats: &[BackendStat],
     generation: &str,
     shards: &[ShardInfo],
+    index_hash: u64,
+    records_hash: u64,
 ) -> Result<()> {
     let meta = CacheMeta {
         version: CACHE_VERSION,
@@ -610,6 +695,8 @@ fn write_meta(
         generation: generation.to_string(),
         backends: stats.to_vec(),
         shards: shards.to_vec(),
+        index_hash,
+        records_hash,
     };
     let dir = mode_dir(mode);
     let meta_tmp = dir.join(format!(".meta.json.{}.tmp", std::process::id()));
@@ -731,12 +818,13 @@ pub struct UpdateSnapshot {
 /// lock so the table and its warnings describe the same snapshot.
 pub fn load_update_snapshot() -> Option<UpdateSnapshot> {
     let _lock = ModeLock::acquire(Mode::Updates, false);
-    if !is_coherent_unlocked(Mode::Updates) {
+    let meta = load_meta(Mode::Updates)?;
+    let index = load_index_unlocked(Mode::Updates);
+    let mut packages = load_packages_unlocked(Mode::Updates);
+    if !parts_are_coherent(Mode::Updates, &meta, &index, &packages) {
         return None;
     }
-    let meta = load_meta(Mode::Updates)?;
     let generation = generation();
-    let mut packages = load_packages_unlocked(Mode::Updates);
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     Some(UpdateSnapshot {
         meta,
@@ -835,44 +923,65 @@ pub fn clear() -> Result<()> {
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
-            if !looks_like_cache_dir(&path) {
-                continue;
-            }
-            fs::remove_dir_all(path)?;
-        } else if name == format!("v{CACHE_VERSION}") {
-            // A stray file at the current version path is fzpm's own failed
-            // cache root; older version-shaped files are left alone.
-            fs::remove_file(path)?;
+        if !path.is_dir() || !looks_like_cache_dir(&path) {
+            continue;
         }
+        fs::remove_dir_all(&path).map_err(|err| {
+            AppError::new(format!(
+                "cannot clear {}: {err}; check permissions and retry",
+                path.display()
+            ))
+        })?;
     }
     Ok(())
 }
 
+/// Whether a version-shaped directory is recognizably fzpm's.
+///
+/// Generic child names such as `available` are not enough: a shared
+/// `FZPM_CACHE_DIR` could contain unrelated data with those names. Require the
+/// marker written by current versions or a `meta.json` with a numeric version
+/// and one of fzpm's modes.
 fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;
     }
-    if [
-        "generation",
-        "available",
-        "installed",
-        "updates",
-        "pacman-sync",
-    ]
-    .iter()
-    .any(|name| path.join(name).exists())
-    {
-        return true;
-    }
-    fs::read_dir(path)
-        .map(|entries| {
-            entries.flatten().any(|entry| {
-                let name = entry.file_name().to_string_lossy().to_string();
-                name.starts_with("session-") || name.starts_with("snapshot-")
-            })
-        })
-        .unwrap_or(false)
+    Mode::all()
+        .iter()
+        .any(|mode| mode_meta_is_valid(&path.join(mode.name()).join("meta.json"), mode))
+        || root_meta_is_valid(&path.join("meta.json"))
+}
+
+fn mode_meta_is_valid(path: &Path, mode: &Mode) -> bool {
+    let Ok(data) = fs::read(path) else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return false;
+    };
+    meta.get("version")
+        .and_then(serde_json::Value::as_u64)
+        .is_some()
+        && meta
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value == mode.name())
+}
+
+fn root_meta_is_valid(path: &Path) -> bool {
+    let Ok(data) = fs::read(path) else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return false;
+    };
+    meta.get("version")
+        .and_then(serde_json::Value::as_u64)
+        .is_some()
+        && meta
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|mode| Mode::all().iter().any(|known| known.name() == mode))
 }
 
 #[cfg(test)]

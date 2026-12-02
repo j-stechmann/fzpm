@@ -580,9 +580,14 @@ impl Manager {
             } else if subset.is_empty() {
                 continue;
             }
-            let mut produced = backend
-                .plans(action, &subset, all)
-                .map_err(|e| AppError::new(format!("{}: {}", id, e)))?;
+            let mut produced = backend.plans(action, &subset, all).map_err(|e| {
+                let already_named = e.starts_with(id.as_str()) || e.starts_with(id.label());
+                AppError::new(if already_named {
+                    e
+                } else {
+                    format!("{}: {}", id, e)
+                })
+            })?;
             plans.append(&mut produced);
         }
         Ok(plans)
@@ -609,14 +614,30 @@ pub(crate) fn run_text(program: &str, args: &[&str]) -> std::result::Result<Stri
     let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     let output = run_capture(program, &owned).map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(format!(
-            "{} {} failed: {}",
+        return Err(command_failure(
             program,
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
+            args,
+            &output.status,
+            &output.stderr,
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// A failure message that always names the command and its status, even when
+/// the manager wrote nothing to stderr.
+pub(crate) fn command_failure(
+    program: &str,
+    args: &[&str],
+    status: &std::process::ExitStatus,
+    stderr: &[u8],
+) -> String {
+    let detail = String::from_utf8_lossy(stderr).trim().to_string();
+    if detail.is_empty() {
+        format!("{program} {} failed ({status})", args.join(" "))
+    } else {
+        format!("{program} {} failed: {detail}", args.join(" "))
+    }
 }
 
 /// Sorted, de-duplicated package names for a backend plan.

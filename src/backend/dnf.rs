@@ -128,10 +128,11 @@ impl Dnf {
         });
         let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() && output.status.code() != Some(100) {
-            return Err(format!(
-                "{} check-update failed: {}",
-                self.cfg.dnf_cmd,
-                String::from_utf8_lossy(&output.stderr).trim()
+            return Err(super::command_failure(
+                &self.cfg.dnf_cmd,
+                &["check-update"],
+                &output.status,
+                &output.stderr,
             ));
         }
         let packages = parse_update_rows(&String::from_utf8_lossy(&output.stdout), &installed);

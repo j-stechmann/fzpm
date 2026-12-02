@@ -461,7 +461,7 @@ check_list_row "picker lists cached packages" /tmp/fzpm-visual-screen.txt "$firs
 check_not_contains "picker hides the first internal package key" /tmp/fzpm-visual-screen.txt "$available_key"
 check_not_contains "picker hides backend key prefixes" /tmp/fzpm-visual-screen.txt "$MANAGER:"
 check_contains "picker shows the key-hint label at the bottom" /tmp/fzpm-visual-screen.txt \
-    "alt-p: toggle preview, alt-j/k: scroll, tab: multi-select"
+    "alt-p: toggle preview, alt-j/k/u/d: scroll, tab: multi-select"
 check_matches "picker preview shows the manager's own stanza" /tmp/fzpm-visual-screen.txt "$PREVIEW_RE"
 
 preview_line="$(line_of "$PREVIEW_RE" /tmp/fzpm-visual-screen.txt)"

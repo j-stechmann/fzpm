@@ -73,6 +73,19 @@ fn json_requested() -> bool {
 /// text (which can mention the hidden preview command) is left to the human
 /// path and is not placed in the machine-readable field.
 fn clap_error_message(err: &clap::Error) -> String {
+    if matches!(
+        err.kind(),
+        clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        let cache = std::env::args_os()
+            .skip(1)
+            .any(|arg| arg == std::ffi::OsStr::new("cache"));
+        return if cache {
+            "`fzpm cache` requires a subcommand: refresh, info, clear or path".to_string()
+        } else {
+            "a subcommand is required; run `fzpm --help` for usage".to_string()
+        };
+    }
     err.to_string()
         .lines()
         .find(|line| !line.trim().is_empty())
@@ -188,6 +201,10 @@ fn apply_backend_filter(values: &[String], config: &mut Config) -> Result<()> {
     }
     let mut ids = Vec::new();
     for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
         match BackendId::parse(value).filter(|id| id.is_builtin()) {
             Some(id) => ids.push(id),
             None => {
@@ -226,7 +243,11 @@ fn search_kind(installed: bool, updates: bool) -> Result<ListKind> {
 fn cache_modes(values: &[String]) -> Result<Vec<Mode>> {
     let mut modes = Vec::new();
     for value in values {
-        match value.as_str() {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match value {
             "all" => modes.extend(Mode::all()),
             "available" | "install" => modes.push(Mode::Available),
             "installed" | "remove" => modes.push(Mode::Installed),
@@ -237,6 +258,11 @@ fn cache_modes(values: &[String]) -> Result<Vec<Mode>> {
                 )));
             }
         }
+    }
+    if modes.is_empty() {
+        return Err(AppError::usage(
+            "at least one cache mode is required (available, installed, updates or all)",
+        ));
     }
     modes.sort_by_key(|mode| mode.name());
     modes.dedup_by_key(|mode| mode.name());

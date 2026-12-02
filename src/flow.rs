@@ -67,6 +67,7 @@ impl App {
 pub fn install(app: &App, names: Vec<String>) -> Result<i32> {
     let action = Action::Install;
     let mode = Mode::Available;
+    warn_unavailable_backends(app);
     let packages = if names.is_empty() {
         match pick_packages(app, action, mode)? {
             Some(packages) => packages,
@@ -102,6 +103,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
     let mode = Mode::Updates;
     let all = all_flag || (names.len() == 1 && names[0] == "all");
     let names = if all { Vec::new() } else { names };
+    warn_unavailable_backends(app);
 
     if all {
         if app.manager.ids().is_empty() {
@@ -109,7 +111,6 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
             ));
         }
-        warn_unavailable_backends(app);
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
         let UpdateCacheState { packages, notice } = update_cache_state(app);
@@ -148,6 +149,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
 pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
     let action = Action::Remove;
     let mode = Mode::Installed;
+    warn_unavailable_backends(app);
     let packages = if names.is_empty() {
         match pick_packages(app, action, mode)? {
             Some(packages) => packages,
@@ -197,7 +199,10 @@ pub(super) fn warn_unavailable_backends(app: &App) {
 /// with rows only from disabled or unavailable backends is not usable for a
 /// different view even though the file exists.
 fn cache_is_usable(app: &App, mode: Mode) -> bool {
-    cache::is_coherent(mode)
+    // Use the deep snapshot read here: a same-size corrupt record must trigger
+    // a rebuild rather than being validated cheaply and then failing the later
+    // checked read forever.
+    cache::load_coherent(mode).is_some()
         && (!visible_index(app, mode).is_empty() || app.manager.cache_has_backends(mode))
 }
 
@@ -309,6 +314,11 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
     if app.opts.dry_run {
         // A dry run must not execute package-manager queries or rewrite the
         // cache; use what is already there, or explain that it is missing.
+        if mode == Mode::Updates && visible_empty && !app.opts.no_refresh {
+            return Err(AppError::usage(
+                "the cached update view is empty and --dry-run does not refresh it; run `fzpm cache refresh --mode updates` first",
+            ));
+        }
         return if usable {
             Ok(false)
         } else {
@@ -363,6 +373,19 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
     for error in &outcome.errors {
         app.out.warn(error);
     }
+    if !visible_index(app, mode).is_empty() {
+        if app.manager.is_stale(mode) {
+            app.out.warn(format!(
+                "the {} cache is stale; the shown rows may be outdated and will be retried",
+                mode.name()
+            ));
+        } else if app.manager.metadata_is_stale(mode) {
+            app.out.warn(format!(
+                "the {} cache used metadata that was not refreshed successfully; the shown rows may be incomplete",
+                mode.name()
+            ));
+        }
+    }
     if options.refresh && !outcome.cache_written {
         app.out
             .warn("the cache refresh did not finish; the previous cache will be reused");
@@ -411,6 +434,7 @@ fn print_cancelled(app: &App, action: Action) -> Result<()> {
     };
     app.out.info(message);
     let mut result = JsonResult::for_action(action, &[], false);
+    result.dry_run = app.opts.dry_run;
     result.message = Some(message.to_string());
     result.exit_code = 130;
     app.out.print_json(&result)?;
@@ -436,6 +460,9 @@ struct UpdateCacheNotice {
     metadata_stale: bool,
     /// An enabled backend has no current error-free statistic.
     incomplete: bool,
+    /// The update cache exists but is not a coherent snapshot, so its table is
+    /// hidden until the full upgrade or a refresh rebuilds it.
+    unusable: bool,
 }
 
 /// Cached update rows limited to the backends the current invocation allows.
@@ -449,7 +476,10 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
     let Some(snapshot) = cache::load_update_snapshot() else {
         return UpdateCacheState {
             packages: Vec::new(),
-            notice: UpdateCacheNotice::default(),
+            notice: UpdateCacheNotice {
+                unusable: cache::has_index(Mode::Updates),
+                ..UpdateCacheNotice::default()
+            },
         };
     };
     let meta = snapshot.meta;
@@ -491,6 +521,7 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             stale,
             metadata_stale,
             incomplete,
+            unusable: false,
         },
     }
 }
@@ -857,7 +888,11 @@ fn describe_selection(
         ));
     }
     if all && let Some(notice) = update_notice {
-        if notice.stale {
+        if notice.unusable {
+            app.out.warn(
+                "The cached update list is unusable or incomplete; the full upgrade refreshes metadata itself.",
+            );
+        } else if notice.stale {
             app.out.warn(
                 "The cached update list is stale because a package action changed the system since it was built; the full upgrade refreshes metadata itself.",
             );
@@ -889,13 +924,9 @@ fn finish_dry_run(
         let argv = sudo::final_argv(&app.config, plan);
         let rendered = render_argv(&argv);
         app.out.info(format!("==> {}\n$ {}", plan.label, rendered));
-        commands.push(JsonCommand::new(
-            plan.backend.as_str(),
-            &plan.label,
-            rendered,
-            true,
-            None,
-        ));
+        commands.push(
+            JsonCommand::new(plan.backend.as_str(), &plan.label, rendered, true, None).planned(),
+        );
     }
     let mut result = JsonResult::for_action(action, packages, all);
     result.accepted = true;

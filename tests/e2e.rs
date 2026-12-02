@@ -311,8 +311,15 @@ fn cache_info_clear_and_refresh_modes() {
     // A real older cache has recognizable contents; an unrelated v-shaped
     // directory in a shared FZPM_CACHE_DIR must survive.
     fs::create_dir_all(env.cache.join("v8/available")).unwrap();
+    fs::write(
+        env.cache.join("v8/available/meta.json"),
+        br#"{"version":8,"mode":"available","updated_at":1,"count":0,"generation":"","backends":[]}"#,
+    )
+    .unwrap();
     fs::create_dir_all(env.cache.join("v1/unrelated")).unwrap();
     fs::write(env.cache.join("v1/unrelated/data"), b"unrelated").unwrap();
+    fs::create_dir_all(env.cache.join("v1/available")).unwrap();
+    fs::write(env.cache.join("v1/available/data"), b"unrelated").unwrap();
     fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
 
     let dry = env.run(&["--dry-run", "--json", "cache", "clear"]);
@@ -343,6 +350,8 @@ fn cache_info_clear_and_refresh_modes() {
         "cache clear must not delete unrelated files in an overridden cache root"
     );
 
+    // A regular file named like the current version is not fzpm's cache.
+    fs::write(env.cache.join("v10"), b"unrelated").unwrap();
     let cleared_json = env.run(&["--json", "cache", "clear"]);
     assert_success(&cleared_json);
     let json = json_array(&cleared_json);
@@ -351,6 +360,10 @@ fn cache_info_clear_and_refresh_modes() {
         json["path"],
         env.cache.join("v10").to_str().unwrap(),
         "{json}"
+    );
+    assert!(
+        env.cache.join("v10").is_file(),
+        "cache clear deleted an unrelated file named v10"
     );
 
     let info = env.run(&["cache", "info", "--json"]);
@@ -5040,6 +5053,14 @@ fn corrupt_record_shards_are_not_trusted() {
     assert_eq!(available["stale"], true, "{available}");
     assert_eq!(available["missing"], false, "{available}");
 
+    let human = env.run(&["cache", "info"]);
+    assert_success(&human);
+    assert!(
+        stdout(&human).contains("[incoherent]"),
+        "an incoherent cache must be labelled as such:\n{}",
+        stdout(&human)
+    );
+
     let no_refresh = env.run(&["--no-refresh", "list", "--available", "--json"]);
     assert_eq!(
         no_refresh.status.code(),
@@ -5048,6 +5069,31 @@ fn corrupt_record_shards_are_not_trusted() {
         stderr(&no_refresh)
     );
 
+    let rebuilt = env.run(&["list", "--available", "--json"]);
+    assert_success(&rebuilt);
+    let names: Vec<String> = json_array(&rebuilt)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|name| name == "foo"), "{names:?}");
+
+    // A same-size edit (invalid UTF-8 in this case) must also invalidate the
+    // records digest, not just a deleted or truncated shard.
+    let shard = fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .expect("a rebuilt record shard");
+    let mut bytes = fs::read(&shard).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] = 0xff;
+    fs::write(&shard, bytes).unwrap();
+
+    let no_refresh = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_eq!(no_refresh.status.code(), Some(2), "{}", stderr(&no_refresh));
     let rebuilt = env.run(&["list", "--available", "--json"]);
     assert_success(&rebuilt);
     let names: Vec<String> = json_array(&rebuilt)
@@ -5284,4 +5330,194 @@ fn declined_json_result_is_a_successful_no_op() {
     assert_eq!(json["success"], true, "{json}");
     assert_eq!(json["exit_code"], 0, "{json}");
     assert_eq!(json["message"], "Update declined. Nothing was changed.");
+}
+
+#[test]
+fn missing_cache_subcommand_is_named_in_json() {
+    let env = TestEnv::new();
+    let output = env.run(&["--json", "cache"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let json = json_array(&output);
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("requires a subcommand")),
+        "{json}"
+    );
+}
+
+#[test]
+fn cache_info_for_an_unavailable_backend_is_not_a_fresh_empty_view() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak",
+        "#!/bin/sh\ncase \"$1\" in\n  remote-ls) printf 'org.example.App\\tExample\\t1.0\\tflathub\\tstable\\tx86_64\\n' ;;\n  list) printf 'org.example.App\\tExample\\t1.0\\tflathub\\tuser\\tstable\\tx86_64\\n' ;;\nesac\nexit 0\n",
+    );
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+        ],
+    );
+    assert_success(&primed);
+
+    let missing = env.dir.path().join("missing-apt");
+    let output = env.run_with_env(
+        &["--backend", "apt", "--json", "cache", "info"],
+        &[
+            ("FZPM_APT_GET", missing.to_str().unwrap()),
+            ("FZPM_APT_LIST", missing.to_str().unwrap()),
+            ("FZPM_APT_LISTS", missing.to_str().unwrap()),
+            ("FZPM_DPKG_STATUS", missing.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+    let json = json_array(&output);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["missing"], true, "{available}");
+    assert_eq!(available["stale"], true, "{available}");
+    assert_eq!(available["count"], 0, "{available}");
+    assert_eq!(
+        available["updated_at"],
+        serde_json::Value::Null,
+        "{available}"
+    );
+    assert!(
+        available["backends"].as_array().unwrap().is_empty(),
+        "{available}"
+    );
+    assert!(
+        stderr(&output).contains("apt backend was requested but is not available"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn picker_warns_when_a_non_empty_view_is_stale() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("0");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let primed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&primed);
+
+    // The next rootless refresh cannot produce a fresh scratch database, so
+    // the picker's non-empty list is stale even though it still has rows.
+    env.script(
+        "checkupdates",
+        "#!/bin/sh\necho 'checkupdates offline' >&2\nexit 7\n",
+    );
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
+    let picker = env.run_with_env(&["update"], &[("FZPM_FZF_CMD", fzf.to_str().unwrap())]);
+    assert_eq!(picker.status.code(), Some(130), "{}", stderr(&picker));
+    assert!(
+        stderr(&picker).contains("metadata that was not refreshed"),
+        "a stale non-empty picker view must warn:\n{}",
+        stderr(&picker)
+    );
+}
+
+#[test]
+fn flatpak_ignored_columns_without_a_header_fail_closed() {
+    let env = TestEnv::new();
+    // The compatibility response ignores --columns, prints no header (as when
+    // stdout is a pipe), and has no JSON support. The default remote-ls order
+    // must not be mistaken for the requested columns.
+    let flatpak = env.script(
+        "flatpak-columns-ignored",
+        "#!/bin/sh\ncase \"$1\" in\n  remote-ls) printf 'Jan\\tai.jan.Jan\\t0.8.8\\tstable\\tx86_64\\tflathub\\n' ;;\nesac\nexit 0\n",
+    );
+    let output = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("do not match the requested columns"),
+        "a misparsed column layout must not become a fresh list:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn cache_modes_and_backend_lists_ignore_empty_and_space_padded_parts() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let output = env.run(&[
+        "cache",
+        "refresh",
+        "--mode",
+        " available , updates ",
+        "--json",
+    ]);
+    assert_success(&output);
+    let output = env.run(&["--backend", " pacman , ", "cache", "path"]);
+    assert_success(&output);
+}
+
+#[test]
+fn dry_run_json_commands_are_marked_as_planned() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let output = env.run(&["--yes", "--json", "--dry-run", "install", "foo"]);
+    assert_success(&output);
+    let json = json_array(&output);
+    let command = &json["commands"][0];
+    assert_eq!(command["planned"], true, "{json}");
+    assert_eq!(command["success"], false, "{json}");
+}
+
+#[test]
+fn dry_run_cancellation_keeps_the_dry_run_flag() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nexit 130\n");
+    let output = env.run_with_env(
+        &["--dry-run", "--json", "install"],
+        &[("FZPM_FZF_CMD", fzf.to_str().unwrap())],
+    );
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let json = json_array(&output);
+    assert_eq!(json["dry_run"], true, "{json}");
+    assert_eq!(json["exit_code"], 130, "{json}");
+}
+
+#[test]
+fn dry_run_empty_update_view_is_not_reported_as_no_updates() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("2");
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    let primed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&primed);
+
+    let output = env.run(&["--dry-run", "--json", "update"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("--dry-run does not refresh"),
+        "a dry run must not claim a stale empty view is current:\n{err}"
+    );
+    assert!(
+        !stdout(&output).contains("No updates available."),
+        "stdout: {}",
+        stdout(&output)
+    );
 }

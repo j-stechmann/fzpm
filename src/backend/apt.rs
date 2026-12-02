@@ -70,7 +70,7 @@ impl Apt {
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(command_failure(
+            return Err(super::command_failure(
                 &self.cfg.apt_list,
                 &["list"],
                 &output.status,
@@ -228,7 +228,7 @@ impl Apt {
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(command_failure(
+            return Err(super::command_failure(
                 &self.cfg.apt_list,
                 &["list", "--upgradable"],
                 &output.status,
@@ -372,20 +372,6 @@ impl Backend for Apt {
             argv: vec![self.cfg.apt_get.clone(), "update".into()],
             needs_root: true,
         })
-    }
-}
-
-fn command_failure(
-    program: &str,
-    args: &[&str],
-    status: &std::process::ExitStatus,
-    stderr: &[u8],
-) -> String {
-    let detail = String::from_utf8_lossy(stderr).trim().to_string();
-    if detail.is_empty() {
-        format!("{program} {} failed ({status})", args.join(" "))
-    } else {
-        detail
     }
 }
 

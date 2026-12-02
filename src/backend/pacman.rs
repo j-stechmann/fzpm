@@ -314,10 +314,11 @@ impl Pacman {
         let args = self.with_dbpath(&["-Slq"]);
         let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(format!(
-                "{} -Slq failed: {}",
-                self.cfg.pacman_cmd,
-                String::from_utf8_lossy(&output.stderr).trim()
+            return Err(super::command_failure(
+                &self.cfg.pacman_cmd,
+                &["-Slq"],
+                &output.status,
+                &output.stderr,
             ));
         }
         let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
@@ -379,10 +380,11 @@ impl Pacman {
         let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
         // pacman exits 1 when there are no updates.
         if !output.status.success() && output.status.code() != Some(1) {
-            return Err(format!(
-                "{} -Qu failed: {}",
-                self.cfg.pacman_cmd,
-                String::from_utf8_lossy(&output.stderr).trim()
+            return Err(super::command_failure(
+                &self.cfg.pacman_cmd,
+                &["-Qu"],
+                &output.status,
+                &output.stderr,
             ));
         }
 

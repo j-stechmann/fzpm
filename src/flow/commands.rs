@@ -90,8 +90,16 @@ fn ensure_empty_view_is_current(app: &App, mode: Mode) -> Result<()> {
 
 /// A non-empty view can still be built from metadata that was not refreshed.
 /// Surface it instead of presenting the rows as a complete current answer.
-fn warn_metadata_stale(app: &App, mode: Mode) {
-    if app.manager.metadata_is_stale(mode) && !super::visible_index(app, mode).is_empty() {
+fn warn_stale_view(app: &App, mode: Mode) {
+    if super::visible_index(app, mode).is_empty() {
+        return;
+    }
+    if app.manager.is_stale(mode) {
+        app.out.warn(format!(
+            "the {} cache is stale because a backend did not refresh successfully or the system changed; results may be outdated",
+            mode.name()
+        ));
+    } else if app.manager.metadata_is_stale(mode) {
         app.out.warn(format!(
             "the {} cache used metadata that was not refreshed successfully; results may be incomplete",
             mode.name()
@@ -104,8 +112,15 @@ pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> R
     super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
-    warn_metadata_stale(app, mode);
-    let mut packages: Vec<Package> = cache::load_packages(mode)
+    warn_stale_view(app, mode);
+    let Some(snapshot) = cache::load_coherent(mode) else {
+        return Err(AppError::new(format!(
+            "the {} cache changed or became incomplete while reading it; retry",
+            mode.name()
+        )));
+    };
+    let mut packages: Vec<Package> = snapshot
+        .packages
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
         .collect();
@@ -128,11 +143,18 @@ pub fn search(
     super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
-    warn_metadata_stale(app, mode);
+    warn_stale_view(app, mode);
     // Matching is intentionally name-only: descriptions and repositories are
     // display data, not search keys. This mirrors the interactive picker.
     let needle = query.to_lowercase();
-    let mut matches: Vec<(Package, String)> = cache::load_packages(mode)
+    let Some(snapshot) = cache::load_coherent(mode) else {
+        return Err(AppError::new(format!(
+            "the {} cache changed or became incomplete while reading it; retry",
+            mode.name()
+        )));
+    };
+    let mut matches: Vec<(Package, String)> = snapshot
+        .packages
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
         .filter_map(|pkg| {
@@ -268,7 +290,10 @@ struct ModeInfo {
 }
 
 pub fn cache_info(app: &App) -> Result<i32> {
+    super::warn_unavailable_backends(app);
     let view_filtered = app.manager.config.enabled.is_some();
+    let view_ids = app.manager.ids();
+    let no_view_backend = view_filtered && view_ids.is_empty();
     let mut infos = Vec::new();
     for mode in Mode::all() {
         let meta = cache::load_meta(mode);
@@ -277,24 +302,33 @@ pub fn cache_info(app: &App) -> Result<i32> {
             .map(|meta| meta.backends.clone())
             .unwrap_or_default();
         if view_filtered {
-            let ids = app.manager.ids();
-            backends.retain(|stat| ids.iter().any(|id| id.as_str() == stat.backend));
+            backends.retain(|stat| view_ids.iter().any(|id| id.as_str() == stat.backend));
         }
+        let view_empty = view_filtered && backends.is_empty();
         let count = if view_filtered {
             backends.iter().map(|stat| stat.count).sum()
         } else {
             meta.as_ref().map(|meta| meta.count).unwrap_or(0)
         };
+        let updated_at = if view_empty {
+            None
+        } else {
+            meta.as_ref().map(|meta| meta.updated_at)
+        };
         infos.push(ModeInfo {
             mode: mode.name().to_string(),
             count,
-            updated_at: meta.as_ref().map(|meta| meta.updated_at),
-            updated: meta.as_ref().map(|meta| format_timestamp(meta.updated_at)),
-            age_seconds: cache::cache_age_seconds(mode),
-            stale: app.manager.is_stale(mode),
+            updated_at,
+            updated: updated_at.map(format_timestamp),
+            age_seconds: if view_empty {
+                None
+            } else {
+                cache::cache_age_seconds(mode)
+            },
+            stale: no_view_backend || app.manager.is_stale(mode),
             metadata_stale: app.manager.metadata_is_stale(mode),
-            coherent: cache::is_coherent(mode),
-            missing: !cache::has_index(mode),
+            coherent: cache::load_coherent(mode).is_some(),
+            missing: !cache::has_index(mode) || view_empty,
             backends,
         });
     }
@@ -310,12 +344,12 @@ pub fn cache_info(app: &App) -> Result<i32> {
         };
         let marker = if info.missing {
             "  [missing]"
+        } else if !info.coherent {
+            "  [incoherent]"
         } else if info.stale {
             "  [stale]"
         } else if info.metadata_stale {
             "  [stale metadata]"
-        } else if !info.coherent {
-            "  [incoherent]"
         } else {
             ""
         };
