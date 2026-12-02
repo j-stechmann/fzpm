@@ -784,7 +784,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     assert_success(&all);
     assert!(stdout(&all).contains("ALL — update everything"));
     assert!(
-        stdout(&all).contains("The following commands run non-interactively after you confirm"),
+        stdout(&all).contains("The following non-interactive commands make up the full upgrade"),
         "{}",
         stdout(&all)
     );
@@ -797,6 +797,20 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
         !stdout(&all).contains("flatpak"),
         "the ALL card must not advertise an undetected backend:\n{}",
         stdout(&all)
+    );
+
+    // The card and the action share `sudo::final_argv`, so a plan that needs
+    // root must show the wrapper as well as the credentials explanation.
+    let sudo_card = env.run_with_env(&["__preview", "__all__"], &[("FZPM_NO_SUDO", "")]);
+    assert_success(&sudo_card);
+    let sudo_text = stdout(&sudo_card);
+    assert!(
+        sudo_text.contains("sudo -- ") && sudo_text.contains("pacman -Syu --noconfirm"),
+        "the ALL card must show the executed sudo wrapper:\n{sudo_text}"
+    );
+    assert!(
+        sudo_text.contains("A real run asks for administrator credentials once when needed."),
+        "the ALL card must explain the credentials prompt:\n{sudo_text}"
     );
 
     // An enabled-but-unavailable backend must be excluded by detection, not
@@ -2690,6 +2704,38 @@ fn stale_update_refresh_with_a_failed_backend_stays_stale() {
     assert_eq!(
         updates["stale"], true,
         "a failed backend on a stale update snapshot must leave it stale: {json}"
+    );
+}
+
+#[test]
+fn full_upgrade_warns_when_the_cached_update_list_is_stale() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+
+    // A successful action invalidates the update rows, so the table must be
+    // empty; silently showing "No cached updates" would hide that the cache
+    // still has rows that are merely stale.
+    let bumped = env.run(&["--yes", "install", "pacman:foo"]);
+    assert_success(&bumped);
+    let dry = env.run(&["--yes", "--dry-run", "update", "--all"]);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("No cached updates"),
+        "the stale rows must not be presented as current:\n{text}"
+    );
+    assert!(
+        !text.contains("1.0 → 1.1"),
+        "the stale update table must not be shown:\n{text}"
+    );
+    assert!(
+        stderr(&dry).contains("stale"),
+        "the full upgrade must explain why the cached rows are missing:\n{}",
+        stderr(&dry)
     );
 }
 

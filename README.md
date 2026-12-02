@@ -408,7 +408,7 @@ $XDG_CACHE_HOME/fzpm/v8/
   the preserved backends makes the cache stale, so its old rows are rebuilt
   before they are trusted again. A full-upgrade table still shows known rows
   from backends that refreshed successfully and warns when the list is
-  incomplete.
+  incomplete or was invalidated by a later action.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
 - A successful install/update/remove bumps a cache generation. Existing

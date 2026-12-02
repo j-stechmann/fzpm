@@ -324,6 +324,14 @@ fn update_cache_incomplete(app: &App) -> bool {
     })
 }
 
+/// Whether the cached update rows were hidden because an action changed the
+/// system after they were written. A snapshot with no rows has nothing to
+/// hide, so it does not warn.
+fn cached_update_generation_is_stale() -> bool {
+    cache::load_meta(Mode::Updates)
+        .is_some_and(|meta| meta.count > 0 && meta.generation != cache::generation())
+}
+
 /// Cache index rows limited to the backends the current invocation handles.
 fn visible_index(app: &App, mode: Mode) -> Vec<cache::IndexEntry> {
     cache::load_index(mode)
@@ -646,10 +654,16 @@ fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool
             count_label(packages.len(), "available update", "available updates")
         ));
     }
-    if all && update_cache_incomplete(app) {
-        app.out.warn(
-            "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
-        );
+    if all {
+        if cached_update_generation_is_stale() {
+            app.out.warn(
+                "The cached update list is stale because a package action changed the system since it was built; the full upgrade refreshes metadata itself.",
+            );
+        } else if update_cache_incomplete(app) {
+            app.out.warn(
+                "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
+            );
+        }
     }
     if !packages.is_empty() {
         app.out.info(picker::selection_table(packages));

@@ -129,7 +129,7 @@ fn all_card_text(manager: &Manager) -> String {
     let _ = writeln!(text);
     let _ = writeln!(
         text,
-        "Runs each enabled and available backend's full upgrade."
+        "Covers each enabled and available backend's full upgrade."
     );
     let _ = writeln!(text);
     let packages = cache::cached_updates();
@@ -166,7 +166,7 @@ fn all_card_text(manager: &Manager) -> String {
         }
         let _ = writeln!(
             text,
-            "The following commands run non-interactively after you confirm:"
+            "The following non-interactive commands make up the full upgrade:"
         );
         let _ = writeln!(text);
         for plan in &plans {
@@ -177,7 +177,7 @@ fn all_card_text(manager: &Manager) -> String {
             let _ = writeln!(text);
             let _ = writeln!(
                 text,
-                "fzpm asks for administrator credentials once when needed."
+                "A real run asks for administrator credentials once when needed."
             );
         }
     }

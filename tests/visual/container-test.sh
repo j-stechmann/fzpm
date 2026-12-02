@@ -99,6 +99,9 @@ mode_dir="$(fzpm cache path)" ||
 first_name() {
     head -n 1 "$mode_dir/$1/index.tsv" | cut -f 1
 }
+second_name() {
+    sed -n '2p' "$mode_dir/$1/index.tsv" | cut -f 1
+}
 first_key() {
     head -n 1 "$mode_dir/$1/index.tsv" | cut -f 2
 }
@@ -312,6 +315,7 @@ if cache_reports_backend_error updates; then
 fi
 
 first="$(first_name available)"
+second="$(second_name available)"
 installed_first="$(first_name installed)"
 available_key="$(first_key available)"
 installed_key="$(first_key installed)"
@@ -503,6 +507,8 @@ check_contains "confirmation shows the source column" "$ART/install-confirm.txt"
 check_contains "confirmation uses the manager's backend name" "$ART/install-confirm.txt" "$MANAGER"
 check_contains "confirmation includes both selected packages" "$ART/install-confirm.txt" \
     "The following 2 packages will be installed:"
+check_contains "confirmation includes the first selected package" "$ART/install-confirm.txt" "$first"
+check_contains "confirmation includes the second selected package" "$ART/install-confirm.txt" "$second"
 check_contains "confirmation asks before changing the system" "$ART/install-confirm.txt" \
     "Proceed with installation? [y/N]"
 if ! grep -q "$esc\[" "$ART/install-confirm.ansi" 2>/dev/null; then
@@ -590,7 +596,7 @@ check_not_contains "update picker hides the first internal package key" "$ART/up
 check_not_contains "update picker hides backend key prefixes" "$ART/update-initial.txt" "$MANAGER:"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
 check_contains "update picker explains the full upgrade" "$ART/update-initial.txt" \
-    "Runs each enabled and available backend's full upgrade."
+    "Covers each enabled and available backend's full upgrade."
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
@@ -602,8 +608,9 @@ done
 # Tie the captured card to the command the action plans for this same cache
 # instead of trusting the per-distro expectation alone. Compare the complete
 # command sets, not just one direction, so an extra card command fails too.
-# The card and dry run both include the sudo wrapper; normalize it away only to
-# keep the comparison independent of the outer uid.
+# This container pins FZPM_NO_SUDO=1, so the wrapper is normally absent;
+# normalize it anyway to keep the comparison independent of the outer uid.
+# The wrapper itself is covered by the Rust preview regressions.
 normalize_command() {
     sed -E 's/^sudo (--preserve-env=[^ ]+ )?-- //'
 }
@@ -613,7 +620,7 @@ expected_commands="$(printf '%s\n' "$dry" |
     sed -n 's/^\$ //p' |
     normalize_command |
     sort)"
-card_commands="$(sed -n '/The following commands run non-interactively/,/The package list refreshes/p' \
+card_commands="$(sed -n '/The following non-interactive commands/,/The package list refreshes/p' \
     /tmp/fzpm-visual-all-card.txt |
     sed -n 's/^.*│  \{2,\}\(.*[^ ]\) *│$/\1/p' |
     normalize_command |
