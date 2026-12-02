@@ -38,7 +38,7 @@ case "$DISTRO" in
         KNOWN=which
         PREVIEW_RE='Name *:'
         ALL_PRESENT='-Syu --noconfirm'
-        ALL_ABSENT='apt-get'
+        ALL_ABSENT='apt-get dnf flatpak paru'
         say "-- installing fzf, tmux and pacman-contrib with pacman"
         pacman -Sy --noconfirm --needed fzf tmux pacman-contrib >/dev/null 2>&1 ||
             fail "pacman could not install fzf, tmux and pacman-contrib"
@@ -49,7 +49,7 @@ case "$DISTRO" in
         KNOWN=bash
         PREVIEW_RE='Package:'
         ALL_PRESENT='apt-get'
-        ALL_ABSENT='pacman'
+        ALL_ABSENT='pacman paru flatpak dnf'
         say "-- installing fzf and tmux with apt"
         apt-get update -qq >/dev/null 2>&1 || fail "apt-get update"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fzf tmux >/dev/null 2>&1 ||
@@ -60,7 +60,7 @@ case "$DISTRO" in
         KNOWN=bash
         PREVIEW_RE='Name *:'
         ALL_PRESENT='dnf'
-        ALL_ABSENT='pacman'
+        ALL_ABSENT='pacman paru flatpak apt-get'
         say "-- installing fzf and tmux with dnf"
         dnf -q -y install fzf tmux >/dev/null 2>&1 ||
             fail "dnf could not install fzf and tmux"
@@ -85,12 +85,17 @@ export TERM=xterm-256color
 # ---------------------------------------------------------------------------
 # Cache and tmux helpers.
 # ---------------------------------------------------------------------------
-mode_dir="$CACHE/v8"
+mode_dir="$(fzpm cache path)" ||
+    fail "could not resolve the fzpm cache root"
 first_name() {
     head -n 1 "$mode_dir/$1/index.tsv" | cut -f 1
 }
 mode_count() {
-    wc -l <"$mode_dir/$1/index.tsv" | tr -d ' '
+    if [ -f "$mode_dir/$1/index.tsv" ]; then
+        wc -l <"$mode_dir/$1/index.tsv" | tr -d ' '
+    else
+        printf '0'
+    fi
 }
 
 capture() {
@@ -252,7 +257,6 @@ total="$(mode_count available)"
 installed_total="$(mode_count installed)"
 [ "${installed_total:-0}" -gt 0 ] || fail "installed cache is empty"
 updates_total="$(mode_count updates)"
-[ "${updates_total:-0}" -ge 0 ] || fail "updates cache count is invalid"
 pass "caches built: $total available, $installed_total installed, $updates_total updates"
 
 first="$(first_name available)"
@@ -265,7 +269,10 @@ if [ "$updates_total" -eq 0 ]; then
     # update cancellation can still be checked visually.
     rm -rf "$mode_dir/updates"
     cp -a "$mode_dir/available" "$mode_dir/updates"
-    sed -i 's/"mode": "available"/"mode": "updates"/' "$mode_dir/updates/meta.json" || true
+    sed -i 's/"mode"[[:space:]]*:[[:space:]]*"available"/"mode": "updates"/' \
+        "$mode_dir/updates/meta.json"
+    grep -Eq '"mode"[[:space:]]*:[[:space:]]*"updates"' "$mode_dir/updates/meta.json" ||
+        fail "synthetic update cache metadata still describes the available mode"
     updates_total="$total"
     update_source=synthetic
 else
@@ -317,10 +324,12 @@ screen_rows="$(wc -l </tmp/fzpm-visual-screen.txt | tr -d ' ')"
 pass "preview is below the list and the key hints sit on the bottom border"
 
 esc="$(printf '\033')"
-if ! grep -q "$esc\[" "$ART/install-initial.ansi" 2>/dev/null; then
-    fail "the picker did not emit ANSI colors (FZF_DEFAULT_OPTS inheritance)"
+# The inherited option is fg:#ff0000. fzf emits it as 24-bit color on these
+# distros and quantizes to the 256-color palette on terminals without it.
+if ! grep -Eq "${esc}\\[(38;2;255;0;0|38;5;196)m" "$ART/install-initial.ansi" 2>/dev/null; then
+    fail "the picker did not apply the inherited FZF_DEFAULT_OPTS red foreground"
 fi
-pass "picker inherits FZF_DEFAULT_OPTS colors (ANSI escapes present)"
+pass "picker inherits FZF_DEFAULT_OPTS colors (red foreground applied)"
 
 args="$(fzf_args || true)"
 [ -n "$args" ] || fail "could not read the running fzf command line"
@@ -372,6 +381,9 @@ sleep 0.6
 capture install-no-match
 if ! grep -Fq "0/$total" "$ART/install-no-match.txt"; then
     fail "a no-match query did not show 0/$total"
+fi
+if grep -Fq "$first" "$ART/install-no-match.txt"; then
+    fail "a no-match query left $first visible as a stale row"
 fi
 pass "a no-match query shows 0/$total without stale rows"
 tmux send-keys -t "$SESS" C-u
@@ -502,7 +514,9 @@ check_contains "update picker offers the ALL entry" "$ART/update-initial.txt" "A
 check_contains "update picker shows update rows" "$ART/update-initial.txt" "$update_first"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
 check_contains "ALL preview lists this distro's manager" "$ART/update-initial.txt" "$ALL_PRESENT"
-check_not_contains "ALL preview omits managers this distro does not have" "$ART/update-initial.txt" "$ALL_ABSENT"
+for absent in $ALL_ABSENT; do
+    check_not_contains "ALL preview omits undetected backend $absent" "$ART/update-initial.txt" "$absent"
+done
 tmux send-keys -t "$SESS" Up
 if ! wait_for_regex "$PREVIEW_RE" 150; then
     capture update-no-preview

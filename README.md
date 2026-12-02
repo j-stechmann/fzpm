@@ -595,7 +595,7 @@ output — is backend-agnostic.
 ## Testing
 
 ```sh
-tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman/packaging in parallel
+tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman/visual/packaging in parallel
 cargo test --locked --all-targets # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
@@ -605,11 +605,12 @@ tests/packaging.sh             # build/install native packages, build/run Flatpa
 ```
 
 `tests/suite.sh` runs the heavy layers concurrently because coverage, fuzzing,
-the Podman matrix and packaging use separate build trees; it prints a per-layer
-summary and logs to `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to
-serialize them. `tests/fuzz.sh`, `tests/podman/run.sh` and
-`tests/packaging.sh` also run their targets concurrently and accept
-`FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` / `FZPM_PACKAGING_JOBS` caps.
+the Podman matrix, the visual UX matrix and packaging use separate build trees;
+it prints a per-layer summary and logs to `target/suite-logs/`. Set
+`FZPM_SUITE_PARALLEL=0` to serialize them. `tests/fuzz.sh`,
+`tests/podman/run.sh`, `tests/visual/run.sh` and `tests/packaging.sh` also run
+their targets concurrently and accept `FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` /
+`FZPM_VISUAL_JOBS` / `FZPM_PACKAGING_JOBS` caps.
 
 See `tests/README.md` for the full matrix and prerequisites. The fixture-based
 suite uses temporary pacman databases (gzip, zstd and plain tar archives), fake
@@ -626,6 +627,9 @@ The complete suite also includes:
 - a Podman matrix that runs the same statically linked binary on Arch Linux
   (pacman), Debian and Ubuntu (apt), and Fedora (dnf5), including real install
   and removal followed by `pacman -Q` / `dpkg -s` / `rpm -q` checks;
+- a visual UX matrix that drives the real picker through tmux on Arch, Debian
+  sid, Ubuntu 26.10 and Fedora and captures the layout, preview, inherited
+  colors, search, confirmation, cancellation and `ALL` card;
 - a packaging layer that builds and installs the native Arch, AUR `fzpm-git`,
   Debian/Ubuntu and Fedora packages in containers, and builds and runs the
   Flatpak in its sandbox;

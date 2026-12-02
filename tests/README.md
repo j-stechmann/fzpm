@@ -87,6 +87,10 @@ synthesis) is defensive and not covered by design.
 - Add a distro to `tests/podman/run.sh` with
   `FZPM_PODMAN_DISTROS="..."` and teach `tests/podman/container-test.sh` how
   to detect its package manager and preview stanza.
+- Add the same distro to the visual matrix with
+  `FZPM_VISUAL_DISTROS="..."`, teach `tests/visual/container-test.sh` how to
+  install its `fzf`/`tmux` and identify its preview stanza, and keep the matrix
+  in `tests/visual/README.md` in sync.
 - Add a packaging target to `tests/packaging.sh` with
   `FZPM_PACKAGING_TARGETS="..."` and teach the target script how to build and
   install that ecosystem's package. Every new backend and every new package

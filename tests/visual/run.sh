@@ -31,6 +31,10 @@ if ! command -v podman >/dev/null 2>&1; then
 fi
 
 distros="${FZPM_VISUAL_DISTROS:-archlinux:latest debian:sid-slim ubuntu:26.10 fedora:latest}"
+if [ -z "${distros//[[:space:]]/}" ]; then
+    echo "error: FZPM_VISUAL_DISTROS must name at least one image" >&2
+    exit 2
+fi
 target="${FZPM_VISUAL_TARGET_DIR:-$root/target/visual-build}"
 logs="$root/target/visual-logs"
 artifacts_root="$root/target/visual-artifacts"
@@ -53,8 +57,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Start every distro from empty logs and artifacts so a failed or skipped run
+# cannot leave stale captures behind for inspection.
 for image in $distros; do
-    : >"$logs/$(slug_for "$image").log"
+    slug="$(slug_for "$image")"
+    : >"$logs/$slug.log"
+    rm -rf "${artifacts_root:?}/$slug"
 done
 
 echo "==> building a static fzpm binary (works on older glibc distros)"
@@ -106,6 +114,7 @@ for image in $distros; do
     fi
     echo "==> $image (log=$log, artifacts=$artifacts)"
     (
+        # NO_COLOR is deliberately absent: this layer verifies fzf colors.
         if podman run --rm \
             --security-opt label=disable \
             -e FZPM_VISUAL_DISTRO="$image" \
