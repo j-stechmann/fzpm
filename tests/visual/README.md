@@ -81,8 +81,9 @@ The picker runs with `--no-refresh` so captures are deterministic; the live
 refresh and reload paths are covered by the Rust picker tests. The update view
 is synthesized from the available cache only when a fresh container genuinely
 has no updates; this keeps the `ALL` row and update preview layout testable. A
-backend error in the update refresh fails the run instead of being hidden
-behind synthesized rows. The copied snapshot keeps the available-mode names,
+backend error in the update refresh, or in the available cache the synthetic
+rows are copied from, fails the run instead of being hidden behind synthesized
+rows. The copied snapshot keeps the available-mode names,
 statuses, counts and backend statistics, so this layer checks layout, not
 version arrows. `update-source.txt` in the artifact directory records whether
 the run used real or synthetic update rows.

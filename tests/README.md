@@ -88,10 +88,11 @@ synthesis) is defensive and not covered by design.
 - Add a distro to `tests/podman/run.sh` with
   `FZPM_PODMAN_DISTROS="..."` and teach `tests/podman/container-test.sh` how
   to detect its package manager and preview stanza.
-- Add the same distro to the visual matrix with
-  `FZPM_VISUAL_DISTROS="..."`, teach `tests/visual/container-test.sh` how to
-  install its `fzf`/`tmux` and set its `MANAGER`, `KNOWN`, `PREVIEW_RE`,
-  `ALL_PRESENT` and `ALL_ABSENT` case variables, and keep the matrix in
+- Add the same distro to the visual matrix by adding it to the default
+  `distros` list in `tests/visual/run.sh` (`FZPM_VISUAL_DISTROS` is only a
+  one-off override), teach `tests/visual/container-test.sh` how to install its
+  `fzf`/`tmux` and set its `MANAGER`, `KNOWN`, `PREVIEW_RE`, `ALL_PRESENT` and
+  `ALL_ABSENT` case variables, and keep the matrix in
   `tests/visual/README.md` in sync.
 - Add a packaging target to `tests/packaging.sh` with
   `FZPM_PACKAGING_TARGETS="..."` and teach the target script how to build and
@@ -110,8 +111,9 @@ preview toggling, the confirmation table, cancellation exit codes, the update
 written to `target/visual-artifacts/<slug>/` (for example
 `target/visual-artifacts/archlinux_latest/`); see `tests/visual/README.md` for
 the matrix and the slug rule. The update view is synthesized from the
-available view only when a fresh container has no real updates and no backend
-error, so the `ALL` layout is always exercised without masking a failure.
+available view only when a fresh container has no real updates and neither the
+update refresh nor the source available cache reported a backend error, so the
+`ALL` layout is always exercised without masking a failure.
 
 ## Packaging
 

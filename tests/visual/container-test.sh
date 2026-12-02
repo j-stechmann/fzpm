@@ -299,11 +299,15 @@ installed_total="$(mode_count installed)"
 updates_total="$(mode_count updates)"
 pass "caches built: $total available, $installed_total installed, $updates_total updates"
 
+cache_reports_backend_error() {
+    [ -f "$mode_dir/$1/meta.json" ] &&
+        grep -Eq '"error"[[:space:]]*:[[:space:]]*"[^"]' "$mode_dir/$1/meta.json"
+}
+
 # An empty updates cache can mean either "nothing to upgrade" or "a backend
 # failed to refresh". Only the former may be replaced with synthesized rows;
 # otherwise a broken manager would still produce a green visual run.
-if [ -f "$mode_dir/updates/meta.json" ] &&
-    grep -Eq '"error"[[:space:]]*:[[:space:]]*"[^"]' "$mode_dir/updates/meta.json"; then
+if cache_reports_backend_error updates; then
     fail "the update cache refresh reported a backend error; not synthesizing update rows"
 fi
 
@@ -314,6 +318,11 @@ installed_key="$(first_key installed)"
 say "-- first available row: $first ($available_key); first installed row: $installed_first ($installed_key)"
 
 if [ "$updates_total" -eq 0 ]; then
+    # The synthetic rows come from the available cache, so a backend error
+    # there must fail too; otherwise the copied snapshot would hide it.
+    if cache_reports_backend_error available; then
+        fail "the available cache refresh reported a backend error; not synthesizing update rows from it"
+    fi
     # A fresh container often has nothing to upgrade. Copy the real available
     # snapshot into the update mode so the ALL row, update preview and
     # update cancellation can still be checked visually.

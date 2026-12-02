@@ -68,29 +68,30 @@ impl Flatpak {
     ///
     /// A full `flatpak update` also updates runtimes, so deriving the scopes
     /// from applications alone can skip an installation that only contains
-    /// runtimes. Fall back to the application list when the older/fake
-    /// `flatpak list` does not report an installation column.
+    /// runtimes. A failed `flatpak list` is propagated: silently falling back
+    /// after an operational failure would produce a plan that claims to cover
+    /// every installation while skipping some. The application-list fallback
+    /// is only for a successful response that does not contain a usable
+    /// installation column (some fake/older implementations return the full
+    /// tab-separated listing regardless of `--columns`).
     fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
-        if let Ok(output) =
-            super::run_text(&self.cfg.flatpak_cmd, &["list", "--columns=installation"])
-        {
-            let mut scopes = Vec::new();
-            for line in output.lines() {
-                let scope = line.trim();
-                // Application rows in the fallback have tabs; installation
-                // names do not. Named installations are valid Flatpak scope
-                // targets too, not just system/user.
-                if !scope.is_empty()
-                    && scope != "installation"
-                    && !scope.contains('\t')
-                    && !scopes.iter().any(|known| known == scope)
-                {
-                    scopes.push(scope.to_string());
-                }
+        let output = super::run_text(&self.cfg.flatpak_cmd, &["list", "--columns=installation"])?;
+        let mut scopes = Vec::new();
+        for line in output.lines() {
+            let scope = line.trim();
+            // Application rows in the fallback have tabs; installation names
+            // do not. Named installations are valid Flatpak scope targets too,
+            // not just system/user.
+            if !scope.is_empty()
+                && scope != "installation"
+                && !scope.contains('\t')
+                && !scopes.iter().any(|known| known == scope)
+            {
+                scopes.push(scope.to_string());
             }
-            if !scopes.is_empty() {
-                return Ok(scopes);
-            }
+        }
+        if !scopes.is_empty() {
+            return Ok(scopes);
         }
         let mut scopes = Vec::new();
         for app in self.installed_apps()? {
@@ -345,22 +346,12 @@ impl Backend for Flatpak {
         // Group by installation scope. A full upgrade always asks flatpak
         // which installations exist: deriving the scopes from whatever rows
         // happened to be cached makes the plan depend on refresh timing and
-        // can skip a scope that has new metadata. If the listing fails, the
-        // cached rows are still useful evidence of the scopes to try.
+        // can skip a scope that has new metadata or only runtimes. Enumeration
+        // failures are propagated instead of silently narrowing the plan.
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if action == Action::Update && all {
-            match self.installed_scopes() {
-                Ok(scopes) => {
-                    for scope in scopes {
-                        groups.entry(scope).or_default();
-                    }
-                }
-                Err(err) if packages.is_empty() => return Err(err),
-                Err(_) => {
-                    for pkg in packages {
-                        groups.entry(scope_of(pkg).to_string()).or_default();
-                    }
-                }
+            for scope in self.installed_scopes()? {
+                groups.entry(scope).or_default();
             }
         } else if packages.is_empty() {
             return Ok(Vec::new());
@@ -382,7 +373,8 @@ impl Backend for Flatpak {
             } else if scope == "system" {
                 "--system".to_string()
             } else {
-                // Named Flatpak installations are addressed explicitly.
+                // `--installation=NAME` addresses a non-default system-wide
+                // Flatpak installation, so it is not a user installation.
                 format!("--installation={scope}")
             };
             let (label, argv) = match action {
@@ -462,6 +454,8 @@ impl Backend for Flatpak {
                 }
             };
             let mut plan = Plan::new(BackendId::Flatpak, label, argv);
+            // Flatpak only has one user installation; every other scope,
+            // including a named non-default installation, is system-wide.
             if scope != "user" {
                 plan = plan.requiring_root();
             }

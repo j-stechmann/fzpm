@@ -129,8 +129,13 @@ pub fn bump_generation() -> Result<String> {
     Ok(token)
 }
 
-/// A cache with data is stale when it was written under an older generation.
-/// An absent cache is not "stale"; callers check [`has_index`] for that.
+/// Whether the raw snapshot token predates the current generation.
+///
+/// Runtime freshness is view-aware: [`crate::backend::Manager::is_stale`] also
+/// requires every enabled and detected backend to have statistics in the
+/// snapshot, which lets rows from disabled backends be preserved without
+/// keeping the visible cache stale forever. An absent cache is not "stale";
+/// callers check [`has_index`] for that.
 pub fn is_stale(mode: Mode) -> bool {
     if !has_index(mode) {
         return false;
@@ -144,38 +149,63 @@ pub fn is_stale(mode: Mode) -> bool {
 /// Packages from the update cache used to plan a full upgrade.
 ///
 /// Stale rows predate a successful action and may name packages that are
-/// already gone. The action callers show the generic "running a full upgrade"
-/// message instead of an outdated table; the preview caller renders plans
-/// from these rows, while the planner filters each package by the backends it
-/// actually handles.
+/// already gone. Callers that display them must first check the manager-aware
+/// freshness rule; the planner itself only uses rows from the backends it
+/// handles.
 pub(crate) fn cached_updates() -> Vec<Package> {
-    if is_stale(Mode::Updates) {
-        return Vec::new();
-    }
     let mut packages = load_packages(Mode::Updates);
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     packages
 }
 
-/// Keep rows from backends that a filtered refresh did not visit.
+/// Rows preserved while writing a refresh snapshot.
+pub(crate) struct MergedPackages {
+    pub packages: Vec<Package>,
+    /// Rows from a backend that this refresh tried to rebuild but that failed.
+    /// If these are kept from an already-stale snapshot, the written cache
+    /// must stay stale: they were not refreshed. Rows from backends outside the
+    /// refresh's view are preserved too, but the next refresh that enables
+    /// their backend sees that backend's missing statistics and refreshes it
+    /// before trusting them.
+    pub preserved_failed: bool,
+}
+
+/// Merge a fresh snapshot with rows the refresh did not rebuild.
 ///
-/// A `--backend` run only rebuilds the enabled backends, but the cache file
-/// stores one snapshot for the whole mode. Without this merge, writing the
-/// new snapshot would erase the other managers' rows. The caller must keep the
-/// written cache stale when it preserves rows from an already-stale snapshot;
-/// see [`stale_generation`].
-pub(crate) fn merge_unrefreshed(
+/// A `--backend` run only rebuilds the enabled backends, and a backend may be
+/// unavailable or fail, but the cache file stores one snapshot for the whole
+/// mode. Without this merge, writing the new snapshot would erase the other
+/// managers' rows. `keep_failed` controls whether rows from backends that were
+/// visited but failed are retained; `keep_unrefreshed` selects rows from
+/// backends the refresh did not visit at all.
+pub(crate) fn merge_refresh(
     mode: Mode,
-    mut packages: Vec<Package>,
-    keep: impl Fn(&Package) -> bool,
-) -> Vec<Package> {
-    let mut seen: HashSet<String> = packages.iter().map(|pkg| pkg.key.clone()).collect();
-    for old in load_packages(mode) {
-        if keep(&old) && seen.insert(old.key.clone()) {
-            packages.push(old);
+    fresh: Vec<Package>,
+    failed: &HashSet<String>,
+    keep_failed: bool,
+    keep_unrefreshed: impl Fn(&Package) -> bool,
+) -> MergedPackages {
+    let old = load_packages(mode);
+    let mut seen: HashSet<String> = fresh.iter().map(|pkg| pkg.key.clone()).collect();
+    let mut packages = fresh;
+    let mut preserved_failed = false;
+    if keep_failed {
+        for pkg in &old {
+            if failed.contains(pkg.backend.as_str()) && seen.insert(pkg.key.clone()) {
+                packages.push(pkg.clone());
+                preserved_failed = true;
+            }
         }
     }
-    packages
+    for pkg in old {
+        if keep_unrefreshed(&pkg) && seen.insert(pkg.key.clone()) {
+            packages.push(pkg);
+        }
+    }
+    MergedPackages {
+        packages,
+        preserved_failed,
+    }
 }
 
 /// A generation token for a cache that preserved rows from an older snapshot.

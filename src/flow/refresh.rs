@@ -29,7 +29,7 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.
     let generation = cache::generation();
-    let was_stale = cache::is_stale(mode);
+    let was_stale = app.manager.is_stale(mode);
     app.out.info(format!(
         "Building {} cache from {}…",
         mode.name(),
@@ -59,16 +59,29 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
     for error in &result.errors {
         app.out.warn(error);
     }
-    let mut packages = result.packages;
-    let before_merge = packages.len();
-    packages = cache::merge_unrefreshed(mode, packages, |pkg| !app.manager.allows(&pkg.backend));
-    let preserved = packages.len() != before_merge;
-    let write_generation = if was_stale && preserved {
+    let failed: HashSet<String> = result
+        .stats
+        .iter()
+        .filter(|stat| stat.error.is_some())
+        .map(|stat| stat.backend.clone())
+        .collect();
+    // Match the picker writer: keep rows from a failed backend unless this is
+    // a stale update snapshot, whose rows may name packages that are gone.
+    let keep_failed = !failed.is_empty() && !(was_stale && mode == Mode::Updates);
+    let merged = cache::merge_refresh(mode, result.packages, &failed, keep_failed, |pkg| {
+        !app.manager.allows(&pkg.backend)
+    });
+    // Preserved rows from a backend that was not rebuilt only matter to a view
+    // that includes that backend; the metadata records the backend as missing,
+    // so re-enabling it makes the manager treat the cache as stale. Rows from a
+    // backend that failed in this run do belong to the current view, so a stale
+    // snapshot must stay stale.
+    let write_generation = if was_stale && (!failed.is_empty() || merged.preserved_failed) {
         cache::stale_generation(mode)
     } else {
         generation
     };
-    let count = cache::write_cache_at(mode, &packages, &result.stats, &write_generation)?;
+    let count = cache::write_cache_at(mode, &merged.packages, &result.stats, &write_generation)?;
     let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
     app.out.info(format!(
         "Cached {} in {}ms ({}).",
@@ -77,6 +90,15 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
         mode.name()
     ));
     Ok(count)
+}
+
+/// The shared `--no-refresh` error when a mode has no cache for this view.
+pub(super) fn no_cache_error(mode: Mode) -> AppError {
+    AppError::usage(format!(
+        "no cache for the enabled backends in {} mode and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+        mode.name(),
+        mode.name()
+    ))
 }
 
 /// Choose whether an implicit rebuild should offer to escalate.

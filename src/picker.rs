@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::backend::{Config, Manager, RefreshMsg};
+use crate::backend::{Manager, RefreshMsg};
 use crate::cache::{self, Mode};
 use crate::cancel::CancelToken;
 use crate::error::{AppError, Result};
@@ -22,8 +22,6 @@ pub struct PickerOptions {
     pub show_all: bool,
     pub refresh: bool,
     pub refresh_timeout: u64,
-    /// Pre-rendered `ALL` card, produced by the same manager the action uses.
-    pub all_card: Option<String>,
 }
 
 pub struct PickOutcome {
@@ -56,10 +54,9 @@ struct RefreshWriter {
     socket_path: Option<PathBuf>,
     mode: Mode,
     show_all: bool,
-    config: Config,
-    /// Backends this picker actually queried; rows from any other backend are
-    /// preserved in the cache but never shown.
-    detected: HashSet<String>,
+    /// The same manager that built the initial list; its predicate decides
+    /// which refreshed rows are visible.
+    manager: Manager,
     /// Whether the filtered initial list already shows the synthetic ALL row.
     all_initial: bool,
     do_refresh: bool,
@@ -161,7 +158,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .filter(|entry| manager.allows_key(&entry.key))
         .cloned()
         .collect();
-    let cache_was_stale = cache::is_stale(options.mode);
+    let cache_was_stale = manager.is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
     let socket_path = reload_socket();
@@ -222,12 +219,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
             // Only the filtered lines are actually displayed; keeping the
             // disabled ones here would force a reload on every filtered run.
             cached_lines: cached.iter().map(|entry| entry.line.clone()).collect(),
-            config: manager.config.clone(),
-            detected: manager
-                .ids()
-                .iter()
-                .map(|id| id.as_str().to_string())
-                .collect(),
+            manager: manager.clone(),
             session_file,
             snapshot_path,
             socket_path,
@@ -331,10 +323,6 @@ fn picker_command(
             .join(",");
         command.env("FZPM_BACKENDS", value);
     }
-    if let Some(card) = &options.all_card {
-        command.env("FZPM_ALL_CARD", card);
-    }
-
     if let Some(socket) = socket_path {
         command
             .arg(format!("--listen={}", socket.display()))
@@ -466,44 +454,41 @@ fn write_refresh_stream(
         // transient network problem does not wipe their cached data. Do not do
         // that for a stale update cache: its rows predate a successful action
         // and would keep showing updates that are gone.
-        let failed: HashSet<&str> = outcome
+        let failed: HashSet<String> = outcome
             .stats
             .iter()
             .filter(|stat| stat.error.is_some())
-            .map(|stat| stat.backend.as_str())
+            .map(|stat| stat.backend.clone())
             .collect();
         let keep_old =
             !failed.is_empty() && !(context.cache_was_stale && context.mode == Mode::Updates);
-        let mut preserved = false;
-        if keep_old {
-            for old in cache::load_packages(context.mode) {
-                if failed.contains(old.backend.as_str()) {
-                    packages.push(old);
-                    preserved = true;
-                }
-            }
-        }
-        let before_merge = packages.len();
-        packages = cache::merge_unrefreshed(context.mode, packages, |pkg| {
-            !context.config.allows(&pkg.backend) || !context.detected.contains(pkg.backend.as_str())
-        });
-        preserved |= packages.len() != before_merge;
-        let write_generation = if context.cache_was_stale && preserved {
-            cache::stale_generation(context.mode)
-        } else {
-            context.generation.clone()
-        };
+        let merged = cache::merge_refresh(
+            context.mode,
+            std::mem::take(&mut packages),
+            &failed,
+            keep_old,
+            |pkg| !context.manager.allows(&pkg.backend),
+        );
+        let write_generation =
+            if context.cache_was_stale && (!failed.is_empty() || merged.preserved_failed) {
+                cache::stale_generation(context.mode)
+            } else {
+                context.generation.clone()
+            };
         // Rows from disabled or unavailable backends may be kept in the cache,
         // but they must not enter the list fzf reloads.
-        let visible: Vec<Package> = packages
+        let visible: Vec<Package> = merged
+            .packages
             .iter()
-            .filter(|pkg| {
-                context.config.allows(&pkg.backend)
-                    && context.detected.contains(pkg.backend.as_str())
-            })
+            .filter(|pkg| context.manager.allows(&pkg.backend))
             .cloned()
             .collect();
-        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &write_generation) {
+        match cache::write_cache_at(
+            context.mode,
+            &merged.packages,
+            &outcome.stats,
+            &write_generation,
+        ) {
             Ok(_) => outcome.wrote_cache = true,
             Err(err) => outcome.errors.push(format!("cache write: {err}")),
         }
@@ -697,7 +682,6 @@ mod tests {
             show_all: true,
             refresh: false,
             refresh_timeout: 1,
-            all_card: Some("ALL card".into()),
         };
         let command = picker_command(
             &manager,
@@ -711,11 +695,6 @@ mod tests {
             .find(|(key, _)| *key == std::ffi::OsStr::new("FZPM_BACKENDS"))
             .and_then(|(_, value)| value);
         assert_eq!(forwarded, Some(std::ffi::OsStr::new("pacman,apt")));
-        let card = command
-            .get_envs()
-            .find(|(key, _)| *key == std::ffi::OsStr::new("FZPM_ALL_CARD"))
-            .and_then(|(_, value)| value);
-        assert_eq!(card, Some(std::ffi::OsStr::new("ALL card")));
     }
 
     #[test]

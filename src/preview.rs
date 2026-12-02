@@ -2,10 +2,11 @@
 
 use std::process::Output;
 
-use crate::backend::{Config, Manager};
+use crate::backend::{Action, Config, Manager, Plan};
 use crate::cache;
 use crate::model::{BackendId, Package};
-use crate::util::run_capture;
+use crate::sudo;
+use crate::util::{render_argv, run_capture};
 
 /// Render the fzf preview for `key` to stdout.
 ///
@@ -15,7 +16,11 @@ use crate::util::run_capture;
 /// show and colors are left to fzf and the terminal theme.
 pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     if key == "__all__" {
-        print_all_card(cfg);
+        // Build the card lazily in the preview process. Keeping this out of
+        // the picker startup path means a slow package manager cannot delay
+        // fzf opening, and the card is always derived from the same live
+        // manager detection the action uses.
+        print_all_card(&Manager::detect(cfg.clone()));
         return Ok(());
     }
     let mode = std::env::var("FZPM_PICKER_MODE")
@@ -29,9 +34,12 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
         crate::outln!("Key: {key}");
         return Ok(());
     };
+    // This command is also a direct diagnostic path. The picker never offers
+    // keys from unavailable backends, so only an explicit filter hides a
+    // backend here; a missing helper can still print its own explanation.
     if !cfg.allows(&pkg.backend) {
         crate::outln!(
-            "Package details are hidden because the {} backend is disabled.",
+            "Package details are hidden because the {} backend is disabled or unavailable.",
             pkg.backend.label()
         );
         return Ok(());
@@ -104,15 +112,79 @@ fn print_output(program: &str, args: &[String], output: &Output) {
     }
 }
 
-fn print_all_card(cfg: &Config) {
-    // The picker computes the card once with the same manager it will use for
-    // the action, so this process does not re-detect backends or run package
-    // managers just to render a preview. Direct `__preview` calls fall back to
-    // building the same text here.
-    if let Ok(text) = std::env::var("FZPM_ALL_CARD") {
-        crate::util::safe_print(&text);
-        return;
+/// Build the `ALL` preview card from the manager's full-upgrade plans.
+///
+/// Only commands from enabled and detected backends are shown, using the same
+/// planner and final argv the action will execute. Rendering this on demand
+/// keeps the picker startup path free of package-manager queries.
+fn print_all_card(manager: &Manager) {
+    crate::util::safe_print(&all_card_text(manager));
+}
+
+fn all_card_text(manager: &Manager) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    let _ = writeln!(text, "ALL — update everything");
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "Runs each enabled and available backend's full upgrade."
+    );
+    let _ = writeln!(text);
+    let packages = cache::cached_updates();
+    let plans = match manager.plans(Action::Update, &packages, true) {
+        Ok(plans) => plans,
+        Err(err) => {
+            let _ = writeln!(text, "Could not build the upgrade plan: {err}");
+            return text;
+        }
+    };
+    if manager.ids().is_empty() {
+        let _ = writeln!(
+            text,
+            "No supported package manager backend is enabled and available."
+        );
+    } else if plans.is_empty() {
+        let _ = writeln!(
+            text,
+            "No upgrade commands are needed for the enabled backends."
+        );
+    } else {
+        if manager.has(&BackendId::Aur) {
+            if manager.has(&BackendId::Pacman) {
+                let _ = writeln!(
+                    text,
+                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
+                );
+            } else {
+                let _ = writeln!(
+                    text,
+                    "The AUR helper upgrades repository packages as well as AUR packages."
+                );
+            }
+        }
+        let _ = writeln!(
+            text,
+            "The following commands run non-interactively after you confirm:"
+        );
+        let _ = writeln!(text);
+        for plan in &plans {
+            let command = render_argv(&sudo::final_argv(&manager.config, plan));
+            let _ = writeln!(text, "  {command}");
+        }
+        if plans.iter().any(Plan::needs_credentials) && sudo::required(&manager.config) {
+            let _ = writeln!(text);
+            let _ = writeln!(
+                text,
+                "fzpm asks for administrator credentials once when needed."
+            );
+        }
     }
-    let manager = Manager::detect(cfg.clone());
-    crate::util::safe_print(&crate::flow::all_card_text(&manager));
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "The package list refreshes in the background when refresh is enabled."
+    );
+    text
 }

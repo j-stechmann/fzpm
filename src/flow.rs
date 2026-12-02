@@ -21,7 +21,7 @@ mod report;
 pub use commands::{
     ListKind, cache_clear, cache_info, cache_refresh, cache_root_path, list, search,
 };
-use refresh::{refresh_and_cache, refresh_policy_for};
+use refresh::{no_cache_error, refresh_and_cache, refresh_policy_for};
 use report::{JsonCommand, JsonResult, cap};
 
 #[derive(Clone, Debug)]
@@ -145,10 +145,15 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
 }
 
 /// Whether a mode has a cache that can answer for the backends this invocation
-/// actually handles. A cache with rows only from disabled or unavailable
-/// backends is not usable, even though the file exists.
+/// actually handles.
+///
+/// An empty index is usable when the metadata shows that those backends were
+/// refreshed: "no packages" is a valid answer, not a missing cache. A cache
+/// with rows only from disabled or unavailable backends is not usable for a
+/// different view even though the file exists.
 fn cache_is_usable(app: &App, mode: Mode) -> bool {
-    cache::has_index(mode) && !visible_index(app, mode).is_empty()
+    cache::has_index(mode)
+        && (!visible_index(app, mode).is_empty() || app.manager.cache_has_backends(mode))
 }
 
 /// Make sure the picker has something to show, refreshing synchronously when
@@ -156,15 +161,19 @@ fn cache_is_usable(app: &App, mode: Mode) -> bool {
 ///
 /// Returns true when a refresh actually ran.
 fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
-    if cache_is_usable(app, mode) {
+    let usable = cache_is_usable(app, mode);
+    // An update view with no visible rows is the one case that is rebuilt even
+    // when the snapshot is fresh: the point of the picker is to discover new
+    // updates, and that may require the explicit sudo-refresh policy.
+    let needs_refresh = !usable || (mode == Mode::Updates && visible_index(app, mode).is_empty());
+    if !needs_refresh {
         return Ok(false);
     }
     if app.opts.no_refresh {
-        return Err(AppError::usage(format!(
-            "no cache for the enabled backends in {} mode and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
-            mode.name(),
-            mode.name()
-        )));
+        if !usable {
+            return Err(no_cache_error(mode));
+        }
+        return Ok(false);
     }
     let policy = if mode == Mode::Updates {
         refresh_policy_for(app, mode)
@@ -180,7 +189,7 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
 /// `Ok(None)` means the user cancelled or selected nothing.
 fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Package>>> {
     let refreshed = prepare_picker_cache(app, mode)?;
-    if refreshed && visible_index(app, mode).is_empty() {
+    if visible_index(app, mode).is_empty() {
         return match mode {
             Mode::Updates => {
                 app.out.info("No updates available.");
@@ -200,7 +209,6 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         show_all: mode == Mode::Updates,
         refresh: !refreshed && !app.opts.no_refresh,
         refresh_timeout: app.opts.refresh_timeout,
-        all_card: (mode == Mode::Updates).then(|| all_card_text(&app.manager)),
     };
     let outcome = picker::pick(&app.manager, &options)?;
     for error in &outcome.errors {
@@ -256,7 +264,13 @@ fn print_cancelled(app: &App, action: Action) {
 }
 
 /// Cached update rows limited to the backends the current invocation allows.
+///
+/// A stale snapshot is not a trustworthy source for the full-upgrade table or
+/// its plan; the action message falls back to the generic full-upgrade text.
 fn visible_cached_updates(app: &App) -> Vec<Package> {
+    if app.manager.is_stale(Mode::Updates) {
+        return Vec::new();
+    }
     cache::cached_updates()
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
@@ -331,7 +345,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         .cloned()
         .collect();
     let mut already_refreshed = false;
-    if (index.is_empty() || cache::is_stale(mode)) && !app.opts.no_refresh {
+    if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh {
         let policy = refresh_policy_for(app, mode);
         refresh_and_cache(app, mode, policy)?;
         index = visible_index(app, mode);
@@ -371,13 +385,17 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 
     for request in unresolved {
         // The lookup index is filtered to enabled backends. If the name still
-        // exists in the pre-refresh index, it belongs to a disabled backend:
-        // do not silently hand it to a different manager as a pass-through.
-        // Use the index keys directly because the refresh may already have
-        // overwritten the records that `best_match` would look up.
+        // exists in the pre-refresh index and has no allowed owner, it belongs
+        // only to a disabled or unavailable backend: do not silently hand it
+        // to a different manager as a pass-through. Use the index keys directly
+        // because the refresh may already have overwritten the records that
+        // `best_match` would look up.
         // A pinned request (`pacman:foo`) deliberately targets its backend and
         // must not be rejected because another backend also knows the name.
         if request.backend.is_none() {
+            let mut disabled = None;
+            let mut unavailable = None;
+            let mut has_allowed_owner = false;
             for entry in &full_index {
                 if !key_matches_name(&entry.key, &request.name) {
                     continue;
@@ -389,7 +407,20 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 else {
                     continue;
                 };
+                if app.manager.allows(&id) {
+                    // Another owner is usable, so the disabled/unavailable
+                    // records are not the only way to resolve this name.
+                    has_allowed_owner = true;
+                    break;
+                }
                 if !app.manager.config.allows(&id) {
+                    disabled.get_or_insert(id);
+                } else if !app.manager.has(&id) {
+                    unavailable.get_or_insert(id);
+                }
+            }
+            if !has_allowed_owner {
+                if let Some(id) = disabled {
                     return Err(AppError::usage(format!(
                         "'{}' is available from the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
                         request.name,
@@ -397,7 +428,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                         id.as_str()
                     )));
                 }
-                if !app.manager.has(&id) {
+                if let Some(id) = unavailable {
                     return Err(AppError::usage(format!(
                         "'{}' belongs to the {} backend, which is enabled but not available on this system",
                         request.name,
@@ -539,80 +570,6 @@ fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) 
     Ok(exit_code)
 }
 
-/// Build the `ALL` preview card from the manager's full-upgrade plans.
-///
-/// The picker computes this once with the same `Manager` the action uses and
-/// passes it to the preview process, so the card cannot disagree about which
-/// backends are enabled or detected. Direct `__preview` calls fall back to
-/// building it in the preview process.
-pub(crate) fn all_card_text(manager: &Manager) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = String::new();
-    let _ = writeln!(text, "ALL — update everything");
-    let _ = writeln!(text);
-    let _ = writeln!(
-        text,
-        "Runs each enabled and available backend's full upgrade."
-    );
-    let _ = writeln!(text);
-    let packages = cache::cached_updates();
-    let plans = match manager.plans(Action::Update, &packages, true) {
-        Ok(plans) => plans,
-        Err(err) => {
-            let _ = writeln!(text, "Could not build the upgrade plan: {err}");
-            return text;
-        }
-    };
-    if manager.ids().is_empty() {
-        let _ = writeln!(
-            text,
-            "No supported package manager backend is enabled and available."
-        );
-    } else if plans.is_empty() {
-        let _ = writeln!(
-            text,
-            "No upgrade commands are needed for the enabled backends."
-        );
-    } else {
-        if manager.has(&BackendId::Aur) {
-            if manager.has(&BackendId::Pacman) {
-                let _ = writeln!(
-                    text,
-                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
-                );
-            } else {
-                let _ = writeln!(
-                    text,
-                    "The AUR helper upgrades repository packages as well as AUR packages."
-                );
-            }
-        }
-        let _ = writeln!(
-            text,
-            "The following commands run non-interactively after you confirm:"
-        );
-        let _ = writeln!(text);
-        for plan in &plans {
-            let command = render_argv(&final_argv(&manager.config, plan));
-            let _ = writeln!(text, "  {command}");
-        }
-        if plans.iter().any(Plan::needs_credentials) && sudo::required(&manager.config) {
-            let _ = writeln!(text);
-            let _ = writeln!(
-                text,
-                "fzpm asks for administrator credentials once when needed."
-            );
-        }
-    }
-    let _ = writeln!(text);
-    let _ = writeln!(
-        text,
-        "The package list refreshes in the background when refresh is enabled."
-    );
-    text
-}
-
 /// Print what the user selected and which operations it implies.
 fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool) {
     if !all {
@@ -651,7 +608,7 @@ fn finish_dry_run(
 ) -> Result<i32> {
     let mut commands = Vec::new();
     for plan in plans {
-        let argv = final_argv(&app.config, plan);
+        let argv = sudo::final_argv(&app.config, plan);
         let rendered = render_argv(&argv);
         app.out.info(format!("==> {}\n$ {}", plan.label, rendered));
         commands.push(JsonCommand::new(
@@ -728,21 +685,6 @@ fn completion_message(action: Action, all: bool, package_count: usize) -> String
     }
 }
 
-pub(crate) fn final_argv(config: &Config, plan: &Plan) -> Vec<String> {
-    if plan.sudo && sudo::required(config) {
-        let mut argv = vec!["sudo".to_string()];
-        let env_keys: Vec<String> = plan.env.iter().map(|(k, _)| k.clone()).collect();
-        if !env_keys.is_empty() {
-            argv.push(format!("--preserve-env={}", env_keys.join(",")));
-        }
-        argv.push("--".into());
-        argv.extend(plan.argv.clone());
-        argv
-    } else {
-        plan.argv.clone()
-    }
-}
-
 fn confirm(app: &App, action: Action) -> Result<bool> {
     if app.opts.yes {
         return Ok(true);
@@ -775,7 +717,7 @@ fn confirm(app: &App, action: Action) -> Result<bool> {
 }
 
 fn execute_plan(app: &App, plan: &Plan) -> Result<JsonCommand> {
-    let argv = final_argv(&app.config, plan);
+    let argv = sudo::final_argv(&app.config, plan);
     let rendered = render_argv(&argv);
     app.out.info(format!("==> {}\n$ {}", plan.label, rendered));
 

@@ -177,9 +177,11 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
 `paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
 `list`/`search` output, the full-upgrade table and the `ALL` preview card to
-the selected backends. An explicit name that belongs only to a disabled
-backend, or is pinned to a backend that is not available, is rejected with an
-explanation instead of being handed to a different manager. The AUR helper's
+the selected backends. An explicit name that the cache identifies as belonging
+only to a disabled backend, or that is pinned to a backend that is not
+available, is rejected with an explanation instead of being handed to a
+different manager. A name the cache has never seen is still passed to the
+remaining manager. The AUR helper's
 full sysupgrade always includes repository packages, so an AUR-filtered
 `update --all` still updates both, as the `ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:
@@ -263,8 +265,9 @@ Pressing `ESC` cancels the picker and prints the corresponding
   for pacman, `<helper> -Siia <name>` for the AUR, `flatpak search <app>`,
   `apt show <name>` and `dnf info <name>`. The remove picker uses the installed
   stanza instead (`pacman -Qi` / `<helper> -Qi`). The synthetic `ALL` entry is
-  instead a short card built from the same plans the action runs, including the
-  sudo wrapper when one is needed. fzpm does not colorize either view.
+  instead a short card built on demand from the same plans the action runs,
+  including the sudo wrapper when one is needed. fzpm does not colorize either
+  view.
 - Cached lines are written to fzf before the network/backends are touched. New
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final
@@ -344,7 +347,9 @@ Backend details that matter for correctness:
 - The AUR `-Qua` command exits with status 1 when there are no AUR updates; that
   is treated as "no updates", not as an error.
 - Flatpak system installations need root; user installations do not, so sudo is
-  requested only when a selected plan actually needs it.
+  requested only when a selected plan actually needs it. A named non-default
+  installation (`--installation=NAME`) is system-wide and therefore needs root
+  too.
 - Removal uses `pacman -R` (not `-Rns`) so fzpm never removes more than the
   packages you selected. Use pacman directly for cascading removals.
 
@@ -386,8 +391,13 @@ $XDG_CACHE_HOME/fzpm/v8/
   and pacman when `checkupdates` is unavailable) are left on the system's
   existing metadata; the cache records `metadata not refreshed (needs sudo)`
   in that backend's note.
-- If a backend fails, its previous records are preserved instead of being
-  dropped.
+- If a backend fails during a refresh, its previous records are preserved
+  instead of being dropped, except when an already-stale update snapshot is
+  rebuilt: those outdated update rows are dropped rather than presented as
+  current. A filtered refresh only rebuilds the selected backends; rows from
+  the others are kept and only the refreshed backends get fresh statistics.
+  Re-enabling one of the preserved backends makes the cache stale, so its old
+  rows are rebuilt before they are trusted again.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
 - A successful install/update/remove bumps a cache generation. Existing

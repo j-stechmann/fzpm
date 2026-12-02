@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::cache::{self, Mode};
-use crate::error::{AppError, Result};
+use crate::error::Result;
 use crate::model::{BackendStat, Package};
 use crate::util::{count_label, format_timestamp, truncate};
 
-use super::refresh::refresh_and_cache;
+use super::refresh::{no_cache_error, refresh_and_cache};
 use super::report::JsonPackage;
 use super::{App, RefreshPolicy};
 
@@ -38,15 +38,12 @@ impl ListKind {
 /// refresh stays rootless.
 fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
     let usable = super::cache_is_usable(app, mode);
-    if !explicit && usable && !cache::is_stale(mode) {
+    if !explicit && usable && !app.manager.is_stale(mode) {
         return Ok(());
     }
     if app.opts.no_refresh {
         if !usable {
-            return Err(AppError::usage(format!(
-                "no cache for the enabled backends in {} mode and --no-refresh was given",
-                mode.name()
-            )));
+            return Err(no_cache_error(mode));
         }
         // A stale cache is still better than failing when refreshing is off.
         return Ok(());
@@ -173,7 +170,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
             updated_at: meta.as_ref().map(|meta| meta.updated_at),
             updated: meta.as_ref().map(|meta| format_timestamp(meta.updated_at)),
             age_seconds: cache::cache_age_seconds(mode),
-            stale: cache::is_stale(mode),
+            stale: app.manager.is_stale(mode),
             backends: meta.map(|meta| meta.backends).unwrap_or_default(),
         });
     }

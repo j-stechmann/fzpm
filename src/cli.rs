@@ -19,7 +19,7 @@ fzpm update                        pick from packages that have updates\n  \
 fzpm update --all -y               update everything non-interactively\n  \
 fzpm remove                        pick installed packages and remove them\n  \
 fzpm search --json neovim          machine-readable search of the cache\n  \
-fzpm cache refresh                 refresh every backend cache\n  \
+fzpm cache refresh                 refresh the enabled backend cache\n  \
 fzpm list --updates --json         list cached updates as JSON\n\n\
 CACHE:\n  \
 The cache lives in $XDG_CACHE_HOME/fzpm (or ~/.cache/fzpm). Interactive runs show the \

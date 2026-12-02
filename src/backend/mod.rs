@@ -240,6 +240,7 @@ pub struct RefreshResult {
     pub errors: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Manager {
     backends: Vec<Arc<dyn Backend>>,
     /// Runtime configuration, including any explicit backend filter.
@@ -315,6 +316,49 @@ impl Manager {
             Some(id) => self.allows(&id),
             None => true,
         }
+    }
+
+    /// Whether the cache metadata covers every backend this invocation handles.
+    ///
+    /// This is deliberately weaker than freshness: a snapshot can cover a
+    /// backend while still being stale. It answers "was this backend part of
+    /// the snapshot at all", which keeps an empty but successfully refreshed
+    /// cache usable under `--no-refresh`.
+    pub fn cache_has_backends(&self, mode: Mode) -> bool {
+        let ids = self.ids();
+        if ids.is_empty() {
+            return false;
+        }
+        let Some(meta) = crate::cache::load_meta(mode) else {
+            return false;
+        };
+        ids.iter()
+            .all(|id| meta.backends.iter().any(|stat| stat.backend == id.as_str()))
+    }
+
+    /// Whether cached data for this invocation's backends was refreshed under
+    /// the current generation.
+    ///
+    /// A snapshot can contain rows for disabled or unavailable backends. Those
+    /// are ignored here; re-enabling such a backend leaves its old rows without
+    /// a current stat, so the cache becomes stale and is rebuilt before the
+    /// rows are trusted again.
+    pub fn is_stale(&self, mode: Mode) -> bool {
+        if !crate::cache::has_index(mode) {
+            return false;
+        }
+        let Some(meta) = crate::cache::load_meta(mode) else {
+            return true;
+        };
+        if meta.generation != crate::cache::generation() {
+            return true;
+        }
+        let present: std::collections::HashSet<&str> = meta
+            .backends
+            .iter()
+            .map(|stat| stat.backend.as_str())
+            .collect();
+        self.ids().iter().any(|id| !present.contains(id.as_str()))
     }
 
     /// Refreshes that need root before this mode's cache can be fresh.

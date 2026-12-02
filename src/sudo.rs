@@ -9,7 +9,7 @@
 use std::io::IsTerminal;
 use std::process::{Command, Stdio};
 
-use crate::backend::Config;
+use crate::backend::{Config, Plan};
 use crate::error::{AppError, Result};
 use crate::output::Out;
 use crate::util::is_root;
@@ -17,6 +17,23 @@ use crate::util::is_root;
 /// Whether commands on this system should be escalated with sudo.
 pub fn required(config: &Config) -> bool {
     !is_root() && !config.no_sudo
+}
+
+/// The argv actually executed for a plan, including the sudo wrapper and any
+/// environment that must survive it.
+pub fn final_argv(config: &Config, plan: &Plan) -> Vec<String> {
+    if plan.sudo && required(config) {
+        let mut argv = vec!["sudo".to_string()];
+        let env_keys: Vec<String> = plan.env.iter().map(|(key, _)| key.clone()).collect();
+        if !env_keys.is_empty() {
+            argv.push(format!("--preserve-env={}", env_keys.join(",")));
+        }
+        argv.push("--".into());
+        argv.extend(plan.argv.clone());
+        argv
+    } else {
+        plan.argv.clone()
+    }
 }
 
 /// Ensure sudo credentials are available.
