@@ -303,10 +303,15 @@ fn cache_info_clear_and_refresh_modes() {
         "{json}"
     );
 
+    fs::create_dir_all(env.cache.join("v8")).unwrap();
     let cleared = env.run(&["cache", "clear"]);
     assert_success(&cleared);
     assert!(stdout(&cleared).contains("Cache cleared."));
     assert!(!env.cache.join("v9").exists());
+    assert!(
+        !env.cache.join("v8").exists(),
+        "cache clear must remove older cache versions too"
+    );
 
     let cleared_json = env.run(&["--json", "cache", "clear"]);
     assert_success(&cleared_json);

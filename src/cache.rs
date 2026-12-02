@@ -592,7 +592,9 @@ pub fn remove_session_file(path: &Path) {
 }
 
 pub fn clear() -> Result<()> {
-    let dir = root();
+    // Remove older cache versions too, so a version bump does not leave
+    // unreachable snapshots consuming disk after an explicit clear.
+    let dir = crate::util::cache_root();
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
     }
