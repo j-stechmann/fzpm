@@ -369,6 +369,31 @@ impl Manager {
         self.ids().iter().any(|id| !present.contains(id.as_str()))
     }
 
+    /// Whether a backend in this view was listed without its required
+    /// privileged metadata refresh.
+    ///
+    /// This is deliberately separate from [`Self::is_stale`]: automatic
+    /// rebuilds are allowed to reuse the system's existing metadata and still
+    /// display cached rows, but an empty update result must not be presented
+    /// as current when that metadata was skipped or failed.
+    pub fn metadata_is_stale(&self, mode: Mode) -> bool {
+        let Some(meta) = crate::cache::load_meta(mode) else {
+            return false;
+        };
+        self.ids().iter().any(|id| {
+            meta.backends
+                .iter()
+                .find(|stat| stat.backend == id.as_str())
+                .is_some_and(|stat| {
+                    stat.metadata_stale
+                        || stat
+                            .note
+                            .as_deref()
+                            .is_some_and(|note| note.contains("metadata not refreshed"))
+                })
+        })
+    }
+
     /// Refreshes that need root before this mode's cache can be fresh.
     pub fn root_refreshes(&self, mode: Mode) -> Vec<RefreshRequest> {
         self.backends
@@ -430,6 +455,7 @@ impl Manager {
                         error,
                         note: None,
                         preserved: false,
+                        metadata_stale: false,
                     });
                 }
                 RefreshMsg::AllDone => break,

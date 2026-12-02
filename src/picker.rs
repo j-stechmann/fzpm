@@ -394,6 +394,24 @@ fn write_refresh_stream(
         displayed.insert(all_line.clone());
     }
     let mut pipe_open = context.pipe_open;
+    // A picker refresh never runs privileged metadata refreshes, so it must
+    // not clear a flag recorded by an earlier explicit refresh. Keep the flag
+    // for backends that were already known to be using unrefreshed metadata.
+    let metadata_stale: HashSet<String> = cache::load_meta(context.mode)
+        .map(|meta| {
+            meta.backends
+                .into_iter()
+                .filter(|stat| {
+                    stat.metadata_stale
+                        || stat
+                            .note
+                            .as_deref()
+                            .is_some_and(|note| note.contains("metadata not refreshed"))
+                })
+                .map(|stat| stat.backend)
+                .collect()
+        })
+        .unwrap_or_default();
 
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -441,6 +459,7 @@ fn write_refresh_stream(
                     error,
                     note: None,
                     preserved: false,
+                    metadata_stale: metadata_stale.contains(backend.as_str()),
                 });
             }
             RefreshMsg::AllDone => break,

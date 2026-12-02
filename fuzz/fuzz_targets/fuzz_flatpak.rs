@@ -8,9 +8,11 @@ fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);
     let installed = fzpm::backend::flatpak::parse_installed_apps(&text);
     let refs = fzpm::backend::flatpak::parse_available_refs(&text);
-    let scopes = fzpm::backend::flatpak::installation_scopes_from_listing(&text);
-    for scope in &scopes {
-        assert!(!scope.is_empty());
+    let scopes = fzpm::backend::flatpak::installation_scopes_from_json(&text);
+    if let Ok(Some(scopes)) = scopes {
+        for scope in &scopes {
+            assert!(!scope.is_empty());
+        }
     }
     for app in &installed {
         assert!(!app.application.is_empty());

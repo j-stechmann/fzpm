@@ -198,7 +198,9 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         // current statistic. A failed or skipped refresh leaves the cache
         // stale, and claiming there is nothing to do would hide the backends
         // that could not be checked.
-        if app.manager.is_stale(mode) {
+        if app.manager.is_stale(mode)
+            || (mode == Mode::Updates && app.manager.metadata_is_stale(mode))
+        {
             let cache = if mode == Mode::Updates {
                 "update"
             } else {
@@ -206,12 +208,12 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
             };
             return Err(if app.opts.no_refresh {
                 AppError::usage(format!(
-                    "the {cache} cache is empty but stale and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+                    "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
                     mode.name()
                 ))
             } else {
                 AppError::new(format!(
-                    "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully; see the warnings above and retry"
+                    "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped; see the warnings above and retry"
                 ))
             });
         }
@@ -302,6 +304,8 @@ struct UpdateCacheState {
 struct UpdateCacheNotice {
     /// A later action invalidated the cached rows, so they are hidden.
     stale: bool,
+    /// A backend was listed without its required privileged metadata refresh.
+    metadata_stale: bool,
     /// An enabled backend has no current error-free statistic.
     incomplete: bool,
 }
@@ -336,6 +340,18 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             .find(|stat| stat.backend == id.as_str())
             .is_none_or(|stat| !stat.is_fresh())
     });
+    let metadata_stale = app.manager.ids().iter().any(|id| {
+        meta.backends
+            .iter()
+            .find(|stat| stat.backend == id.as_str())
+            .is_some_and(|stat| {
+                stat.metadata_stale
+                    || stat
+                        .note
+                        .as_deref()
+                        .is_some_and(|note| note.contains("metadata not refreshed"))
+            })
+    });
     let packages = if generation_stale {
         Vec::new()
     } else {
@@ -346,7 +362,11 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
     };
     UpdateCacheState {
         packages,
-        notice: UpdateCacheNotice { stale, incomplete },
+        notice: UpdateCacheNotice {
+            stale,
+            metadata_stale,
+            incomplete,
+        },
     }
 }
 
@@ -371,7 +391,9 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         .map(|name| {
             let pinned = name
                 .split_once(':')
-                .and_then(|(prefix, rest)| BackendId::parse(prefix).map(|backend| (backend, rest)))
+                .and_then(|(prefix, rest)| {
+                    BackendId::parse_canonical(prefix).map(|backend| (backend, rest))
+                })
                 .filter(|(backend, _)| app.manager.has(backend));
             match pinned {
                 Some((backend, rest)) => RequestedName {
@@ -388,7 +410,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 
     for name in names {
         if let Some((prefix, _)) = name.split_once(':')
-            && let Some(id) = BackendId::parse(prefix).filter(|id| id.is_builtin())
+            && let Some(id) = BackendId::parse_canonical(prefix)
         {
             if !app.manager.config.allows(&id) {
                 return Err(AppError::usage(format!(
@@ -692,6 +714,10 @@ fn describe_selection(
         } else if notice.incomplete {
             app.out.warn(
                 "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
+            );
+        } else if notice.metadata_stale {
+            app.out.warn(
+                "The cached update list may be out of date because a backend's privileged metadata refresh was skipped or failed; the full upgrade refreshes metadata itself.",
             );
         }
     }

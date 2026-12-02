@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::cache::{self, Mode};
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::model::{BackendStat, Package};
 use crate::util::{count_label, format_timestamp, truncate};
 
@@ -128,22 +128,36 @@ fn print_packages(app: &App, packages: &[Package], noun: &str, plural: &str) -> 
 }
 
 pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
+    if app.opts.no_refresh {
+        return Err(AppError::usage(
+            "`fzpm cache refresh` cannot be combined with --no-refresh; remove --no-refresh to rebuild the cache",
+        ));
+    }
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     let mut fresh: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();
+    let mut metadata_stale: BTreeMap<String, bool> = BTreeMap::new();
     let mut total = 0usize;
     for mode in modes {
         let counts = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
         let is_stale = app.manager.is_stale(*mode);
+        let metadata_was_stale = app.manager.metadata_is_stale(*mode);
         if is_stale {
             app.out.warn(format!(
                 "the {} cache is stale because at least one backend did not refresh successfully; later list/search/picker runs will retry it",
                 mode.name()
             ));
         }
+        if metadata_was_stale {
+            app.out.warn(format!(
+                "the {} cache used metadata that was not refreshed because a privileged refresh was skipped or failed; its rows may miss updates",
+                mode.name()
+            ));
+        }
         summary.insert(mode.name().to_string(), counts.total);
         fresh.insert(mode.name().to_string(), counts.fresh);
         stale.insert(mode.name().to_string(), is_stale);
+        metadata_stale.insert(mode.name().to_string(), metadata_was_stale);
         total += counts.total;
     }
     if app.opts.json {
@@ -153,12 +167,14 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             total: usize,
             fresh: BTreeMap<String, usize>,
             stale: BTreeMap<String, bool>,
+            metadata_stale: BTreeMap<String, bool>,
         }
         app.out.print_json(&CacheSummary {
             modes: summary,
             total,
             fresh,
             stale,
+            metadata_stale,
         })?;
     }
     Ok(0)

@@ -997,6 +997,9 @@ fn update_picker_all_option_updates_everything() {
 fn no_updates_exits_cleanly_without_a_picker() {
     let env = TestEnv::new();
     env.pacman_script();
+    // A fresh rootless checkupdates path avoids a skipped sudo metadata
+    // refresh; this test is about a genuinely current empty update view.
+    env.checkupdates_script("2");
     env.add_installed("foo", "1.0-1", "Up to date package");
     env.add_sync("extra", "foo", "1.0-1", "Up to date package");
     env.fake_fzf_script();
@@ -1398,6 +1401,18 @@ exit 0
     assert!(
         log.find("apt-get update") < log.find("apt-get install -y -- foo"),
         "the apt-get update plan must run first:\n{log}"
+    );
+
+    // `rpm:amd64` is an apt architecture-qualified package name, not a pin to
+    // the dnf backend (which is not available in this environment).
+    env.clear_log();
+    let arch_qualified = env.run_with_env(&["--yes", "install", "rpm:amd64"], &extra);
+    assert_success(&arch_qualified);
+    assert!(
+        env.log_contents()
+            .contains("apt-get install -y -- rpm:amd64"),
+        "an apt arch qualifier was rejected or sent to the wrong backend:\n{}",
+        env.log_contents()
     );
 
     env.clear_log();

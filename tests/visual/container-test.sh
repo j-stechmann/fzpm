@@ -233,6 +233,31 @@ check_not_contains() {
     pass "$label"
 }
 
+confirmation_has_package() {
+    file="$1"
+    backend="$2"
+    name="$3"
+    awk -v backend="$backend" -v name="$name" '
+        $1 == backend && $2 == name { found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$file"
+}
+
+check_confirmation_package() {
+    label="$1"
+    file="$2"
+    backend="$3"
+    name="$4"
+    if ! confirmation_has_package "$file" "$backend" "$name"; then
+        say "--- confirmation ($label) ---"
+        cat "$file"
+        say "--- expected row ---"
+        printf '%s %s\n' "$backend" "$name"
+        fail "$label"
+    fi
+    pass "$label"
+}
+
 line_of() {
     pattern="$1"
     file="$2"
@@ -507,8 +532,10 @@ check_contains "confirmation shows the source column" "$ART/install-confirm.txt"
 check_contains "confirmation uses the manager's backend name" "$ART/install-confirm.txt" "$MANAGER"
 check_contains "confirmation includes both selected packages" "$ART/install-confirm.txt" \
     "The following 2 packages will be installed:"
-check_contains "confirmation includes the first selected package" "$ART/install-confirm.txt" "$first"
-check_contains "confirmation includes the second selected package" "$ART/install-confirm.txt" "$second"
+check_confirmation_package "confirmation includes the first selected package" \
+    "$ART/install-confirm.txt" "$MANAGER" "$first"
+check_confirmation_package "confirmation includes the second selected package" \
+    "$ART/install-confirm.txt" "$MANAGER" "$second"
 check_contains "confirmation asks before changing the system" "$ART/install-confirm.txt" \
     "Proceed with installation? [y/N]"
 if ! grep -q "$esc\[" "$ART/install-confirm.ansi" 2>/dev/null; then

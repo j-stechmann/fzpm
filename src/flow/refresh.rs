@@ -181,6 +181,7 @@ fn annotate_stats(
             .any(|request| request.backend.as_str() == stat.backend)
             && !root_refreshed.contains(&stat.backend)
         {
+            stat.metadata_stale = true;
             let note = "metadata not refreshed (needs sudo or failed)";
             stat.note = Some(match stat.note.take() {
                 Some(existing) => format!("{existing}; {note}"),

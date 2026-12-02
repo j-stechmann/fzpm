@@ -228,9 +228,9 @@ Package names may be prefixed with a backend to disambiguate duplicates:
    apt/dnf need administrator privileges to refresh and asks for sudo once
    (when run interactively). An empty update view is reported as
    `No updates available.` only when every enabled backend has a current
-   statistic; if a backend failed, or the empty snapshot is stale and
-   `--no-refresh` was given, fzpm reports the incomplete cache and exits
-   non-zero instead.
+   statistic; if a backend failed, a required privileged metadata refresh was
+   skipped or failed, or the empty snapshot is stale and `--no-refresh` was
+   given, fzpm reports the incomplete cache and exits non-zero instead.
 6. Declining prints `Update aborted. Nothing was changed.`
 
 ### Remove
@@ -394,14 +394,16 @@ $XDG_CACHE_HOME/fzpm/v8/
 - Rootless sources refresh on every rebuild. Root-requiring sources (apt, dnf,
   and pacman when `checkupdates` is unavailable) are left on the system's
   existing metadata; the cache records `metadata not refreshed (needs sudo)`
-  in that backend's note.
+  in that backend's note. An empty update result is not reported as current
+  when one of those metadata refreshes was skipped or failed, because the
+  listing may simply have missed updates.
 - If a backend fails during a refresh, its previous records are preserved
   instead of being dropped, except when an already-stale update snapshot is
   rebuilt: those outdated update rows are dropped rather than presented as
   current. The failed backend keeps its error and leaves the cache stale;
   `cache refresh` warns about it and its JSON summary includes per-mode
-  `stale` and `fresh` maps, while later `list`/`search`/picker runs retry the
-  backend. A filtered refresh only rebuilds the selected backends; rows from
+  `stale`, `fresh` and `metadata_stale` maps, while later
+  `list`/`search`/picker runs retry the backend. A filtered refresh only rebuilds the selected backends; rows from
   the others are kept and only the refreshed backends get fresh statistics.
   Preserved rows have their own statistic marked `preserved`, so the mode's
   package count still equals the sum of its backend counts. Re-enabling one of
@@ -423,7 +425,9 @@ $XDG_CACHE_HOME/fzpm/v8/
   cache and exits non-zero instead of claiming there is nothing to do.
 - `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly
   and is the place where fzpm will explain and ask for sudo for root-requiring
-  backends. `list --refresh` and `search --refresh` do the same.
+  backends; it rejects `--no-refresh` because an explicit rebuild cannot honour
+  "use only the existing cache". `list --refresh` and `search --refresh` do the
+  same.
 - Per-backend freshness is recorded as a note in `meta.json` and shown by
   `cache info`. An empty/missing update cache asks for sudo each time it is
   rebuilt, because the point of that prompt is to make sure the root-requiring

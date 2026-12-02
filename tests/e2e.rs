@@ -442,6 +442,76 @@ fn failing_backend_is_reported_and_cached_without_data() {
 }
 
 #[test]
+fn no_refresh_rejects_an_explicit_cache_refresh() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.clear_log();
+
+    let output = env.run(&["--no-refresh", "cache", "refresh", "--mode", "available"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("--no-refresh"),
+        "the usage error must name the conflicting flag:\n{}",
+        stderr(&output)
+    );
+    assert!(
+        env.log_contents().is_empty(),
+        "--no-refresh must not run a package manager:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn skipped_privileged_metadata_refresh_is_not_reported_as_no_updates() {
+    let env = TestEnv::new();
+    let dnf = env.script(
+        "dnf-metadata-skip",
+        "#!/bin/sh\ncase \" $* \" in\n  *\" makecache \"*) exit 7 ;;\nesac\nexit 0\n",
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "dnf"),
+        ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+    ];
+
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+    let summary = json_array(&refreshed);
+    assert_eq!(summary["metadata_stale"]["updates"], true, "{summary}");
+    assert!(
+        stderr(&refreshed).contains("metadata that was not refreshed"),
+        "the refresh must warn that it reused existing metadata:\n{}",
+        stderr(&refreshed)
+    );
+
+    let update = env.run_with_env(&["update"], &envs);
+    assert_ne!(
+        update.status.code(),
+        Some(0),
+        "an empty view with skipped metadata must not exit successfully; stdout:\n{}\nstderr:\n{}",
+        stdout(&update),
+        stderr(&update)
+    );
+    assert!(
+        !stdout(&update).contains("No updates available."),
+        "an empty view with skipped metadata must not claim there are no updates:\n{}",
+        stdout(&update)
+    );
+    assert!(
+        stderr(&update).contains("metadata refresh was skipped")
+            || stderr(&update).contains("did not refresh successfully"),
+        "the error must name the skipped metadata refresh:\n{}",
+        stderr(&update)
+    );
+}
+
+#[test]
 fn stale_empty_picker_views_refresh_before_erroring() {
     // An empty snapshot that a later action made stale is not a valid "nothing
     // installed/available" answer; the picker must rebuild it first.
@@ -1517,7 +1587,13 @@ case "$1" in
       *) printf 'org.example.App\t\t\tflathub\tstable\tx86_64\norg.example.App\tExample\t1.0\tvendor\tstable\tx86_64\norg.empty\t\t\tflathub\tstable\tx86_64\n' ;;
     esac
     ;;
-  list) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+  list)
+    case " $* " in
+      *" --app "*) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'user\n' ;;
+      *) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+    esac
+    ;;
   search) printf 'org.example.App\tExample\t1.0\tstable\tflathub\n' ;;
 esac
 exit 0
@@ -1906,9 +1982,16 @@ case "$1" in
       *" --app "*)
         printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
         ;;
+      *" --columns=installation "*)
+        # The compatibility response ignores --columns and emits full rows.
+        # The runtime-only user installation must still contribute a scope.
+        printf 'System\torg.example.System\t1.0\tstable\tflathub\tsystem\n'
+        printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\tuser\n'
+        ;;
+      *" --json "*)
+        printf '[{"name":"System","application_id":"org.example.System","branch":"stable","arch":"x86_64","origin":"flathub","installation":"system"},{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable","arch":"x86_64","origin":"flathub","installation":"user"}]\n'
+        ;;
       *)
-        # Flatpak's actual default layout when --columns is ignored:
-        # name, application, version, branch, origin, installation.
         printf 'System\torg.example.System\t1.0\tstable\tflathub\tsystem\n'
         printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\tuser\n'
         ;;
@@ -1947,6 +2030,63 @@ exit 0
 }
 
 #[test]
+fn flatpak_ignored_columns_uses_scoped_json_without_installation_field() {
+    let env = TestEnv::new();
+    // An older compatibility response ignores --columns and emits a scoped
+    // five-column listing. Its JSON omits the installation field, so the
+    // planner must ask which scope actually has rows instead of guessing a
+    // column position.
+    let flatpak = env.script(
+        "flatpak-scoped-json",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\n'
+        ;;
+      *" --user --json "*)
+        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
+        ;;
+      *" --system --json "*)
+        printf '[]\n'
+        ;;
+      *" --json "*)
+        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("update -y --noninteractive --user"),
+        "the scoped JSON fallback must select the user installation:\n{card_text}"
+    );
+    assert!(
+        !card_text.contains("--installation=") && !card_text.contains("--system"),
+        "the fallback must not guess a system or named installation:\n{card_text}"
+    );
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_success(&dry);
+    let dry_text = stdout(&dry);
+    assert!(
+        dry_text.contains("flatpak-scoped-json update -y --noninteractive --user"),
+        "the action must use the user installation:\n{dry_text}"
+    );
+}
+
+#[test]
 fn preview_all_updates_every_installed_flatpak_scope() {
     let env = TestEnv::new();
     // The packaged Flatpak uses an internal wrapper as FZPM_FLATPAK_CMD. The
@@ -1956,7 +2096,12 @@ fn preview_all_updates_every_installed_flatpak_scope() {
         "flatpak-host",
         r#"#!/bin/sh
 case "$1" in
-  list) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\norg.example.User\tUser\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
+  list)
+    case " $* " in
+      *" --columns=installation "*) printf 'system\nuser\n' ;;
+      *) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\norg.example.User\tUser\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
+    esac
+    ;;
   remote-ls)
     case " $* " in
       *" --updates "*) printf 'org.example.User\tUser\t2.0\tflathub\tstable\tx86_64\n' ;;
@@ -2614,7 +2759,6 @@ fn filtered_refresh_on_a_stale_cache_keeps_ownership_evidence() {
         &[
             "--backend",
             "pacman",
-            "--no-refresh",
             "cache",
             "refresh",
             "--mode",

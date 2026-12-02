@@ -326,6 +326,7 @@ fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>) {
                 error: None,
                 note: Some("preserved from the previous snapshot; not refreshed".to_string()),
                 preserved: true,
+                metadata_stale: false,
             });
         }
     }

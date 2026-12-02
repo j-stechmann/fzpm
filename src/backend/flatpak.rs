@@ -71,44 +71,48 @@ impl Flatpak {
     /// runtimes. A failed `flatpak list` is propagated: silently falling back
     /// after an operational failure would produce a plan that claims to cover
     /// every installation while skipping some. When the command succeeds but
-    /// ignores the single-column request, parse the returned full rows directly
-    /// so runtime-only scopes are not lost; refuse to guess if the layout is
-    /// unrecognized.
+    /// ignores the single-column request, ask for JSON so the installation is
+    /// identified by field name rather than a version-dependent column order;
+    /// refuse to guess if even that cannot identify the scope.
     fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
         let output = super::run_text(&self.cfg.flatpak_cmd, &["list", "--columns=installation"])?;
-        let mut scopes = Vec::new();
-        for line in output.lines() {
-            let scope = line.trim();
-            // Full rows in the compatibility response have tabs; installation
-            // names do not. Named installations are valid Flatpak scope targets
-            // too, not just system/user.
-            if !scope.is_empty()
-                && scope != "installation"
-                && !scope.contains('\t')
-                && !scopes.iter().any(|known| known == scope)
-            {
-                scopes.push(scope.to_string());
-            }
-        }
+        let scopes = single_column_scopes(&output);
         if !scopes.is_empty() {
             return Ok(scopes);
         }
         if output.trim().is_empty() {
             return Ok(Vec::new());
         }
-        // Some fake/older implementations return a full tab-separated listing
-        // regardless of `--columns`. Accept both layouts that can appear: the
-        // seven-column app layout requested by `installed_apps`, and Flatpak's
-        // six-column default (`name, application, version, branch, origin,
-        // installation`). Including runtime rows keeps runtime-only scopes.
-        scopes = installation_scopes_from_listing(&output);
-        if scopes.is_empty() {
-            return Err(format!(
-                "{} list --columns=installation returned an unrecognized listing; cannot determine every installed scope",
-                self.cfg.flatpak_cmd
-            ));
+
+        // The implementation ignored `--columns`. Flatpak's default text
+        // layout is data-dependent (it can omit installation, arch or origin),
+        // so do not infer an installation from a field position.
+        let json = super::run_text(&self.cfg.flatpak_cmd, &["list", "--json"]).map_err(|err| {
+            format!(
+                "{err} (the listing did not honor --columns=installation and --json could not be read)"
+            )
+        })?;
+        if let Some(scopes) = installation_scopes_from_json(&json)? {
+            return Ok(scopes);
         }
-        Ok(scopes)
+
+        // A scoped listing omits the installation field. Check which single
+        // scope actually contains rows instead of guessing.
+        let mut scopes = Vec::new();
+        for flag in ["--user", "--system"] {
+            if let Ok(scoped) = super::run_text(&self.cfg.flatpak_cmd, &["list", flag, "--json"])
+                && json_has_rows(&scoped)?
+            {
+                scopes.push(flag.trim_start_matches('-').to_string());
+            }
+        }
+        if !scopes.is_empty() {
+            return Ok(scopes);
+        }
+        Err(format!(
+            "{} list --columns=installation was ignored and its JSON listing does not identify the installation; cannot determine every installed scope",
+            self.cfg.flatpak_cmd
+        ))
     }
 
     fn available_refs(&self, updates_only: bool) -> std::result::Result<Vec<AvailableRef>, String> {
@@ -264,30 +268,60 @@ pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
     apps
 }
 
-/// Installation scopes from a full tab-separated `flatpak list` response.
-///
-/// Supports the seven-column app layout requested by `installed_apps` and
-/// Flatpak's six-column default. Any other shape is ignored so callers can
-/// refuse to guess; the caller still errors if no scope was found.
-pub fn installation_scopes_from_listing(output: &str) -> Vec<String> {
+/// Unique scopes from a clean single-column `flatpak list` response.
+fn single_column_scopes(output: &str) -> Vec<String> {
     let mut scopes = Vec::new();
     for line in output.lines() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        let installation = match fields.len() {
-            // application, name, version, origin, installation, branch, arch
-            7 => fields[4],
-            // name, application, version, branch, origin, installation
-            6 => fields[5],
-            _ => continue,
-        };
-        let scope = installation.trim();
-        let scope = if scope.is_empty() { "system" } else { scope };
-        if !scope.eq_ignore_ascii_case("installation") && !scopes.iter().any(|known| known == scope)
+        let scope = line.trim();
+        // Full rows in a compatibility response have tabs; installation names
+        // do not. Skip a header if one is present.
+        if !scope.is_empty()
+            && !scope.contains('\t')
+            && !scope.eq_ignore_ascii_case("installation")
+            && !scopes.iter().any(|known| known == scope)
         {
             scopes.push(scope.to_string());
         }
     }
     scopes
+}
+
+/// Installation scopes from `flatpak list --json`.
+///
+/// `None` means the JSON rows exist but do not name an installation, as with a
+/// scoped `flatpak list --user`. Callers then check the explicit scopes rather
+/// than guessing from a text column.
+pub fn installation_scopes_from_json(
+    output: &str,
+) -> std::result::Result<Option<Vec<String>>, String> {
+    let value: serde_json::Value = serde_json::from_str(output)
+        .map_err(|err| format!("flatpak list --json returned invalid JSON: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "flatpak list --json did not return an array".to_string())?;
+    if rows.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut scopes = Vec::new();
+    let mut missing = false;
+    for row in rows {
+        match row.get("installation").and_then(serde_json::Value::as_str) {
+            Some(scope) if !scope.trim().is_empty() => {
+                let scope = scope.trim();
+                if !scopes.iter().any(|known| known == scope) {
+                    scopes.push(scope.to_string());
+                }
+            }
+            _ => missing = true,
+        }
+    }
+    if missing { Ok(None) } else { Ok(Some(scopes)) }
+}
+
+fn json_has_rows(output: &str) -> std::result::Result<bool, String> {
+    let value: serde_json::Value = serde_json::from_str(output)
+        .map_err(|err| format!("flatpak list --json returned invalid JSON: {err}"))?;
+    Ok(value.as_array().is_some_and(|rows| !rows.is_empty()))
 }
 
 /// Parse `flatpak remote-ls --app --columns=...` output.
@@ -513,36 +547,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fallback_listing_parses_both_known_layouts() {
-        // The app layout that `installed_apps` asks for.
-        let app_layout = "org.example.App\tExample\t1.0\tflathub\tsystem\tstable\tx86_64\n";
+    fn single_column_scopes_ignore_headers_and_duplicates() {
         assert_eq!(
-            installation_scopes_from_listing(app_layout),
-            vec!["system".to_string()]
+            single_column_scopes("installation\nsystem\nuser\nuser\n"),
+            vec!["system".to_string(), "user".to_string()]
+        );
+        assert!(single_column_scopes("system\torg.example.App\n").is_empty());
+    }
+
+    #[test]
+    fn json_scopes_follow_field_names_not_column_positions() {
+        let both = r#"[
+            {"name":"Example","application_id":"org.example.App","branch":"stable","arch":"x86_64","origin":"flathub","installation":"system"},
+            {"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable","arch":"x86_64","origin":"flathub","installation":"user"}
+        ]"#;
+        assert_eq!(
+            installation_scopes_from_json(both).unwrap(),
+            Some(vec!["system".to_string(), "user".to_string()])
         );
 
-        // Flatpak's actual default when `--columns` is ignored: runtimes and
-        // apps share the same layout, and the installation is the last field.
-        let default_layout = concat!(
-            "Example\torg.example.App\t1.0\tstable\tflathub\tsystem\n",
-            "Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\tuser\n",
-        );
+        // A scoped listing omits the installation field entirely.
+        let scoped =
+            r#"[{"name":"Mesa","application_id":"org.freedesktop.Platform","branch":"25.08"}]"#;
+        assert_eq!(installation_scopes_from_json(scoped).unwrap(), None);
         assert_eq!(
-            installation_scopes_from_listing(default_layout),
-            vec!["system".to_string(), "user".to_string()]
+            installation_scopes_from_json("[]").unwrap(),
+            Some(Vec::new())
         );
     }
 
     #[test]
-    fn fallback_listing_ignores_unknown_shapes_and_duplicate_scopes() {
-        assert!(installation_scopes_from_listing("system\n").is_empty());
-        let repeated = concat!(
-            "A\torg.example.A\t1.0\tstable\tflathub\tsystem\n",
-            "B\torg.example.B\t1.0\tstable\tflathub\tsystem\n",
-        );
-        assert_eq!(
-            installation_scopes_from_listing(repeated),
-            vec!["system".to_string()]
-        );
+    fn json_scopes_reject_malformed_output() {
+        assert!(installation_scopes_from_json("not json").is_err());
+        assert!(installation_scopes_from_json("{}").is_err());
     }
 }

@@ -29,11 +29,20 @@ pub struct BackendStat {
     /// as fresh coverage.
     #[serde(default)]
     pub preserved: bool,
+    /// The backend was listed, but a required privileged metadata refresh was
+    /// skipped or failed. Its rows may miss updates, so an empty update view
+    /// is not trusted as current.
+    #[serde(default)]
+    pub metadata_stale: bool,
 }
 
 impl BackendStat {
-    /// Whether this statistic proves that the backend was refreshed in the
+    /// Whether this statistic proves that the backend was listed in the
     /// current snapshot. Preserved and failed statistics do not.
+    ///
+    /// Privileged metadata freshness is tracked separately by
+    /// `metadata_stale`: a rootless rebuild may still display cached rows, but
+    /// must not turn an empty update result into a current answer.
     pub fn is_fresh(&self) -> bool {
         !self.preserved && self.error.is_none()
     }
@@ -69,6 +78,22 @@ impl BackendId {
             "apt" | "apt-get" | "debian" => Some(BackendId::Apt),
             "dnf" | "rpm" | "fedora" => Some(BackendId::Dnf),
             other if !other.is_empty() => Some(BackendId::Custom(other.to_string())),
+            _ => None,
+        }
+    }
+
+    /// Parse only the canonical backend names used as package-name prefixes.
+    ///
+    /// Aliases such as `rpm` or `debian` stay available for `--backend` and
+    /// `FZPM_BACKENDS`, but a package name like `rpm:amd64` is an apt
+    /// architecture qualifier, not a request to pin the dnf backend.
+    pub fn parse_canonical(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pacman" => Some(BackendId::Pacman),
+            "aur" => Some(BackendId::Aur),
+            "flatpak" => Some(BackendId::Flatpak),
+            "apt" => Some(BackendId::Apt),
+            "dnf" => Some(BackendId::Dnf),
             _ => None,
         }
     }
@@ -519,6 +544,24 @@ mod tests {
         assert!(!BackendId::Custom("nix".into()).is_builtin());
         assert!(!BackendId::parse("nix").unwrap().is_builtin());
         assert!(BackendId::parse("debian").unwrap().is_builtin());
+    }
+
+    #[test]
+    fn only_canonical_prefixes_pin_a_backend() {
+        assert_eq!(
+            BackendId::parse_canonical("pacman"),
+            Some(BackendId::Pacman)
+        );
+        assert_eq!(BackendId::parse_canonical("aur"), Some(BackendId::Aur));
+        assert_eq!(
+            BackendId::parse_canonical("flatpak"),
+            Some(BackendId::Flatpak)
+        );
+        assert_eq!(BackendId::parse_canonical("apt"), Some(BackendId::Apt));
+        assert_eq!(BackendId::parse_canonical("dnf"), Some(BackendId::Dnf));
+        assert_eq!(BackendId::parse_canonical("rpm"), None);
+        assert_eq!(BackendId::parse_canonical("debian"), None);
+        assert_eq!(BackendId::parse_canonical("AMD64"), None);
     }
 
     #[test]
