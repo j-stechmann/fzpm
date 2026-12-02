@@ -5079,8 +5079,8 @@ fn corrupt_record_shards_are_not_trusted() {
         .collect();
     assert!(names.iter().any(|name| name == "foo"), "{names:?}");
 
-    // A same-size edit (invalid UTF-8 in this case) must also invalidate the
-    // records digest, not just a deleted or truncated shard.
+    // A same-size, still-valid edit must also invalidate the records digest,
+    // not just a deleted, truncated or invalid-UTF-8 shard.
     let shard = fs::read_dir(&records)
         .unwrap()
         .flatten()
@@ -5088,8 +5088,12 @@ fn corrupt_record_shards_are_not_trusted() {
         .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
         .expect("a rebuilt record shard");
     let mut bytes = fs::read(&shard).unwrap();
-    let last = bytes.len() - 1;
-    bytes[last] = 0xff;
+    let version = b"1.0-1";
+    let start = bytes
+        .windows(version.len())
+        .position(|window| window == version)
+        .expect("a version field in the record");
+    bytes[start + version.len() - 1] = b'2';
     fs::write(&shard, bytes).unwrap();
 
     let no_refresh = env.run(&["--no-refresh", "list", "--available", "--json"]);

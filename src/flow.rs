@@ -316,7 +316,7 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
         // cache; use what is already there, or explain that it is missing.
         if mode == Mode::Updates && visible_empty && !app.opts.no_refresh {
             return Err(AppError::usage(
-                "the cached update view is empty and --dry-run does not refresh it; run `fzpm cache refresh --mode updates` first",
+                "the cached update view is empty and --dry-run does not refresh it; re-run without --dry-run to refresh, or add --no-refresh to accept the cached empty view",
             ));
         }
         return if usable {

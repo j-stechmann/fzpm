@@ -315,6 +315,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
         } else {
             meta.as_ref().map(|meta| meta.updated_at)
         };
+        let coherent = cache::load_coherent(mode).is_some();
         infos.push(ModeInfo {
             mode: mode.name().to_string(),
             count,
@@ -325,9 +326,11 @@ pub fn cache_info(app: &App) -> Result<i32> {
             } else {
                 cache::cache_age_seconds(mode)
             },
-            stale: no_view_backend || app.manager.is_stale(mode),
+            stale: no_view_backend
+                || (cache::has_index(mode) && !coherent)
+                || app.manager.is_stale(mode),
             metadata_stale: app.manager.metadata_is_stale(mode),
-            coherent: cache::load_coherent(mode).is_some(),
+            coherent,
             missing: !cache::has_index(mode) || view_empty,
             backends,
         });

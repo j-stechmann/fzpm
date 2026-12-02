@@ -74,11 +74,10 @@ impl Flatpak {
             ));
         }
         let apps = parse_installed_apps(&output);
-        if !output.trim().is_empty()
-            && (apps.is_empty()
-                || apps.iter().any(|app| {
-                    !plausible_application(&app.application) || app.installation.is_empty()
-                }))
+        if apps.len() != data_line_count(&output, INSTALLED_COLUMNS)
+            || apps
+                .iter()
+                .any(|app| !plausible_application(&app.application))
         {
             return Err(format!(
                 "{} list --app returned rows that do not match the requested columns; cannot read installed applications",
@@ -157,8 +156,8 @@ impl Flatpak {
             ));
         }
         let refs = parse_available_refs(&output);
-        if !output.trim().is_empty()
-            && (refs.is_empty() || refs.iter().any(|reference| !looks_like_ref(reference)))
+        if refs.len() != data_line_count(&output, AVAILABLE_COLUMNS)
+            || refs.iter().any(|reference| !looks_like_ref(reference))
         {
             return Err(format!(
                 "{} remote-ls returned rows that do not match the requested columns; cannot read available applications",
@@ -322,6 +321,20 @@ fn expected_header(fields: &[&str], expected: &str) -> bool {
         == expected
 }
 
+/// Number of non-empty lines that are data rather than the expected header.
+fn data_line_count(output: &str, expected: &str) -> usize {
+    output
+        .lines()
+        .filter(|line| {
+            if line.trim().is_empty() {
+                return false;
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            !expected_header(&fields, expected)
+        })
+        .count()
+}
+
 /// Parse `flatpak list --app --columns=...` output.
 pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
     let mut apps = Vec::new();
@@ -364,7 +377,10 @@ pub fn parse_installed_apps_json(output: &str) -> std::result::Result<Vec<Instal
     for row in rows {
         let application = field(row, &["application", "application_id"]);
         if application.is_empty() {
-            continue;
+            return Err(
+                "flatpak list --json did not identify an application id; cannot read installed applications"
+                    .to_string(),
+            );
         }
         let installation = field(row, &["installation", "installation_id"]);
         if installation.is_empty() {
@@ -499,11 +515,29 @@ pub fn parse_available_refs(output: &str) -> Vec<AvailableRef> {
 
 fn looks_like_ref(reference: &AvailableRef) -> bool {
     let app_id = plausible_application(&reference.application);
-    let arch = matches!(
-        reference.arch.as_str(),
-        "x86_64" | "aarch64" | "i386" | "arm" | "riscv64"
-    ) || reference.arch.is_empty();
+    let arch = plausible_arch(&reference.arch);
     app_id && arch
+}
+
+/// Flatpak ships on many architectures and new ones appear over time, so
+/// validate the shape (no whitespace/header, usually containing a digit)
+/// rather than a fixed allowlist. The default text layout puts the origin in
+/// the architecture position, and origins like `flathub` fail this check.
+fn plausible_arch(arch: &str) -> bool {
+    arch.is_empty()
+        || (arch == "arm" || arch.chars().any(|ch| ch.is_ascii_digit()))
+            && !arch.chars().any(char::is_whitespace)
+            && !matches!(
+                arch.to_ascii_lowercase().as_str(),
+                "application"
+                    | "application id"
+                    | "name"
+                    | "version"
+                    | "origin"
+                    | "installation"
+                    | "branch"
+                    | "arch"
+            )
 }
 
 pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<AvailableRef>, String> {
@@ -523,7 +557,10 @@ pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<Availa
     for row in rows {
         let application = field(row, &["application", "application_id"]);
         if application.is_empty() {
-            continue;
+            return Err(
+                "flatpak remote-ls --json did not identify an application id; cannot read available applications"
+                    .to_string(),
+            );
         }
         refs.push(AvailableRef {
             application,
@@ -816,6 +853,51 @@ mod tests {
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].application, "org.example.App");
         assert_eq!(refs[0].origin, "flathub");
+    }
+
+    #[test]
+    fn unknown_json_schemas_are_not_an_empty_list() {
+        let unknown = r#"[{"name":"Example","branch":"stable"}]"#;
+        assert!(parse_installed_apps_json(unknown).is_err());
+        assert!(parse_available_refs_json(unknown).is_err());
+        assert!(parse_installed_apps_json("[]").unwrap().is_empty());
+        assert!(parse_available_refs_json("[]").unwrap().is_empty());
+    }
+
+    #[test]
+    fn header_only_text_is_an_empty_list() {
+        assert_eq!(
+            data_line_count(
+                "Application\tName\tVersion\tOrigin\tInstallation\tBranch\tArch\n",
+                INSTALLED_COLUMNS
+            ),
+            0
+        );
+        assert_eq!(
+            data_line_count(
+                "Application\tName\tVersion\tOrigin\tBranch\tArch\n",
+                AVAILABLE_COLUMNS
+            ),
+            0
+        );
+        assert_eq!(
+            data_line_count(
+                "org.example.App\tExample\t1.0\tflathub\tuser\tstable\tx86_64\n",
+                INSTALLED_COLUMNS
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn architecture_validation_is_shape_based() {
+        assert!(plausible_arch("x86_64"));
+        assert!(plausible_arch("ppc64el"));
+        assert!(plausible_arch("s390x"));
+        assert!(plausible_arch("loong64"));
+        assert!(plausible_arch("arm"));
+        assert!(!plausible_arch("flathub"));
+        assert!(!plausible_arch("stable"));
     }
 
     #[test]
