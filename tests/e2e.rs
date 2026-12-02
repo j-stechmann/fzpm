@@ -170,6 +170,9 @@ fn json_errors_stay_machine_readable() {
 fn human_list_search_limits_and_quiet() {
     let env = TestEnv::new();
     env.pacman_script();
+    // A successful rootless metadata refresh keeps the list view current, so
+    // the quiet test is about output suppression rather than a stale warning.
+    env.checkupdates_script("2");
     env.add_sync("extra", "alpha", "1.0-1", "first alphabet package");
     env.add_sync("extra", "alphabet", "1.0-1", "second alphabet package");
     env.add_sync("extra", "beta", "2.0-1", "beta package");
@@ -262,9 +265,9 @@ fn cache_info_clear_and_refresh_modes() {
     assert_eq!(summary["modes"]["available"], 1, "{summary}");
     assert_eq!(summary["modes"]["installed"], 1, "{summary}");
     assert_eq!(summary["modes"]["updates"], 1, "{summary}");
-    assert_eq!(summary["fresh"]["available"], 1, "{summary}");
-    assert_eq!(summary["fresh"]["installed"], 1, "{summary}");
-    assert_eq!(summary["fresh"]["updates"], 1, "{summary}");
+    assert_eq!(summary["refreshed"]["available"], 1, "{summary}");
+    assert_eq!(summary["refreshed"]["installed"], 1, "{summary}");
+    assert_eq!(summary["refreshed"]["updates"], 1, "{summary}");
     assert_eq!(summary["total"], 3, "{summary}");
 
     let aliases = env.run(&[
@@ -301,19 +304,39 @@ fn cache_info_clear_and_refresh_modes() {
     let json = json_array(&path_json);
     assert_eq!(
         json["path"],
-        env.cache.join("v9").to_str().unwrap(),
+        env.cache.join("v10").to_str().unwrap(),
         "{json}"
     );
 
-    fs::create_dir_all(env.cache.join("v8")).unwrap();
+    // A real older cache has recognizable contents; an unrelated v-shaped
+    // directory in a shared FZPM_CACHE_DIR must survive.
+    fs::create_dir_all(env.cache.join("v8/available")).unwrap();
+    fs::create_dir_all(env.cache.join("v1/unrelated")).unwrap();
+    fs::write(env.cache.join("v1/unrelated/data"), b"unrelated").unwrap();
     fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
+
+    let dry = env.run(&["--dry-run", "--json", "cache", "clear"]);
+    assert_success(&dry);
+    let json = json_array(&dry);
+    assert_eq!(json["cleared"], false, "{json}");
+    assert_eq!(json["dry_run"], true, "{json}");
+    assert!(env.cache.join("v10").exists(), "dry run deleted the cache");
+    assert!(
+        env.cache.join("v8").exists(),
+        "dry run deleted an old cache"
+    );
+
     let cleared = env.run(&["cache", "clear"]);
     assert_success(&cleared);
     assert!(stdout(&cleared).contains("Cache cleared."));
-    assert!(!env.cache.join("v9").exists());
+    assert!(!env.cache.join("v10").exists());
     assert!(
         !env.cache.join("v8").exists(),
-        "cache clear must remove older cache versions too"
+        "cache clear must remove older fzpm cache versions too"
+    );
+    assert!(
+        env.cache.join("v1/unrelated/data").exists(),
+        "cache clear must not delete unrelated v-shaped directories"
     );
     assert!(
         env.cache.join("keep-me.txt").exists(),
@@ -325,8 +348,8 @@ fn cache_info_clear_and_refresh_modes() {
     let json = json_array(&cleared_json);
     assert_eq!(json["cleared"], true, "{json}");
     assert_eq!(
-        json["cache"],
-        env.cache.join("v9").to_str().unwrap(),
+        json["path"],
+        env.cache.join("v10").to_str().unwrap(),
         "{json}"
     );
 
@@ -481,7 +504,7 @@ fn failing_backend_is_reported_and_cached_without_data() {
     env.script("checkupdates", "#!/bin/sh\nexit 1\n");
 
     let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
-    assert_success(&refreshed);
+    assert_eq!(refreshed.status.code(), Some(1), "{}", stderr(&refreshed));
     assert_eq!(json_array(&refreshed)["total"], 0);
     assert_eq!(json_array(&refreshed)["stale"]["available"], true);
     assert!(
@@ -752,7 +775,7 @@ exit 0
 
     // Make the next cache write observable even if the first refresh happened
     // in the same second as the picker.
-    let meta_path = env.cache.join("v9/updates/meta.json");
+    let meta_path = env.cache.join("v10/updates/meta.json");
     let mut meta: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
     meta["updated_at"] = serde_json::json!(1);
@@ -1090,7 +1113,7 @@ fn pty_decline_and_accept_update_and_remove() {
     let declined = pty_run(&env, "update foo", "n\n");
     let text = format!("{}{}", stdout(&declined), stderr(&declined));
     assert!(
-        text.contains("Update aborted. Nothing was changed."),
+        text.contains("Update declined. Nothing was changed."),
         "{text}"
     );
     assert!(env.log_contents().is_empty(), "{}", env.log_contents());
@@ -1109,7 +1132,7 @@ fn pty_decline_and_accept_update_and_remove() {
     let declined_remove = pty_run(&env, "remove foo", "n\n");
     let text = format!("{}{}", stdout(&declined_remove), stderr(&declined_remove));
     assert!(
-        text.contains("Removal aborted. Nothing was removed."),
+        text.contains("Removal declined. Nothing was removed."),
         "{text}"
     );
     assert!(env.log_contents().is_empty());
@@ -1305,10 +1328,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     fs::write(&session, pkg.record_line() + "\n").unwrap();
     let custom = env.run_with_env(
         &["__preview", &pkg.key],
-        &[
-            ("FZPM_BACKENDS", "custom"),
-            ("FZPM_SESSION_INDEX", session.to_str().unwrap()),
-        ],
+        &[("FZPM_SESSION_INDEX", session.to_str().unwrap())],
     );
     assert_success(&custom);
     assert!(
@@ -1599,7 +1619,7 @@ fn apt_candidate_failure_is_reported() {
         &["cache", "refresh", "--mode", "available", "--json"],
         &extra,
     );
-    assert_success(&refreshed);
+    assert_eq!(refreshed.status.code(), Some(1), "{}", stderr(&refreshed));
     assert_eq!(json_array(&refreshed)["total"], 0);
     assert!(
         stderr(&refreshed).contains("apt list exploded"),
@@ -1702,7 +1722,7 @@ exit 0
         &["cache", "refresh", "--mode", "updates", "--json"],
         &fail_envs,
     );
-    assert_success(&updates);
+    assert_eq!(updates.status.code(), Some(1), "{}", stderr(&updates));
     assert_eq!(json_array(&updates)["total"], 0);
     assert!(
         stderr(&updates).contains("check-update failed"),
@@ -1713,7 +1733,7 @@ exit 0
         &["cache", "refresh", "--mode", "available", "--json"],
         &fail_envs,
     );
-    assert_success(&available);
+    assert_eq!(available.status.code(), Some(1), "{}", stderr(&available));
     assert_eq!(json_array(&available)["total"], 0);
     assert!(
         stderr(&available).contains("failed"),
@@ -1871,7 +1891,7 @@ exit 0
             ("HOME", no_cache.dir.path().to_str().unwrap()),
         ],
     );
-    assert_success(&refreshed);
+    assert_eq!(refreshed.status.code(), Some(1), "{}", stderr(&refreshed));
     assert_eq!(json_array(&refreshed)["total"], 0);
     assert!(
         stderr(&refreshed).contains("failed"),
@@ -1952,7 +1972,7 @@ fn aur_fallback_and_failed_update_check_are_not_current() {
         &["cache", "refresh", "--mode", "updates", "--json"],
         &update_envs,
     );
-    assert_success(&refreshed);
+    assert_eq!(refreshed.status.code(), Some(1), "{}", stderr(&refreshed));
     assert_eq!(
         json_array(&refreshed)["stale"]["updates"],
         true,
@@ -1994,7 +2014,7 @@ fn aur_fallback_and_failed_update_check_are_not_current() {
         &["cache", "refresh", "--mode", "updates", "--json"],
         &noisy_envs,
     );
-    assert_success(&refreshed);
+    assert_eq!(refreshed.status.code(), Some(1), "{}", stderr(&refreshed));
     assert_eq!(
         json_array(&refreshed)["stale"]["updates"],
         true,
@@ -2031,6 +2051,7 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
     env.add_update("foo", "1.0-1", "1.1-1");
     let dnf = env.script("dnf-legacy", "#!/bin/sh\nexit 0\n");
     let envs = [
+        ("FZPM_BACKENDS", "pacman,dnf"),
         ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
         ("FZPM_NO_SUDO", "1"),
     ];
@@ -2038,11 +2059,11 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
     // A snapshot from a build before the metadata_stale field existed can
     // carry the evidence only in the note; migration must keep it when the
     // rows are preserved.
-    let updates_dir = env.cache.join("v9/updates");
+    let updates_dir = env.cache.join("v10/updates");
     fs::create_dir_all(updates_dir.join("records")).unwrap();
     fs::write(updates_dir.join("index.tsv"), "").unwrap();
     let legacy = serde_json::json!({
-        "version": 9,
+        "version": 10,
         "mode": "updates",
         "updated_at": 1,
         "count": 0,
@@ -2182,11 +2203,11 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
 }
 
 #[test]
-fn old_cache_version_is_rebuilt_instead_of_trusted() {
+fn old_cache_version_is_not_trusted_without_refresh() {
     let env = TestEnv::new();
     env.pacman_script();
 
-    // v8 is the released cache format. Its failed-refresh evidence may exist
+    // v8 is an older cache format. Its failed-refresh evidence may exist
     // only in notes the current model cannot always interpret, so an empty v8
     // snapshot must not answer a current invocation.
     let old = env.cache.join("v8/updates");
@@ -2704,12 +2725,12 @@ exit 0
 }
 
 #[test]
-fn flatpak_ignored_columns_uses_scoped_json_without_installation_field() {
+fn flatpak_unscoped_json_without_installation_is_not_guessed() {
     let env = TestEnv::new();
     // An older compatibility response ignores --columns and emits a scoped
-    // five-column listing. Its JSON omits the installation field, so the
-    // planner must ask which scope actually has rows instead of guessing a
-    // column position.
+    // listing. Its JSON omits the installation field, so the planner cannot
+    // prove that a named installation is not being skipped and must refuse to
+    // build a full-upgrade plan instead of guessing --user/--system.
     let flatpak = env.script(
         "flatpak-scoped-json",
         r#"#!/bin/sh
@@ -2718,67 +2739,6 @@ case "$1" in
     case " $* " in
       *" --columns=installation "*)
         printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\n'
-        ;;
-      *" --user --json "*)
-        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
-        ;;
-      *" --system --json "*)
-        # Real Flatpak prints nothing for an installation with no refs.
-        ;;
-
-      *" --json "*)
-        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
-        ;;
-    esac
-    ;;
-esac
-exit 0
-"#,
-    );
-    let envs = [
-        ("FZPM_BACKENDS", "flatpak"),
-        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
-    ];
-
-    let card = env.run_with_env(&["__preview", "__all__"], &envs);
-    assert_success(&card);
-    let card_text = stdout(&card);
-    assert!(
-        card_text.contains("update -y --noninteractive --user"),
-        "the scoped JSON fallback must select the user installation:\n{card_text}"
-    );
-    assert!(
-        !card_text.contains("--installation=") && !card_text.contains("--system"),
-        "the fallback must not guess a system or named installation:\n{card_text}"
-    );
-
-    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
-    assert_success(&dry);
-    let dry_text = stdout(&dry);
-    assert!(
-        dry_text.contains("flatpak-scoped-json update -y --noninteractive --user"),
-        "the action must use the user installation:\n{dry_text}"
-    );
-}
-
-#[test]
-fn flatpak_scoped_json_failure_does_not_silently_narrow_the_plan() {
-    let env = TestEnv::new();
-    let flatpak = env.script(
-        "flatpak-scoped-fail",
-        r#"#!/bin/sh
-case "$1" in
-  list)
-    case " $* " in
-      *" --columns=installation "*)
-        printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\n'
-        ;;
-      *" --user --json "*)
-        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
-        ;;
-      *" --system --json "*)
-        echo 'system listing exploded' >&2
-        exit 4
         ;;
       *" --json "*)
         printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
@@ -2799,20 +2759,20 @@ exit 0
     let card_text = stdout(&card);
     assert!(
         card_text.contains("Could not build the upgrade plan")
-            && card_text.contains("system listing exploded"),
-        "the scoped failure must be reported instead of narrowing the plan:\n{card_text}"
+            && card_text.contains("cannot determine every installed scope"),
+        "the card must refuse to narrow the plan:\n{card_text}"
     );
     assert!(
-        !card_text.contains("--user"),
-        "the card must not silently fall back to only the user scope:\n{card_text}"
+        !card_text.contains("--user") && !card_text.contains("--system"),
+        "the card must not guess a user or system scope:\n{card_text}"
     );
 
     let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
-    assert_ne!(dry.status.code(), Some(0));
+    assert_eq!(dry.status.code(), Some(1), "{}", stderr(&dry));
     assert!(
-        !stdout(&dry).contains("--user"),
-        "the action must not silently fall back to only the user scope:\n{}",
-        stdout(&dry)
+        stderr(&dry).contains("cannot determine every installed scope"),
+        "the action must fail instead of narrowing the plan:\n{}",
+        stderr(&dry)
     );
 }
 
@@ -3656,7 +3616,10 @@ fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
-        text.contains("foo") && text.contains("Starting a full upgrade"),
+        text.contains("Starting a full upgrade")
+            && text.contains("pacman")
+            && text.contains("foo")
+            && text.contains("1.0-1 → 1.1-1"),
         "the full-upgrade table hid a successful backend's cached update:\n{text}"
     );
     assert!(
@@ -3714,7 +3677,10 @@ exit 0
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
-        text.contains("foo") && text.contains("Starting a full upgrade"),
+        text.contains("Starting a full upgrade")
+            && text.contains("pacman")
+            && text.contains("foo")
+            && text.contains("1.0-1 → 1.1-1"),
         "the table lost the successfully refreshed backend's row:\n{text}"
     );
     assert!(
@@ -3915,7 +3881,7 @@ exit 0
     // be resolved from the allowed backend while the pre-refresh index still
     // proves that the allowed backend also knows it. The disabled AUR entry
     // must not turn this into a hard error.
-    let records = env.cache.join("v9/available/records");
+    let records = env.cache.join("v10/available/records");
     for entry in fs::read_dir(&records).unwrap().flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {
@@ -4032,7 +3998,7 @@ exit 0
 }
 
 #[test]
-fn filtered_empty_update_cache_uses_the_explicit_refresh_policy() {
+fn dry_run_does_not_refresh_an_empty_filtered_update_view() {
     let env = TestEnv::new();
     env.pacman_script();
     env.add_sync("extra", "foo", "1.1-1", "foo");
@@ -4061,24 +4027,28 @@ exit 0
     fs::create_dir_all(&lists).unwrap();
     let status = env.dir.path().join("dpkg-status");
     fs::write(&status, "").unwrap();
-    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nexit 130\n");
     let both = [
         ("FZPM_BACKENDS", "pacman,apt"),
         ("FZPM_APT_GET", apt_get.to_str().unwrap()),
         ("FZPM_APT_LIST", apt.to_str().unwrap()),
         ("FZPM_APT_LISTS", lists.to_str().unwrap()),
         ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
-        ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
     ];
+    env.clear_log();
 
-    // The visible apt update view is empty, so this is the same "empty update
-    // cache" case that is allowed to explain and request a privileged refresh.
+    // A dry run uses the existing cache and never executes the empty view's
+    // privileged refresh or rewrites the cache.
     let output = env.run_with_env(&["--backend", "apt", "--dry-run", "update"], &both);
-    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     assert!(
-        stdout(&output).contains("apt-get update"),
-        "an empty visible update cache must use the explicit refresh policy:\n{}",
-        stdout(&output)
+        stderr(&output).contains("--dry-run does not refresh"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        !env.log_contents().contains("apt-get update"),
+        "dry run executed a privileged refresh:\n{}",
+        env.log_contents()
     );
 }
 
@@ -4428,11 +4398,11 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
     empty_available.add_sync("extra", "unused", "1.0-1", "unused");
     empty_available.checkupdates_script("2");
     let output = empty_available.run(&["install"]);
-    assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
+    assert_success(&output);
     assert!(
-        stderr(&output).contains("no packages were found"),
+        stdout(&output).contains("No packages are available for the enabled backends."),
         "{}",
-        stderr(&output)
+        stdout(&output)
     );
     assert!(
         !stderr(&output).contains("cache refresh --mode available"),
@@ -4443,11 +4413,11 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
     let empty_installed = TestEnv::new();
     empty_installed.script("pacman", "#!/bin/sh\nexit 0\n");
     let output = empty_installed.run(&["remove"]);
-    assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
+    assert_success(&output);
     assert!(
-        stderr(&output).contains("no installed packages were found"),
+        stdout(&output).contains("No installed packages were found for the enabled backends."),
         "{}",
-        stderr(&output)
+        stdout(&output)
     );
     assert!(
         !stderr(&output).contains("cache refresh --mode installed"),
@@ -4468,8 +4438,13 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
         flatpak_env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &flatpak_envs);
     assert_success(&output);
     assert!(
-        stdout(&output).contains("No commands to run."),
+        stdout(&output).contains("No upgrade commands are needed for the enabled backends."),
         "{}",
+        stdout(&output)
+    );
+    assert!(
+        !stdout(&output).contains("Running a full upgrade"),
+        "an empty plan must not claim an upgrade is running:\n{}",
         stdout(&output)
     );
 
@@ -4485,7 +4460,10 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
     assert_eq!(result["dry_run"], true, "{result}");
     assert_eq!(result["exit_code"], 0, "{result}");
     assert_eq!(result["commands"].as_array().unwrap().len(), 0, "{result}");
-    assert_eq!(result["message"], "No commands to run. Nothing to do.");
+    assert_eq!(
+        result["message"],
+        "No upgrade commands are needed for the enabled backends."
+    );
 }
 
 #[test]
@@ -4912,7 +4890,7 @@ fn filtered_refresh_reports_fresh_and_preserved_counts_consistently() {
     assert_success(&filtered);
     let summary = json_array(&filtered);
     assert_eq!(summary["modes"]["available"], 2, "{summary}");
-    assert_eq!(summary["fresh"]["available"], 1, "{summary}");
+    assert_eq!(summary["refreshed"]["available"], 1, "{summary}");
     assert_eq!(summary["total"], 2, "{summary}");
 
     // The metadata must reconcile: the mode count equals the sum of the
@@ -4939,4 +4917,371 @@ fn filtered_refresh_reports_fresh_and_preserved_counts_consistently() {
         .expect("preserved AUR statistic");
     assert_eq!(aur_stat["count"], 1, "{aur_stat}");
     assert_eq!(aur_stat["preserved"], true, "{aur_stat}");
+}
+
+#[test]
+fn failed_rows_survive_a_view_stale_refresh() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("0");
+    let aur = env.script(
+        "paru",
+        r#"#!/bin/sh
+case "$1" in
+  -Qua) echo "slow-aur 1.0 -> 1.1" ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+    ];
+    let primed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&primed);
+
+    // The filtered refresh preserves the AUR rows, so the full view is stale
+    // for coverage reasons even though its generation is still current.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "updates",
+            "--json",
+        ],
+        &both,
+    );
+    assert_success(&filtered);
+    let info = env.run_with_env(&["cache", "info", "--json"], &both);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info");
+    assert_eq!(updates["stale"], true, "{updates}");
+
+    // A transient pacman failure must not erase pacman's otherwise current
+    // rows merely because the other backend was preserved.
+    let failing = env.script(
+        "pacman-fail",
+        "#!/bin/sh\ncase \"$1\" in\n  -Qu) echo 'pacman -Qu exploded' >&2; exit 4 ;;\nesac\nexit 0\n",
+    );
+    let refresh_envs = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ("FZPM_PACMAN_CMD", failing.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+    ];
+    let failed = env.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &refresh_envs,
+    );
+    assert_success(&failed);
+    assert!(
+        stderr(&failed).contains("pacman -Qu exploded"),
+        "{}",
+        stderr(&failed)
+    );
+
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &both);
+    assert_success(&list);
+    let names: Vec<String> = json_array(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "foo"),
+        "a view-only stale refresh erased the failed backend's rows: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "the successful backend's rows are missing: {names:?}"
+    );
+}
+
+#[test]
+fn corrupt_record_shards_are_not_trusted() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+
+    let records = env.cache.join("v10/available/records");
+    let shard = fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .expect("a record shard");
+    fs::remove_file(&shard).unwrap();
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["coherent"], false, "{available}");
+    assert_eq!(available["stale"], true, "{available}");
+    assert_eq!(available["missing"], false, "{available}");
+
+    let no_refresh = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_eq!(
+        no_refresh.status.code(),
+        Some(2),
+        "a partial cache must not answer --no-refresh:\n{}",
+        stderr(&no_refresh)
+    );
+
+    let rebuilt = env.run(&["list", "--available", "--json"]);
+    assert_success(&rebuilt);
+    let names: Vec<String> = json_array(&rebuilt)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|name| name == "foo"), "{names:?}");
+}
+
+#[test]
+fn preserved_failed_stat_keeps_its_error() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    let failing = env.script("paru-fail", "#!/bin/sh\necho 'aur offline' >&2\nexit 4\n");
+    let no_home = env.dir.path().join("no-home");
+    let refresh_envs = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", failing.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+        ("HOME", no_home.to_str().unwrap()),
+    ];
+    let failed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &refresh_envs,
+    );
+    assert_success(&failed);
+
+    // A filtered refresh cannot rebuild AUR, but it must not replace the real
+    // failure with a neutral preservation note.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "available",
+            "--json",
+        ],
+        &refresh_envs,
+    );
+    assert_success(&filtered);
+    let info = env.run_with_env(&["cache", "info", "--json"], &refresh_envs);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    let aur_stat = available["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "aur")
+        .expect("preserved AUR statistic");
+    assert_eq!(aur_stat["preserved"], true, "{aur_stat}");
+    assert!(
+        aur_stat["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("aur offline")),
+        "the preserved statistic lost its real error: {aur_stat}"
+    );
+}
+
+#[test]
+fn dry_run_does_not_refresh_the_cache() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let meta_path = env.cache.join("v10/available/meta.json");
+    let before = fs::read(&meta_path).unwrap();
+    env.clear_log();
+
+    let output = env.run(&["--dry-run", "cache", "refresh", "--mode", "available"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("--dry-run"), "{}", stderr(&output));
+    assert!(
+        env.log_contents().is_empty(),
+        "a dry run executed a package manager:\n{}",
+        env.log_contents()
+    );
+    assert_eq!(
+        fs::read(&meta_path).unwrap(),
+        before,
+        "a dry run rewrote the cache metadata"
+    );
+
+    for args in [
+        &["--dry-run", "list", "--available", "--refresh"][..],
+        &["--dry-run", "search", "foo", "--refresh"][..],
+    ] {
+        let output = env.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).contains("--dry-run"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn json_flag_after_separator_and_clap_errors_stay_human() {
+    let env = TestEnv::new();
+    env.pacman_script();
+
+    // A positional after `--` is not the --json flag.
+    let output = env.run(&["list", "--", "--json"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stdout(&output).is_empty(),
+        "human mode must not emit JSON: {}",
+        stdout(&output)
+    );
+    assert!(stderr(&output).contains("--json"), "{}", stderr(&output));
+
+    // A real --json clap error is one clean JSON object with no usage dump or
+    // hidden command in the machine field.
+    let clap = env.run(&["--json", "--bogus"]);
+    assert_eq!(clap.status.code(), Some(2), "{}", stderr(&clap));
+    let json = json_array(&clap);
+    let message = json["error"].as_str().unwrap();
+    assert!(!message.contains('\n'), "{json}");
+    assert!(!message.contains("__preview"), "{json}");
+    assert_eq!(json["success"], false, "{json}");
+
+    let version = env.run(&["--json", "--version"]);
+    assert_success(&version);
+    let json = json_array(&version);
+    assert!(
+        json["version"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "{json}"
+    );
+}
+
+#[test]
+fn invalid_backend_environment_and_unavailable_full_upgrade_are_reported() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+
+    let invalid = env.run_with_env(&["list"], &[("FZPM_BACKENDS", "nope")]);
+    assert_eq!(invalid.status.code(), Some(2), "{}", stderr(&invalid));
+    assert!(
+        stderr(&invalid).contains("unknown backend 'nope'"),
+        "{}",
+        stderr(&invalid)
+    );
+
+    let missing = env.dir.path().join("missing-flatpak");
+    let output = env.run_with_env(
+        &["--yes", "--dry-run", "update", "--all"],
+        &[
+            ("FZPM_BACKENDS", "pacman,flatpak"),
+            ("FZPM_FLATPAK_CMD", missing.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+    assert!(
+        stderr(&output).contains("flatpak backend was requested but is not available"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn apt_failure_with_empty_stderr_still_names_the_command() {
+    let env = TestEnv::new();
+    let apt_get = env.script("apt-get", "#!/bin/sh\nexit 0\n");
+    let apt = env.script("apt", "#!/bin/sh\nexit 9\n");
+    let lists = env.dir.path().join("apt-lists");
+    fs::create_dir_all(&lists).unwrap();
+    let status = env.dir.path().join("dpkg-status");
+    fs::write(&status, "").unwrap();
+    let extra = [
+        ("FZPM_BACKENDS", "apt"),
+        ("FZPM_APT_GET", apt_get.to_str().unwrap()),
+        ("FZPM_APT_LIST", apt.to_str().unwrap()),
+        ("FZPM_APT_LISTS", lists.to_str().unwrap()),
+        ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
+    ];
+    let output = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &extra,
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("list") && err.contains("failed") && !err.contains("apt: \n"),
+        "an empty apt stderr must still name the failed command:\n{err}"
+    );
+}
+
+#[test]
+fn declined_json_result_is_a_successful_no_op() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+
+    let declined = pty_run(&env, "--json update foo", "n\n");
+    assert_eq!(declined.status.code(), Some(0), "{}", stderr(&declined));
+    let line = stdout(&declined)
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('{'))
+        .expect("a JSON result line")
+        .to_string();
+    let json: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(json["accepted"], false, "{json}");
+    assert_eq!(json["success"], true, "{json}");
+    assert_eq!(json["exit_code"], 0, "{json}");
+    assert_eq!(json["message"], "Update declined. Nothing was changed.");
 }

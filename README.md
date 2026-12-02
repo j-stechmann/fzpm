@@ -28,7 +28,8 @@ $ fzpm remove           # pick installed packages, confirm, remove
    flatpak, apt and dnf are included.
 3. **Automation first.** Explicit package names skip the picker, `--yes` skips
    confirmation, `--json` produces machine-readable output, and every command
-   has a stable exit code. `--dry-run` shows exactly what would run.
+   has a stable exit code. `--dry-run` shows the planned commands without
+   executing a package action, a cache refresh or a cache deletion.
 4. **Cache the managers' answers, refreshed by the managers.** Backends ask the
    package manager for its package names and updates (`pacman -Slq`/`-Qu` and
    `checkupdates`, `paru -Sl`/`-Qua`, flatpak app IDs from
@@ -237,7 +238,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    statistic; if a backend failed, a required privileged metadata refresh was
    skipped or failed, or the empty snapshot is stale and `--no-refresh` was
    given, fzpm reports the incomplete cache and exits non-zero instead.
-6. Declining prints `Update aborted. Nothing was changed.`
+6. Declining prints `Update declined. Nothing was changed.`
 
 ### Remove
 
@@ -245,7 +246,7 @@ pins apt and passes `flatpak:amd64` as the package name.
 2. Installed packages from every backend are listed (pacman, flatpak, …).
 3. Select packages, confirm.
 4. sudo is requested once if needed, then removals run non-interactively.
-5. Declining prints `Removal aborted. Nothing was removed.`
+5. Declining prints `Removal declined. Nothing was removed.`
 
 Pressing `ESC` cancels the picker and prints the corresponding
 `... cancelled.` message.
@@ -316,8 +317,12 @@ Backend details that matter for correctness:
   under fzpm's cache (`CHECKUPDATES_DB`), exactly like CachyOS's package
   installer: exit 0 means updates were listed, exit 2 means the fresh database
   is up to date, and any other status falls back to the local `pacman -Qu`
-  view. If `checkupdates` is not installed, fzpm uses `pacman -Qu` and, on an
-  explicit refresh, offers to run `pacman -Sy` with sudo instead.
+  view. If `checkupdates` is installed but fails, the empty-view error names
+  the failure and recommends fixing `checkupdates` or running the equivalent
+  privileged `pacman -Sy`; repeating `cache refresh` alone is not presented as
+  a guaranteed recovery. If `checkupdates` is not installed, fzpm uses
+  `pacman -Qu` and, on an explicit refresh, offers to run `pacman -Sy` with
+  sudo instead.
   `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
   database with `--dbpath`, so the list, confirmation table and preview agree.
   Update rows take their repository from the sync databases while refreshing,
@@ -347,7 +352,11 @@ Backend details that matter for correctness:
   `flatpak install <app>` lets flatpak resolve. System, user and named system
   installations remain distinct; a named installation is addressed with
   `--installation=<id>` using the id from Flatpak's `system (<id>)` display
-  string, not the display string itself.
+  string, not the display string itself. A full upgrade enumerates every
+  installation, including runtime-only and named ones; if the installed
+  Flatpak ignores `--columns=installation` and its JSON listing cannot identify
+  the installation, fzpm refuses to build a narrowed plan instead of guessing
+  from `--user`/`--system` alone.
 - apt uses `apt list` to obtain the candidate version, so pinning and suite
   priorities are left to apt; the package metadata comes from the parsed
   `Packages` files. Its preview is `apt show <name>`. dnf uses
@@ -372,7 +381,7 @@ Backend details that matter for correctness:
 ## Cache
 
 ```
-$XDG_CACHE_HOME/fzpm/v9/
+$XDG_CACHE_HOME/fzpm/v10/
   available/index.tsv        # name<TAB>key lines fed to fzf
   available/records/NNN.tsv  # full records, 128 shards
   available/meta.json        # timestamp, counts, per-backend stats + notes
@@ -413,21 +422,29 @@ $XDG_CACHE_HOME/fzpm/v9/
   refresh was skipped or failed, because the listing may simply have missed
   updates.
 - If a backend fails during a refresh, its previous records are preserved
-  instead of being dropped, except when an already-stale update snapshot is
-  rebuilt: those outdated update rows are dropped rather than presented as
-  current. The failed backend keeps its error and leaves the cache stale;
-  `cache refresh` warns about it and its JSON summary includes per-mode
-  `stale`, `fresh` and `metadata_stale` maps, while later
-  `list`/`search`/picker runs retry the backend. Those maps describe the
-  selected backend view: a filtered refresh does not claim that preserved
-  backends are current. A filtered refresh only rebuilds the selected backends; rows from
-  the others are kept and only the refreshed backends get fresh statistics.
-  Preserved rows have their own statistic marked `preserved`, so the mode's
-  package count still equals the sum of its backend counts. Re-enabling one of
-  the preserved backends makes the cache stale, so its old rows are rebuilt
-  before they are trusted again. A full-upgrade table still shows known rows
-  from backends that refreshed successfully and warns when the list is
-  incomplete or was invalidated by a later action.
+  instead of being dropped, except when the update snapshot predates a
+  successful action (a generation change): those outdated update rows are
+  dropped rather than presented as current. An incomplete view caused only by
+  a preserved backend is not a generation change and does not discard the
+  failed backend's rows. The failed backend keeps its error and leaves the
+  cache stale; `cache refresh` warns about it and its JSON summary includes
+  per-mode `stale` (view-aware), `metadata_stale` and `refreshed` maps, while
+  later `list`/`search`/picker runs retry the backend. `modes` and `total` are
+  cache-wide; a filtered refresh does not claim that preserved backends are
+  current. A filtered refresh only rebuilds the selected backends; rows from
+  the others are kept and only the refreshed backends get refreshed
+  statistics. Preserved rows have their own statistic marked `preserved`, so
+  the mode's package count still equals the sum of its backend counts, and a
+  preserved statistic keeps the previous error so the reason is not lost.
+  Re-enabling one of the preserved backends makes the cache stale, so its old
+  rows are rebuilt before they are trusted again. A full-upgrade table still
+  shows known rows from backends that refreshed successfully and warns when
+  the list is incomplete or was invalidated by a later action.
+- A cache whose index, metadata and record shards do not agree (for example
+  after a crash or a deleted shard) is treated as stale and rebuilt. Writers
+  serialize through a per-mode lock and `meta.json` records the shard
+  manifest, so a partial snapshot is never presented as a complete or
+  genuinely empty result.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
 - A successful install/update/remove bumps a cache generation. Existing
@@ -444,13 +461,23 @@ $XDG_CACHE_HOME/fzpm/v9/
   explicitly and is the place where fzpm will explain and ask for sudo for
   root-requiring backends; it rejects `--no-refresh` because an explicit
   rebuild cannot honour "do not rebuild". `list --refresh` and `search
-  --refresh` do the same.
-- Per-backend freshness is recorded as a note in `meta.json` and shown by
-  `cache info`. An empty/missing update cache asks for sudo each time it is
-  rebuilt, because the point of that prompt is to make sure the root-requiring
-  view is current.
-- Cache version is part of the path (`v9`), so format changes never read
-  incompatible files.
+  --refresh` do the same, and all explicit refreshes reject `--dry-run`
+  instead of writing a cache during a dry run.
+- Per-backend freshness is recorded as a note in `meta.json`; `cache info`
+  adds `metadata_stale`, `coherent` and `missing` fields (and a
+  `[stale metadata]`, `[incoherent]` or `[missing]` marker) so a non-empty
+  view built from stale metadata is distinguishable from a current one. The
+  interactive update picker and explicit refreshes ask for sudo when the
+  update view is empty or missing; automatic `list`/`search` refreshes only
+  warn.
+- `cache clear` removes fzpm's version directories, including older formats,
+  but only when they carry fzpm's marker or recognizable cache contents. It
+  never deletes unrelated files or arbitrary `vN` directories in a shared
+  `FZPM_CACHE_DIR`. `--dry-run cache clear` reports what would be removed
+  without deleting anything.
+- Cache version is part of the path (`v10`), so format changes never read
+  incompatible files. `meta.json` also records its version and is rejected if
+  it does not match.
 
 ## Automation
 
@@ -477,16 +504,24 @@ fzpm cache info --json
   with code 2 instead of hanging on a prompt.
 - `--json` writes exactly one JSON object (or array for `list`/`search`) to
   stdout; all human output, including package-manager output, goes to stderr.
-- `--dry-run` never prompts, never authenticates with sudo, and never executes an
-  install/update/remove command. Privileged metadata refresh commands are printed
-  instead of run.
-- Exit codes: `0` success (also a declined prompt or nothing to do), `1` a
-  backend command failed during an action or `search` found nothing, `2` usage
-  error or confirmation required without a terminal, `130` the picker was
-  cancelled. An empty stale/incomplete view exits 1 normally, or 2 when
-  `--no-refresh` leaves no usable cache. A `cache refresh` that writes a
-  partial cache still exits 0; its warning and JSON `stale`/`metadata_stale`
-  maps identify the backends that need a retry.
+  `--help` remains human text; `--version --json` emits `{"version": ...}`.
+  A `--json` token after the `--` separator is a positional argument, not the
+  flag. Clap-level errors emit one clean JSON object without the usage dump or
+  the hidden preview command.
+- `--dry-run` never prompts, never authenticates with sudo, never executes an
+  install/update/remove command, never runs a cache refresh, and never deletes
+  a cache. Privileged metadata refresh commands are printed instead of run;
+  `cache clear` reports that nothing was deleted, and explicit refreshes
+  reject the contradictory combination.
+- Exit codes: `0` success (also a declined prompt, a genuinely empty fresh
+  view, or nothing to do), `1` a backend command failed during an action, a
+  `cache refresh` where every enabled backend failed, or `search` found
+  nothing, `2` usage error or confirmation required without a terminal, `130`
+  the picker was cancelled. An empty stale/incomplete view exits 1 normally,
+  or 2 when `--no-refresh` leaves no usable cache. A `cache refresh` that
+  writes a partial cache (at least one backend succeeded) exits 0; its warning
+  and JSON `stale`/`metadata_stale` maps identify the backends that need a
+  retry. A declined action is `success: true` with `accepted: false` in JSON.
 
 Example JSON result:
 
@@ -557,7 +592,7 @@ and the sudo prefix.
 | Variable | Purpose |
 | --- | --- |
 | `FZPM_CACHE_DIR` | Override the cache directory (default `$XDG_CACHE_HOME/fzpm` or `~/.cache/fzpm`) |
-| `FZPM_BACKENDS` | Comma-separated backends to enable (`pacman,aur,flatpak,apt,dnf`) |
+| `FZPM_BACKENDS` | Comma-separated backends to enable (`pacman,aur,flatpak,apt,dnf`); unknown names are a usage error, like `--backend` |
 | `FZPM_PACMAN_CONF` | pacman configuration used for the default `DBPath` when `FZPM_DB_PATH` is unset (default `/etc/pacman.conf`) |
 | `FZPM_DB_PATH` | pacman database root (default `DBPath` from the active `pacman.conf`, else `/var/lib/pacman`) |
 | `FZPM_PACMAN_CMD` | pacman executable (default `pacman`) |

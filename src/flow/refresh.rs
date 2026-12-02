@@ -39,11 +39,16 @@ pub(super) fn refresh_and_cache(
             "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
         ));
     }
+    if app.opts.dry_run {
+        return Err(AppError::usage(
+            "a cache refresh cannot run under --dry-run; remove --dry-run to rebuild the cache",
+        ));
+    }
     // Record the generation this refresh observed. If a successful action
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.
     let generation = cache::generation();
-    let was_stale = app.manager.is_stale(mode);
+    let generation_stale = cache::generation_is_stale(mode);
     app.out.info(format!(
         "Building {} cache from {}…",
         mode.name(),
@@ -95,17 +100,25 @@ pub(super) fn refresh_and_cache(
         .iter()
         .filter(|pkg| fresh_backends.contains(pkg.backend.as_str()))
         .count();
-    // Match the picker writer: keep rows from a failed backend unless this is
-    // a stale update snapshot, whose rows may name packages that are gone.
-    let keep_failed = !failed.is_empty() && !(was_stale && mode == Mode::Updates);
-    let packages = cache::merge_refresh(mode, result.packages, &failed, keep_failed, |pkg| {
-        !app.manager.allows(&pkg.backend)
-    });
+    // Match the picker writer: keep rows from a failed backend unless the
+    // whole snapshot predates a successful action. A view that is merely
+    // incomplete because another backend was preserved is not a generation
+    // change and must not erase this backend's rows.
+    let keep_failed = !failed.is_empty() && !(generation_stale && mode == Mode::Updates);
     // Failed backends keep their error and unvisited backends get a preserved
     // statistic, so neither is fresh for a view that includes it. The
     // generation here only guards against an action that completed while the
-    // refresh was in flight.
-    let total = cache::write_cache_at(mode, &packages, &result.stats, &generation)?;
+    // refresh was in flight. The merge and write share one mode lock.
+    let total = cache::write_refreshed(
+        mode,
+        result.packages,
+        &failed,
+        keep_failed,
+        |pkg| !app.manager.allows(&pkg.backend),
+        &result.stats,
+        &generation,
+    )?
+    .total;
     let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
     let preserved = total.saturating_sub(fresh);
     if preserved == 0 {
@@ -237,13 +250,8 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
         .map(|request| request.backend.label())
         .collect();
     app.out.info(format!(
-        "Refreshing {} metadata {} administrator privileges. Without sudo, fzpm can only use the metadata your system last refreshed, which may be out of date.",
-        labels.join(", "),
-        if labels.len() == 1 {
-            "requires"
-        } else {
-            "require"
-        }
+        "Refreshing {} metadata requires administrator privileges. Without sudo, fzpm can only use the metadata your system last refreshed, which may be out of date.",
+        labels.join(", ")
     ));
 
     if app.opts.dry_run {

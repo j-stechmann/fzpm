@@ -16,38 +16,75 @@ fn main() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
-            // Help/version are not failures and keep clap's usual output.
+            let json = json_requested();
+            // Help/version are not failures and keep clap's usual output,
+            // except that --version can also be requested as JSON.
+            if matches!(err.kind(), clap::error::ErrorKind::DisplayVersion) && json {
+                outln!(
+                    "{{\"version\":{}}}",
+                    serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+                );
+                std::process::exit(0);
+            }
             if matches!(
                 err.kind(),
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             ) {
                 err.exit();
             }
-            if std::env::args().any(|arg| arg == "--json") {
+            if json {
                 let code = if err.exit_code() == 0 {
                     2
                 } else {
                     err.exit_code()
                 };
                 let error = AppError {
-                    message: err.to_string(),
+                    message: clap_error_message(&err),
                     code,
                 };
-                std::process::exit(report_error(&error));
+                std::process::exit(report_error(&error, true));
             }
             err.exit();
         }
     };
+    let json = cli.json;
     let code = match run(cli) {
         Ok(code) => code,
-        Err(err) => report_error(&err),
+        Err(err) => report_error(&err, json),
     };
     std::process::exit(code);
 }
 
-fn report_error(err: &AppError) -> i32 {
+/// Whether `--json` was requested before the argument separator. Positional
+/// package names after `--` must not turn human output into JSON.
+fn json_requested() -> bool {
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--" {
+            return false;
+        }
+        if arg == "--json" {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first line of a clap error without its `error:` prefix. The full usage
+/// text (which can mention the hidden preview command) is left to the human
+/// path and is not placed in the machine-readable field.
+fn clap_error_message(err: &clap::Error) -> String {
+    err.to_string()
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .map(|line| line.strip_prefix("error: ").unwrap_or(line))
+        .unwrap_or("invalid arguments")
+        .to_string()
+}
+
+fn report_error(err: &AppError, json: bool) -> i32 {
     // JSON error object on stdout so scripts can still parse output.
-    if std::env::args().any(|arg| arg == "--json") {
+    if json {
         #[derive(Serialize)]
         struct JsonError<'a> {
             success: bool,
@@ -71,7 +108,7 @@ fn run(cli: Cli) -> Result<i32> {
     // The internal preview command bypasses the normal picker setup; it only
     // needs the runtime configuration plus any explicit backend filter.
     if let Cmd::Preview { key } = &cli.command {
-        let mut config = Config::from_env();
+        let mut config = Config::from_env()?;
         apply_backend_filter(&cli.backend, &mut config)?;
         return match preview::render(&config, key) {
             Ok(()) => Ok(0),
@@ -82,7 +119,7 @@ fn run(cli: Cli) -> Result<i32> {
         };
     }
 
-    let mut config = Config::from_env();
+    let mut config = Config::from_env()?;
     apply_backend_filter(&cli.backend, &mut config)?;
 
     let app = App::new(config, options_from_cli(&cli));

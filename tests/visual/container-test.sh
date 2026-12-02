@@ -167,6 +167,37 @@ wait_for_done() {
     return 1
 }
 
+wait_for_absence() {
+    pattern="$1"
+    tries="${2:-100}"
+    i=0
+    while [ "$i" -lt "$tries" ]; do
+        tmux capture-pane -t "$SESS" -p >/tmp/fzpm-visual-wait.txt 2>/dev/null || true
+        if ! grep -Fq -- "$pattern" /tmp/fzpm-visual-wait.txt 2>/dev/null; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 0.1
+    done
+    return 1
+}
+
+wait_for_partial_result() {
+    total="$1"
+    tries="${2:-150}"
+    i=0
+    while [ "$i" -lt "$tries" ]; do
+        tmux capture-pane -t "$SESS" -p >/tmp/fzpm-visual-wait.txt 2>/dev/null || true
+        count="$(sed -n 's/^ *\([0-9][0-9]*\)\/\([0-9][0-9]*\).*/\1/p' /tmp/fzpm-visual-wait.txt | tail -n 1)"
+        if [ -n "$count" ] && [ "$count" -gt 0 ] && [ "$count" -lt "$total" ]; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 0.1
+    done
+    return 1
+}
+
 start_picker() {
     action="$1"
     width="${2:-$COLS}"
@@ -332,7 +363,7 @@ pass "caches built: $total available, $installed_total installed, $updates_total
 
 cache_reports_backend_error() {
     [ -f "$mode_dir/$1/meta.json" ] &&
-        grep -Eq '"error"[[:space:]]*:[[:space:]]*"[^"]' "$mode_dir/$1/meta.json"
+        grep -Eq '"error"[[:space:]]*:[[:space:]]*"' "$mode_dir/$1/meta.json"
 }
 
 # A rootless metadata refresh that failed (for example a broken checkupdates)
@@ -343,7 +374,7 @@ cache_reports_backend_error() {
 # run fails if that setup fails.
 cache_reports_metadata_fallback() {
     [ -f "$mode_dir/$1/meta.json" ] &&
-        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|cannot create|cannot lock|cannot open|timed out waiting for another fzpm checkupdates|using the previous scratch database|using the cached paru package list)' \
+        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|checkupdates \(pacman-contrib\) is not installed|cannot create|cannot lock|cannot open|timed out waiting for another fzpm checkupdates|using the previous scratch database|using the cached paru package list)' \
             "$mode_dir/$1/meta.json"
 }
 
@@ -368,6 +399,15 @@ fi
 if cache_reports_metadata_fallback installed; then
     fail "the installed cache fell back to local metadata; its rows are not a current listing"
 fi
+
+# A skipped or failed privileged refresh leaves error=null but marks the
+# metadata stale. Do not synthesize or inspect rows as if they were current.
+for mode in available installed updates; do
+    if [ -f "$mode_dir/$mode/meta.json" ] &&
+        grep -Eq '"metadata_stale"[[:space:]]*:[[:space:]]*true' "$mode_dir/$mode/meta.json"; then
+        fail "the $mode cache has stale metadata; refusing to treat it as a current listing"
+    fi
+done
 
 first="$(first_name available)"
 second="$(second_name available)"
@@ -406,7 +446,7 @@ if ! wait_for "$total/$total" 240; then
     capture install-timeout
     fail "install picker did not show $total/$total within 24s"
 fi
-if ! wait_for "alt-p: toggle description" 100; then
+if ! wait_for "alt-p: toggle preview" 100; then
     capture install-no-label
     fail "install picker did not show the preview key-hint label"
 fi
@@ -421,11 +461,11 @@ check_list_row "picker lists cached packages" /tmp/fzpm-visual-screen.txt "$firs
 check_not_contains "picker hides the first internal package key" /tmp/fzpm-visual-screen.txt "$available_key"
 check_not_contains "picker hides backend key prefixes" /tmp/fzpm-visual-screen.txt "$MANAGER:"
 check_contains "picker shows the key-hint label at the bottom" /tmp/fzpm-visual-screen.txt \
-    "alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
+    "alt-p: toggle preview, alt-j/k: scroll, tab: multi-select"
 check_matches "picker preview shows the manager's own stanza" /tmp/fzpm-visual-screen.txt "$PREVIEW_RE"
 
 preview_line="$(line_of "$PREVIEW_RE" /tmp/fzpm-visual-screen.txt)"
-label_line="$(line_of "alt-p: toggle description" /tmp/fzpm-visual-screen.txt)"
+label_line="$(line_of "alt-p: toggle preview" /tmp/fzpm-visual-screen.txt)"
 count_line="$(line_of "$total/$total" /tmp/fzpm-visual-screen.txt)"
 screen_rows="$(wc -l </tmp/fzpm-visual-screen.txt | tr -d ' ')"
 [ -n "$preview_line" ] || fail "could not locate the preview stanza"
@@ -457,7 +497,7 @@ for expected in \
     "--nth=1" \
     "--tiebreak=begin,index" \
     "--preview-window=down:50%:wrap" \
-    "--preview-label=alt-p: toggle description" \
+    "--preview-label=alt-p: toggle preview" \
     "--preview-label-pos=bottom" \
     "--listen="; do
     case "$args" in
@@ -481,7 +521,10 @@ pass "fzf invocation is full-screen, name-only and preview-below with no --color
 # ---------------------------------------------------------------------------
 say "-- install picker: search filters by package name"
 tmux send-keys -t "$SESS" -l "$KNOWN"
-sleep 0.6
+if ! wait_for_partial_result "$total" 200; then
+    capture install-search-timeout
+    fail "searching for $KNOWN did not reduce the result count in time"
+fi
 capture install-search
 # The query itself is echoed in the prompt, so ignore prompt lines when
 # proving that a matching row is actually visible.
@@ -495,9 +538,15 @@ checked="$(sed -n 's/^ *\([0-9][0-9]*\)\/\([0-9][0-9]*\).*/\1/p' "$ART/install-s
 pass "search for $KNOWN shows $checked/$total matches"
 
 tmux send-keys -t "$SESS" C-u
-sleep 0.3
+if ! wait_for "$total/$total" 100; then
+    capture install-search-reset-timeout
+    fail "clearing the search did not restore the full result count"
+fi
 tmux send-keys -t "$SESS" -l "zzzz-not-a-package-zzzz"
-sleep 0.6
+if ! wait_for "0/$total" 150; then
+    capture install-no-match-timeout
+    fail "a no-match query did not show 0/$total in time"
+fi
 capture install-no-match
 if ! grep -Fq "0/$total" "$ART/install-no-match.txt"; then
     fail "a no-match query did not show 0/$total"
@@ -516,9 +565,12 @@ sleep 0.4
 # ---------------------------------------------------------------------------
 say "-- install picker: alt-p toggles the preview"
 tmux send-keys -t "$SESS" M-p
-sleep 0.6
+if ! wait_for_absence "alt-p: toggle preview" 150; then
+    capture install-preview-hide-timeout
+    fail "alt-p did not hide the preview in time"
+fi
 capture install-preview-hidden
-if grep -Fq "alt-p: toggle description" "$ART/install-preview-hidden.txt"; then
+if grep -Fq "alt-p: toggle preview" "$ART/install-preview-hidden.txt"; then
     fail "alt-p did not hide the preview"
 fi
 pass "alt-p hides the preview and its label"
@@ -564,7 +616,7 @@ check_confirmation_package "confirmation includes the second selected package" \
     "$ART/install-confirm.txt" "$MANAGER" "$second"
 check_contains "confirmation asks before changing the system" "$ART/install-confirm.txt" \
     "Proceed with installation? [y/N]"
-if ! grep -q "$esc\[" "$ART/install-confirm.ansi" 2>/dev/null; then
+if ! grep -Eq "${esc}\\[[0-9;]*m" "$ART/install-confirm.ansi" 2>/dev/null; then
     fail "the confirmation table did not emit ANSI styling"
 fi
 pass "confirmation table carries ANSI styling"
@@ -755,7 +807,7 @@ if ! wait_for "$total/$total" 240; then
     capture small-timeout
     fail "install picker did not show $total/$total at 80x24"
 fi
-if ! wait_for "alt-p: toggle description" 100; then
+if ! wait_for "alt-p: toggle preview" 100; then
     capture small-no-label
     fail "the key-hint label disappeared at 80x24"
 fi
@@ -767,7 +819,7 @@ sleep 0.4
 capture install-80x24
 check_list_row "80x24 keeps a package row visible" "$ART/install-80x24.txt" "$first"
 preview_line="$(line_of "$PREVIEW_RE" "$ART/install-80x24.txt")"
-label_line="$(line_of "alt-p: toggle description" "$ART/install-80x24.txt")"
+label_line="$(line_of "alt-p: toggle preview" "$ART/install-80x24.txt")"
 screen_rows="$(wc -l <"$ART/install-80x24.txt" | tr -d ' ')"
 [ -n "$preview_line" ] || fail "the preview stanza disappeared at 80x24"
 [ "$preview_line" -gt $((screen_rows / 2)) ] ||

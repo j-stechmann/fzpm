@@ -49,9 +49,8 @@ impl BackendStat {
 
     /// Whether this statistic's metadata is known not to be current.
     ///
-    /// Caches written before the `metadata_stale` field existed used a note
-    /// with this exact wording, so keep recognising it when migrating or
-    /// preserving an older snapshot.
+    /// Older snapshots in the current cache format can carry the evidence only
+    /// in a note, so keep recognising that wording when preserving one.
     pub fn metadata_is_stale(&self) -> bool {
         self.metadata_stale
             || self

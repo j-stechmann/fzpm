@@ -36,8 +36,9 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     };
     // This command is also a direct diagnostic path. The picker never offers
     // keys from unavailable backends, so only an explicit filter hides a
-    // backend here; a missing helper can still print its own explanation.
-    if !cfg.allows(&pkg.backend) {
+    // built-in backend here; a missing helper can still print its own
+    // explanation. Custom records have no backend filter or manager stanza.
+    if pkg.backend.is_builtin() && !cfg.allows(&pkg.backend) {
         crate::outln!(
             "Package details are hidden because the {} backend is not enabled for this invocation.",
             pkg.backend.label()
@@ -180,11 +181,11 @@ fn all_card_text(manager: &Manager) -> String {
                 "A real run asks for administrator credentials once when needed."
             );
         }
+        let _ = writeln!(text);
+        let _ = writeln!(
+            text,
+            "The package list refreshes in the background when refresh is enabled."
+        );
     }
-    let _ = writeln!(text);
-    let _ = writeln!(
-        text,
-        "The package list refreshes in the background when refresh is enabled."
-    );
     text
 }

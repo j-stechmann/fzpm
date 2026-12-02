@@ -60,7 +60,10 @@ struct RefreshWriter {
     /// Whether the filtered initial list already shows the synthetic ALL row.
     all_initial: bool,
     do_refresh: bool,
-    cache_was_stale: bool,
+    /// The snapshot predates a successful action. This is intentionally not
+    /// view-aware: incomplete coverage from another backend must not discard
+    /// a failed backend's otherwise current rows.
+    cache_generation_stale: bool,
     generation: String,
     done: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
@@ -158,7 +161,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .filter(|entry| manager.allows_key(&entry.key))
         .cloned()
         .collect();
-    let cache_was_stale = manager.is_stale(options.mode);
+    let cache_generation_stale = cache::generation_is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
     let socket_path = reload_socket();
@@ -227,7 +230,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
             show_all: options.show_all,
             all_initial,
             do_refresh: options.refresh,
-            cache_was_stale,
+            cache_generation_stale,
             generation,
             done: done.clone(),
             closed: closed.clone(),
@@ -298,7 +301,7 @@ fn picker_command(
         .arg("--tiebreak=begin,index")
         .arg("--preview")
         .arg(&preview_cmd)
-        .arg("--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select")
+        .arg("--preview-label=alt-p: toggle preview, alt-j/k: scroll, tab: multi-select")
         .arg("--preview-label-pos=bottom")
         .arg("--preview-window=down:50%:wrap")
         .arg("--bind=alt-p:toggle-preview")
@@ -489,15 +492,27 @@ fn write_refresh_stream(
             .filter(|stat| stat.error.is_some())
             .map(|stat| stat.backend.clone())
             .collect();
-        let keep_old =
-            !failed.is_empty() && !(context.cache_was_stale && context.mode == Mode::Updates);
-        let packages = cache::merge_refresh(
+        let keep_old = !failed.is_empty()
+            && !(context.cache_generation_stale && context.mode == Mode::Updates);
+        let write = cache::write_refreshed(
             context.mode,
             std::mem::take(&mut packages),
             &failed,
             keep_old,
             |pkg| !context.manager.allows(&pkg.backend),
+            &outcome.stats,
+            &context.generation,
         );
+        let packages = match write {
+            Ok(refreshed) => {
+                outcome.wrote_cache = true;
+                refreshed.packages
+            }
+            Err(err) => {
+                outcome.errors.push(format!("cache write: {err}"));
+                outcome.packages.values().cloned().collect()
+            }
+        };
         // Rows from disabled or unavailable backends may be kept in the cache,
         // but they must not enter the list fzf reloads.
         let visible: Vec<Package> = packages
@@ -505,10 +520,6 @@ fn write_refresh_stream(
             .filter(|pkg| context.manager.allows(&pkg.backend))
             .cloned()
             .collect();
-        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &context.generation) {
-            Ok(_) => outcome.wrote_cache = true,
-            Err(err) => outcome.errors.push(format!("cache write: {err}")),
-        }
 
         // The streamed list can only grow, so rows that disappeared from the
         // fresh snapshot (for example packages we just updated) would stay

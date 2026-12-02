@@ -70,7 +70,12 @@ impl Apt {
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            return Err(command_failure(
+                &self.cfg.apt_list,
+                &["list"],
+                &output.status,
+                &output.stderr,
+            ));
         }
         Ok(parse_candidates(&String::from_utf8_lossy(&output.stdout)))
     }
@@ -223,7 +228,12 @@ impl Apt {
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            return Err(command_failure(
+                &self.cfg.apt_list,
+                &["list", "--upgradable"],
+                &output.status,
+                &output.stderr,
+            ));
         }
         let packages = parse_updates(&String::from_utf8_lossy(&output.stdout));
         let count = packages.len();
@@ -362,6 +372,20 @@ impl Backend for Apt {
             argv: vec![self.cfg.apt_get.clone(), "update".into()],
             needs_root: true,
         })
+    }
+}
+
+fn command_failure(
+    program: &str,
+    args: &[&str],
+    status: &std::process::ExitStatus,
+    stderr: &[u8],
+) -> String {
+    let detail = String::from_utf8_lossy(stderr).trim().to_string();
+    if detail.is_empty() {
+        format!("{program} {} failed ({status})", args.join(" "))
+    } else {
+        detail
     }
 }
 

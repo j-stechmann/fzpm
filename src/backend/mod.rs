@@ -36,7 +36,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self> {
         let pacman_conf = std::env::var_os("FZPM_PACMAN_CONF")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/etc/pacman.conf"));
@@ -54,14 +54,29 @@ impl Config {
                     .map(|c| c.to_string())
             });
 
-        let enabled = std::env::var("FZPM_BACKENDS").ok().map(|value| {
-            value
-                .split(',')
-                .filter_map(|part| BackendId::parse(part.trim()))
-                .collect::<Vec<_>>()
-        });
+        let enabled = match std::env::var("FZPM_BACKENDS") {
+            Ok(value) => {
+                let mut ids = Vec::new();
+                for part in value.split(',') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let id = BackendId::parse(part)
+                        .filter(BackendId::is_builtin)
+                        .ok_or_else(|| {
+                            AppError::usage(format!(
+                                "unknown backend '{part}' in FZPM_BACKENDS (expected pacman, aur, flatpak, apt or dnf)"
+                            ))
+                        })?;
+                    ids.push(id);
+                }
+                Some(ids)
+            }
+            Err(_) => None,
+        };
 
-        Self {
+        Ok(Self {
             pacman_db,
             pacman_cmd: std::env::var("FZPM_PACMAN_CMD").unwrap_or_else(|_| "pacman".into()),
             checkupdates_cmd: std::env::var("FZPM_CHECKUPDATES_CMD")
@@ -79,7 +94,7 @@ impl Config {
             dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
             no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
             enabled,
-        }
+        })
     }
 
     pub fn allows(&self, id: &BackendId) -> bool {
@@ -317,17 +332,27 @@ impl Manager {
         self.config.allows(id) && self.has(id)
     }
 
+    /// Backends explicitly requested through the command line or environment
+    /// but not installed on this system. Detection skips them; callers can
+    /// warn instead of silently narrowing a multi-backend request.
+    pub fn unavailable_enabled(&self) -> Vec<BackendId> {
+        self.config
+            .enabled
+            .as_ref()
+            .map(|list| list.iter().filter(|id| !self.has(id)).cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Whether a cache key (`backend:repo:...`) belongs to a backend this
-    /// manager will handle. Keys without a backend prefix (the synthetic
-    /// `__all__` row) are left alone.
+    /// manager will handle. Only the synthetic `__all__` row lacks a backend
+    /// prefix; malformed keys are hidden rather than bypassing the filter.
     pub fn allows_key(&self, key: &str) -> bool {
-        match key
-            .split_once(':')
-            .and_then(|(prefix, _)| BackendId::parse(prefix))
-        {
-            Some(id) => self.allows(&id),
-            None => true,
+        if key == "__all__" {
+            return true;
         }
+        key.split_once(':')
+            .and_then(|(prefix, _)| BackendId::parse(prefix))
+            .is_some_and(|id| self.allows(&id))
     }
 
     /// Whether the cache metadata covers every backend this invocation handles.
@@ -341,6 +366,9 @@ impl Manager {
     pub fn cache_has_backends(&self, mode: Mode) -> bool {
         let ids = self.ids();
         if ids.is_empty() {
+            return false;
+        }
+        if !crate::cache::is_coherent(mode) {
             return false;
         }
         let Some(meta) = crate::cache::load_meta(mode) else {
@@ -366,12 +394,12 @@ impl Manager {
         if !crate::cache::has_index(mode) {
             return false;
         }
+        if !crate::cache::is_coherent(mode) || crate::cache::generation_is_stale(mode) {
+            return true;
+        }
         let Some(meta) = crate::cache::load_meta(mode) else {
             return true;
         };
-        if meta.generation != crate::cache::generation() {
-            return true;
-        }
         let present: std::collections::HashSet<&str> = meta
             .backends
             .iter()

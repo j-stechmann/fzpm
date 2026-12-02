@@ -17,7 +17,7 @@ fn refresh(env: &TestEnv, mode: &str) -> String {
 
 fn snapshot_files(env: &TestEnv) -> Vec<std::path::PathBuf> {
     let mut snapshots = Vec::new();
-    let dir = env.cache.join("v9");
+    let dir = env.cache.join("v10");
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -610,7 +610,7 @@ fn picker_launches_instantly_and_streams_late_results() {
     assert!(
         log.contains("--preview-window=down:50%:wrap")
             && log.contains(
-                "--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
+                "--preview-label=alt-p: toggle preview, alt-j/k: scroll, tab: multi-select"
             )
             && log.contains("--preview-label-pos=bottom")
             && log.contains("--bind=alt-p:toggle-preview")

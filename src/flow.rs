@@ -85,6 +85,15 @@ pub fn install(app: &App, names: Vec<String>) -> Result<i32> {
         }
         resolved
     };
+    if packages.is_empty() {
+        return finish_without_action(
+            app,
+            action,
+            &[],
+            false,
+            "No packages are available for the enabled backends.",
+        );
+    }
     run_action(app, action, packages, false, None)
 }
 
@@ -100,6 +109,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
             ));
         }
+        warn_unavailable_backends(app);
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
         let UpdateCacheState { packages, notice } = update_cache_state(app);
@@ -156,7 +166,27 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
         }
         resolved
     };
+    if packages.is_empty() {
+        return finish_without_action(
+            app,
+            action,
+            &[],
+            false,
+            "No installed packages were found for the enabled backends.",
+        );
+    }
     run_action(app, action, packages, false, None)
+}
+
+/// Warn when a multi-backend request explicitly includes something that is not
+/// installed, since detection would otherwise silently narrow the action.
+fn warn_unavailable_backends(app: &App) {
+    for id in app.manager.unavailable_enabled() {
+        app.out.warn(format!(
+            "the {} backend was requested but is not available on this system; skipping it",
+            id.label()
+        ));
+    }
 }
 
 /// Whether a mode has a cache that can answer for the backends this invocation
@@ -167,7 +197,7 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
 /// with rows only from disabled or unavailable backends is not usable for a
 /// different view even though the file exists.
 fn cache_is_usable(app: &App, mode: Mode) -> bool {
-    cache::has_index(mode)
+    cache::is_coherent(mode)
         && (!visible_index(app, mode).is_empty() || app.manager.cache_has_backends(mode))
 }
 
@@ -183,6 +213,14 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
     };
     let details = stale_view_details(app, mode);
     let no_sudo = no_sudo_blocks_refresh(app, mode);
+    // A failed rootless refresh (for example checkupdates or the AUR name
+    // cache) is not fixed by repeating the same command. Name the privileged
+    // fallback so the suggested retry is not an endless loop.
+    let fallback = if app.manager.metadata_is_stale(mode) {
+        "; if a rootless metadata refresh fell back to local data, fix that command or run the equivalent privileged refresh as root (`pacman -Sy`, `apt-get update` or `dnf makecache --refresh`) and retry"
+    } else {
+        ""
+    };
     Some(if app.opts.no_refresh {
         let remedy = if no_sudo {
             format!(
@@ -193,16 +231,16 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
             format!("run `fzpm cache refresh --mode {}` first", mode.name())
         };
         AppError::usage(format!(
-            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given{details}; {remedy}"
+            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given{details}; {remedy}{fallback}"
         ))
     } else if no_sudo {
         AppError::new(format!(
-            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; FZPM_NO_SUDO is set, so a refresh cannot escalate; unset it (or refresh the metadata as root), then run `fzpm cache refresh --mode {}` and retry",
+            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; FZPM_NO_SUDO is set, so a refresh cannot escalate; unset it (or refresh the metadata as root), then run `fzpm cache refresh --mode {}` and retry{fallback}",
             mode.name()
         ))
     } else {
         AppError::new(format!(
-            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; run `fzpm cache refresh --mode {}` and retry",
+            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; run `fzpm cache refresh --mode {}` and retry{fallback}",
             mode.name()
         ))
     })
@@ -232,6 +270,8 @@ fn stale_view_details(app: &App, mode: Mode) -> String {
                     .error
                     .as_deref()
                     .or(stat.note.as_deref())
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
                     .unwrap_or("no current result")
                     .replace(['\n', '\r'], " ");
                 reasons.push(format!(
@@ -266,6 +306,19 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
     if !needs_refresh {
         return Ok(false);
     }
+    if app.opts.dry_run {
+        // A dry run must not execute package-manager queries or rewrite the
+        // cache; use what is already there, or explain that it is missing.
+        return if usable {
+            Ok(false)
+        } else {
+            Err(AppError::usage(format!(
+                "the {} cache has no usable data and --dry-run does not refresh it; run `fzpm cache refresh --mode {}` first",
+                mode.name(),
+                mode.name()
+            )))
+        };
+    }
     if app.opts.no_refresh {
         if !usable {
             return Err(no_cache_error(app, mode));
@@ -294,23 +347,16 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         if let Some(err) = stale_empty_view_error(app, mode) {
             return Err(err);
         }
-        return match mode {
-            Mode::Updates => Ok(Some(Vec::new())),
-            // These caches were just refreshed and are genuinely empty, so
-            // suggesting another refresh would send the user in a circle.
-            Mode::Installed => Err(AppError::new(
-                "no installed packages were found for the enabled backends",
-            )),
-            Mode::Available => Err(AppError::new(
-                "no packages were found for the enabled backends; check the package manager configuration",
-            )),
-        };
+        // These caches were just refreshed and are genuinely empty. That is a
+        // completed no-op, not a stale-cache error; the action-specific
+        // callers print the precise message and exit 0.
+        return Ok(Some(Vec::new()));
     }
 
     let options = PickerOptions {
         mode,
         show_all: mode == Mode::Updates,
-        refresh: !refreshed && !app.opts.no_refresh,
+        refresh: !refreshed && !app.opts.no_refresh && !app.opts.dry_run,
         refresh_timeout: app.opts.refresh_timeout,
     };
     let outcome = picker::pick(&app.manager, &options)?;
@@ -400,16 +446,17 @@ struct UpdateCacheNotice {
 /// backends that did refresh successfully are still useful. The notice tells
 /// the caller which warning to print.
 fn update_cache_state(app: &App) -> UpdateCacheState {
-    let Some(meta) = cache::load_meta(Mode::Updates) else {
+    let Some(snapshot) = cache::load_update_snapshot() else {
         return UpdateCacheState {
             packages: Vec::new(),
             notice: UpdateCacheNotice::default(),
         };
     };
+    let meta = snapshot.meta;
     // A generation mismatch always hides the rows, but a snapshot with no
     // rows in the selected view has nothing to hide, so it does not warn.
-    let generation_stale = meta.generation != cache::generation();
-    let cached = cache::cached_updates();
+    let generation_stale = meta.generation != snapshot.generation;
+    let cached = snapshot.packages;
     let stale = generation_stale && cached.iter().any(|pkg| app.manager.allows(&pkg.backend));
     let fresh: HashSet<&str> = meta
         .backends
@@ -517,7 +564,8 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         .cloned()
         .collect();
     let mut already_refreshed = false;
-    if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh {
+    if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh && !app.opts.dry_run
+    {
         let policy = refresh_policy_for(app, mode);
         refresh_and_cache(app, mode, policy)?;
         index = visible_index(app, mode);
@@ -538,7 +586,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 
     // One retry after an automatic refresh catches packages that appeared
     // since the cache was built (for example a just-published AUR entry).
-    if !unresolved.is_empty() && !app.opts.no_refresh && !already_refreshed {
+    if !unresolved.is_empty() && !app.opts.no_refresh && !app.opts.dry_run && !already_refreshed {
         refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
         let index = visible_index(app, mode);
         unresolved = unresolved
@@ -736,17 +784,16 @@ fn run_action(
         );
     }
     let plans = app.manager.plans(action, &packages, all)?;
-    describe_selection(app, action, &packages, all, update_notice);
 
     if plans.is_empty() {
-        return finish_without_action(
-            app,
-            action,
-            &packages,
-            all,
-            "No commands to run. Nothing to do.",
-        );
+        let message = if action == Action::Update && all {
+            "No upgrade commands are needed for the enabled backends."
+        } else {
+            "No commands to run. Nothing to do."
+        };
+        return finish_without_action(app, action, &packages, all, message);
     }
+    describe_selection(app, action, &packages, all, update_notice);
     if app.opts.dry_run {
         return finish_dry_run(app, action, &packages, all, &plans);
     }
@@ -862,11 +909,14 @@ fn finish_dry_run(
 fn finish_declined(app: &App, action: Action, packages: &[Package], all: bool) -> Result<i32> {
     let message = match action {
         Action::Install => "Installation declined. Nothing was installed.",
-        Action::Update => "Update aborted. Nothing was changed.",
-        Action::Remove => "Removal aborted. Nothing was removed.",
+        Action::Update => "Update declined. Nothing was changed.",
+        Action::Remove => "Removal declined. Nothing was removed.",
     };
     app.out.info(message);
     let mut result = JsonResult::for_action(action, packages, all);
+    // A completed decline is a successful no-op for automation; `accepted`
+    // carries the fact that the user said no.
+    result.success = true;
     result.message = Some(message.to_string());
     app.out.print_json(&result)?;
     Ok(0)

@@ -17,8 +17,9 @@ the static binary and the mounted test script. The Arch container also installs
 metadata instead of falling back to local data. The container script pins
 `FZPM_BACKENDS` to each image's package manager so the per-distro absence
 checks stay deterministic; backend auto-detection is covered by the Rust e2e
-tests. The image tags are intentionally floating (`latest`/`sid`), so use
-`FZPM_VISUAL_DISTROS` with pinned tags or digests when reproducing an old run.
+tests. Most image tags are intentionally floating (`latest`/`sid`), while
+`ubuntu:26.10` names a specific release; use `FZPM_VISUAL_DISTROS` with pinned
+tags or digests when reproducing an old run.
 
 ## Requirements
 
@@ -88,8 +89,8 @@ The picker runs with `--no-refresh` so captures are deterministic; the live
 refresh and reload paths are covered by the Rust picker tests. The update view
 is synthesized from the available cache only when a fresh container genuinely
 has no updates; this keeps the `ALL` row and update preview layout testable. A
-backend error or rootless metadata fallback in any of the three caches fails
-the run instead of being hidden behind synthesized rows. The copied snapshot keeps the available-mode names,
+backend error, rootless metadata fallback, or `metadata_stale` marker in any of
+the three caches fails the run instead of being hidden behind synthesized rows. The copied snapshot keeps the available-mode names,
 statuses, counts and backend statistics, so this layer checks layout, not
 version arrows. `update-source.txt` in the artifact directory records whether
 the run used real or synthetic update rows.

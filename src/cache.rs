@@ -13,8 +13,9 @@ use crate::error::Result;
 use crate::model::{BackendStat, Package};
 use crate::util::{cache_root, ensure_parent, fnv1a, now_secs};
 
-pub const CACHE_VERSION: u32 = 9;
+pub const CACHE_VERSION: u32 = 10;
 const SHARDS: u64 = 128;
+const CACHE_MARKER: &str = ".fzpm-cache";
 
 static GENERATION_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -40,6 +41,13 @@ impl Mode {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShardInfo {
+    pub name: String,
+    pub bytes: u64,
+    pub records: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CacheMeta {
     pub version: u32,
     pub mode: String,
@@ -52,6 +60,12 @@ pub struct CacheMeta {
     pub generation: String,
     #[serde(default)]
     pub backends: Vec<BackendStat>,
+    /// The record shards that belong to this snapshot. A missing or differently
+    /// sized shard means the records and metadata are not one coherent
+    /// snapshot, so the cache must be rebuilt instead of silently returning a
+    /// partial list.
+    #[serde(default)]
+    pub shards: Vec<ShardInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +123,79 @@ pub fn generation() -> String {
         .unwrap_or_default()
 }
 
+/// Mark a version directory as belonging to fzpm before it is populated.
+fn mark_cache_root() -> Result<()> {
+    let marker = root().join(CACHE_MARKER);
+    if marker.is_file() {
+        return Ok(());
+    }
+    ensure_parent(&marker)?;
+    fs::write(marker, b"fzpm\n")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+struct ModeLock {
+    file: Option<File>,
+}
+
+#[cfg(unix)]
+impl ModeLock {
+    fn acquire(mode: Mode, exclusive: bool) -> Self {
+        use std::os::fd::AsRawFd;
+
+        let dir = mode_dir(mode);
+        if !exclusive && !dir.is_dir() {
+            return Self { file: None };
+        }
+        if fs::create_dir_all(&dir).is_err() {
+            return Self { file: None };
+        }
+        let Ok(file) = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(".lock"))
+        else {
+            return Self { file: None };
+        };
+        let operation = if exclusive {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        // Best effort: a read-only or unusual filesystem must not make fzpm
+        // unusable. Snapshot validation still catches an interleaved write.
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            Self { file: Some(file) }
+        } else {
+            Self { file: None }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ModeLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+
+        if let Some(file) = &self.file {
+            let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct ModeLock;
+
+#[cfg(not(unix))]
+impl ModeLock {
+    fn acquire(_mode: Mode, _exclusive: bool) -> Self {
+        Self
+    }
+}
+
 /// Record that the system changed. Caches written before this call become
 /// stale without being deleted, so pickers can still open instantly and then
 /// replace their list with the fresh snapshot.
@@ -125,19 +212,19 @@ pub fn bump_generation() -> Result<String> {
     let final_path = generation_path();
     let tmp_path = final_path.with_extension(format!("tmp.{}", std::process::id()));
     ensure_parent(&final_path)?;
+    mark_cache_root()?;
     write_atomic_bytes(&tmp_path, &final_path, token.as_bytes())?;
     Ok(token)
 }
 
 /// Whether the raw snapshot token predates the current generation.
 ///
-/// Runtime freshness is view-aware: [`crate::backend::Manager::is_stale`] also
-/// requires every enabled and detected backend to have statistics in the
-/// snapshot, which lets rows from disabled backends be preserved without
-/// keeping the visible cache stale forever. An absent cache is not "stale";
-/// callers check [`has_index`] for that.
-#[cfg(test)]
-fn is_stale(mode: Mode) -> bool {
+/// This is deliberately independent of backend coverage: a successful action
+/// invalidates rows from every backend, while a filtered refresh that preserved
+/// some backends does not make a *failed* backend's rows predate the action.
+/// [`crate::backend::Manager::is_stale`] adds the view-aware coverage rule on
+/// top. An absent cache is not "stale"; callers check [`has_index`] for that.
+pub fn generation_is_stale(mode: Mode) -> bool {
     if !has_index(mode) {
         return false;
     }
@@ -145,6 +232,52 @@ fn is_stale(mode: Mode) -> bool {
         Some(meta) => meta.generation != generation(),
         None => true,
     }
+}
+
+/// Whether the index, metadata and record shards are one coherent snapshot.
+///
+/// A crash or a concurrent writer can otherwise leave an index from one
+/// snapshot with records from another. Such a cache must be rebuilt instead of
+/// being trusted as a complete (or genuinely empty) answer.
+pub fn is_coherent(mode: Mode) -> bool {
+    let _lock = ModeLock::acquire(mode, false);
+    let Some(meta) = load_meta(mode) else {
+        return false;
+    };
+    if meta.count != load_index(mode).len() {
+        return false;
+    }
+    let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
+    if backend_total != meta.count {
+        return false;
+    }
+    shard_manifest_matches(mode, &meta.shards)
+}
+
+fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
+    let expected: BTreeMap<&str, u64> = shards
+        .iter()
+        .map(|shard| (shard.name.as_str(), shard.bytes))
+        .collect();
+    let dir = records_dir(mode);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return shards.is_empty();
+    };
+    let mut actual: BTreeMap<String, u64> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".tsv") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            return false;
+        };
+        actual.insert(name, metadata.len());
+    }
+    actual.len() == expected.len()
+        && actual
+            .iter()
+            .all(|(name, bytes)| expected.get(name.as_str()) == Some(bytes))
 }
 
 /// Packages from the update cache used to plan a full upgrade.
@@ -170,14 +303,17 @@ pub(crate) fn cached_updates() -> Vec<Package> {
 /// backends with their error and unvisited backends with a preserved
 /// statistic, so neither counts as fresh when that backend is in the current
 /// view.
-pub(crate) fn merge_refresh(
+///
+/// Callers must already hold the exclusive mode lock so the read and write
+/// describe one serialized snapshot.
+fn merge_refresh_locked(
     mode: Mode,
     fresh: Vec<Package>,
     failed: &HashSet<String>,
     keep_failed: bool,
     keep_unrefreshed: impl Fn(&Package) -> bool,
 ) -> Vec<Package> {
-    let old = load_packages(mode);
+    let old = load_packages_unlocked(mode);
     let mut seen: HashSet<String> = fresh.iter().map(|pkg| pkg.key.clone()).collect();
     let mut packages = fresh;
     if keep_failed {
@@ -193,6 +329,31 @@ pub(crate) fn merge_refresh(
         }
     }
     packages
+}
+
+/// The result of atomically merging and writing a refresh.
+pub(crate) struct RefreshedCache {
+    pub packages: Vec<Package>,
+    pub total: usize,
+}
+
+/// Serialize a refresh's read-merge-write cycle and persist the result.
+///
+/// Holding the mode lock across the merge prevents two concurrent refreshes
+/// from interleaving shard removal and producing a mixed snapshot.
+pub(crate) fn write_refreshed(
+    mode: Mode,
+    fresh: Vec<Package>,
+    failed: &HashSet<String>,
+    keep_failed: bool,
+    keep_unrefreshed: impl Fn(&Package) -> bool,
+    stats: &[BackendStat],
+    generation: &str,
+) -> Result<RefreshedCache> {
+    let _lock = ModeLock::acquire(mode, true);
+    let packages = merge_refresh_locked(mode, fresh, failed, keep_failed, keep_unrefreshed);
+    let total = write_cache_at_locked(mode, &packages, stats, generation)?;
+    Ok(RefreshedCache { packages, total })
 }
 
 /// The file used by fzf's `reload` action for this process.
@@ -266,7 +427,8 @@ pub fn parse_index_line(line: &str) -> Option<IndexEntry> {
 
 pub fn load_meta(mode: Mode) -> Option<CacheMeta> {
     let data = fs::read(meta_path(mode)).ok()?;
-    serde_json::from_slice(&data).ok()
+    let meta: CacheMeta = serde_json::from_slice(&data).ok()?;
+    (meta.version == CACHE_VERSION).then_some(meta)
 }
 
 pub fn cache_age_seconds(mode: Mode) -> Option<i64> {
@@ -280,13 +442,24 @@ fn shard_for(key: &str) -> u64 {
 
 /// Write a complete snapshot of `packages` as the cache for `mode`.
 ///
-/// All files are written atomically (temp file + rename), so a concurrently
-/// running instance never observes a half-written cache.
+/// Every file is replaced atomically, the write is serialized with other
+/// writers through a per-mode lock, and `meta.json` records the record-shard
+/// manifest so readers can reject a mixed snapshot.
 ///
 /// `generation` is the token observed when the refresh started. If a
 /// successful action bumps the generation while the refresh is in flight, the
 /// resulting snapshot is correctly treated as stale.
 pub fn write_cache_at(
+    mode: Mode,
+    packages: &[Package],
+    stats: &[BackendStat],
+    generation: &str,
+) -> Result<usize> {
+    let _lock = ModeLock::acquire(mode, true);
+    write_cache_at_locked(mode, packages, stats, generation)
+}
+
+fn write_cache_at_locked(
     mode: Mode,
     packages: &[Package],
     stats: &[BackendStat],
@@ -298,9 +471,10 @@ pub fn write_cache_at(
         .unwrap_or_default();
     let mut stats = stats.to_vec();
     normalize_stats(&packages, &mut stats, &previous);
-    write_records(mode, &packages)?;
+    mark_cache_root()?;
+    let shards = write_records(mode, &packages)?;
     write_index(mode, &packages)?;
-    write_meta(mode, packages.len(), &stats, generation)?;
+    write_meta(mode, packages.len(), &stats, generation, &shards)?;
     Ok(packages.len())
 }
 
@@ -338,6 +512,7 @@ fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>, previous
 
 fn preserved_stat(backend: &str, count: usize, previous: Option<&BackendStat>) -> BackendStat {
     let metadata_stale = previous.is_some_and(BackendStat::metadata_is_stale);
+    let previous_error = previous.and_then(|stat| stat.error.clone());
     let note = if metadata_stale {
         previous
             .and_then(|stat| stat.note.clone())
@@ -349,7 +524,9 @@ fn preserved_stat(backend: &str, count: usize, previous: Option<&BackendStat>) -
         backend: backend.to_string(),
         count,
         duration_ms: 0,
-        error: None,
+        // Keep the reason an unvisited backend failed; otherwise a filtered
+        // refresh replaces a real error with a neutral preservation note.
+        error: previous_error,
         note,
         preserved: true,
         metadata_stale,
@@ -359,7 +536,7 @@ fn preserved_stat(backend: &str, count: usize, previous: Option<&BackendStat>) -
 /// Persist package records sharded by key. The cache stores exactly what the
 /// backends (and therefore the package managers) reported; no deduplication
 /// happens here.
-fn write_records(mode: Mode, packages: &[&Package]) -> Result<()> {
+fn write_records(mode: Mode, packages: &[&Package]) -> Result<Vec<ShardInfo>> {
     let records_dir = records_dir(mode);
     fs::create_dir_all(&records_dir)?;
 
@@ -381,9 +558,17 @@ fn write_records(mode: Mode, packages: &[&Package]) -> Result<()> {
     });
 
     let mut written = Vec::new();
+    let mut manifest = Vec::with_capacity(shards.len());
     for (index, result) in results.into_iter().enumerate() {
         result?;
-        written.push(format!("{:03}.tsv", shards[index].0));
+        let name = format!("{:03}.tsv", shards[index].0);
+        let bytes = fs::metadata(records_dir.join(&name))?.len();
+        manifest.push(ShardInfo {
+            name: name.clone(),
+            bytes,
+            records: shards[index].1.len(),
+        });
+        written.push(name);
     }
     // Remove stale shards from a previous, larger snapshot.
     if let Ok(entries) = fs::read_dir(&records_dir) {
@@ -397,7 +582,7 @@ fn write_records(mode: Mode, packages: &[&Package]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(manifest)
 }
 
 /// Write the visible fzf index (`name<TAB>key`) in display order.
@@ -408,7 +593,13 @@ fn write_index(mode: Mode, packages: &[&Package]) -> Result<()> {
     write_lines_atomic(&index_tmp, &index_path(mode), &index_lines)
 }
 
-fn write_meta(mode: Mode, count: usize, stats: &[BackendStat], generation: &str) -> Result<()> {
+fn write_meta(
+    mode: Mode,
+    count: usize,
+    stats: &[BackendStat],
+    generation: &str,
+    shards: &[ShardInfo],
+) -> Result<()> {
     let meta = CacheMeta {
         version: CACHE_VERSION,
         mode: mode.name().to_string(),
@@ -416,6 +607,7 @@ fn write_meta(mode: Mode, count: usize, stats: &[BackendStat], generation: &str)
         count,
         generation: generation.to_string(),
         backends: stats.to_vec(),
+        shards: shards.to_vec(),
     };
     let dir = mode_dir(mode);
     let meta_tmp = dir.join(format!(".meta.json.{}.tmp", std::process::id()));
@@ -488,6 +680,11 @@ fn write_atomic_bytes(tmp: &Path, final_path: &Path, bytes: &[u8]) -> Result<()>
 /// the "ALL" update flow; the updates cache is small, the available cache is
 /// larger but still only a few tens of megabytes.
 pub fn load_packages(mode: Mode) -> Vec<Package> {
+    let _lock = ModeLock::acquire(mode, false);
+    load_packages_unlocked(mode)
+}
+
+fn load_packages_unlocked(mode: Mode) -> Vec<Package> {
     let dir = records_dir(mode);
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
@@ -519,6 +716,28 @@ pub fn load_packages(mode: Mode) -> Vec<Package> {
     let mut packages: Vec<Package> = chunks.into_iter().flatten().collect();
     packages.sort_by_key(|a| a.name.to_lowercase());
     packages
+}
+
+/// One coherent read of the update snapshot for the full-upgrade table.
+pub struct UpdateSnapshot {
+    pub meta: CacheMeta,
+    pub packages: Vec<Package>,
+    pub generation: String,
+}
+
+/// Read the update metadata, generation token and records under one shared
+/// lock so the table and its warnings describe the same snapshot.
+pub fn load_update_snapshot() -> Option<UpdateSnapshot> {
+    let _lock = ModeLock::acquire(Mode::Updates, false);
+    let meta = load_meta(Mode::Updates)?;
+    let generation = generation();
+    let mut packages = load_packages_unlocked(Mode::Updates);
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(UpdateSnapshot {
+        meta,
+        packages,
+        generation,
+    })
 }
 
 /// Look up a single record, preferring the live session index (entries that
@@ -592,8 +811,10 @@ pub fn remove_session_file(path: &Path) {
 }
 
 pub fn clear() -> Result<()> {
-    // Remove every version directory, including snapshots left by an older
-    // cache format, but never unrelated files in an overridden cache root.
+    // Remove every fzpm version directory, including snapshots left by an
+    // older cache format. A version-shaped directory is only touched when it
+    // carries fzpm's marker or recognizable cache contents, so pointing
+    // FZPM_CACHE_DIR at a shared directory does not delete unrelated data.
     let entries = match fs::read_dir(crate::util::cache_root()) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -610,12 +831,43 @@ pub fn clear() -> Result<()> {
         }
         let path = entry.path();
         if path.is_dir() {
+            if !looks_like_cache_dir(&path) {
+                continue;
+            }
             fs::remove_dir_all(path)?;
-        } else {
+        } else if name == format!("v{CACHE_VERSION}") {
+            // A stray file at the current version path is fzpm's own failed
+            // cache root; older version-shaped files are left alone.
             fs::remove_file(path)?;
         }
     }
     Ok(())
+}
+
+fn looks_like_cache_dir(path: &Path) -> bool {
+    if path.join(CACHE_MARKER).is_file() {
+        return true;
+    }
+    if [
+        "generation",
+        "available",
+        "installed",
+        "updates",
+        "pacman-sync",
+    ]
+    .iter()
+    .any(|name| path.join(name).exists())
+    {
+        return true;
+    }
+    fs::read_dir(path)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                name.starts_with("session-") || name.starts_with("snapshot-")
+            })
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -735,7 +987,7 @@ mod tests {
         assert!(load_index(Mode::Available).is_empty());
         assert!(load_packages(Mode::Available).is_empty());
         assert!(lookup("missing:::key").is_none());
-        assert!(!is_stale(Mode::Available));
+        assert!(!generation_is_stale(Mode::Available));
         assert!(load_meta(Mode::Available).is_none());
         assert_eq!(cache_age_seconds(Mode::Available), None);
 
@@ -743,7 +995,7 @@ mod tests {
         let index_dir = mode_dir(Mode::Available);
         std::fs::create_dir_all(&index_dir).unwrap();
         std::fs::write(index_path(Mode::Available), b"foo\tpacman:::foo\n").unwrap();
-        assert!(is_stale(Mode::Available));
+        assert!(generation_is_stale(Mode::Available));
         let _ = std::fs::remove_file(meta_path(Mode::Available));
 
         // Session index is preferred over the persisted shards.

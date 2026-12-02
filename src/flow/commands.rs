@@ -45,12 +45,24 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
             "`--refresh` cannot be combined with --no-refresh; remove --no-refresh to rebuild the cache",
         ));
     }
+    if explicit && app.opts.dry_run {
+        return Err(AppError::usage(
+            "`--refresh` cannot be combined with --dry-run; remove --dry-run to rebuild the cache",
+        ));
+    }
     let usable = super::cache_is_usable(app, mode);
     if !explicit && usable && !app.manager.is_stale(mode) {
         return Ok(());
     }
-    if app.opts.no_refresh {
+    if app.opts.no_refresh || app.opts.dry_run {
         if !usable {
+            if app.opts.dry_run && !app.opts.no_refresh {
+                return Err(AppError::usage(format!(
+                    "the {} cache has no usable data and --dry-run does not refresh it; run `fzpm cache refresh --mode {}` first",
+                    mode.name(),
+                    mode.name()
+                )));
+            }
             return Err(no_cache_error(app, mode));
         }
         // A stale cache is still better than failing when refreshing is off.
@@ -76,10 +88,22 @@ fn ensure_empty_view_is_current(app: &App, mode: Mode) -> Result<()> {
     Ok(())
 }
 
+/// A non-empty view can still be built from metadata that was not refreshed.
+/// Surface it instead of presenting the rows as a complete current answer.
+fn warn_metadata_stale(app: &App, mode: Mode) {
+    if app.manager.metadata_is_stale(mode) && !super::visible_index(app, mode).is_empty() {
+        app.out.warn(format!(
+            "the {} cache used metadata that was not refreshed successfully; results may be incomplete",
+            mode.name()
+        ));
+    }
+}
+
 pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
     let mode = kind.mode();
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
+    warn_metadata_stale(app, mode);
     let mut packages: Vec<Package> = cache::load_packages(mode)
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
@@ -102,6 +126,7 @@ pub fn search(
     let mode = kind.mode();
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
+    warn_metadata_stale(app, mode);
     // Matching is intentionally name-only: descriptions and repositories are
     // display data, not search keys. This mirrors the interactive picker.
     let needle = query.to_lowercase();
@@ -154,18 +179,31 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             "`fzpm cache refresh` cannot be combined with --no-refresh; remove --no-refresh to rebuild the cache",
         ));
     }
+    if app.opts.dry_run {
+        return Err(AppError::usage(
+            "`fzpm cache refresh` cannot be combined with --dry-run; remove --dry-run to rebuild the cache",
+        ));
+    }
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
-    let mut fresh: BTreeMap<String, usize> = BTreeMap::new();
+    let mut refreshed: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();
     let mut metadata_stale: BTreeMap<String, bool> = BTreeMap::new();
     let mut total = 0usize;
+    let mut any_backend_succeeded = false;
     for mode in modes {
         let counts = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
         let is_stale = app.manager.is_stale(*mode);
         let metadata_was_stale = app.manager.metadata_is_stale(*mode);
+        if let Some(meta) = cache::load_meta(*mode) {
+            any_backend_succeeded |= app.manager.ids().iter().any(|id| {
+                meta.backends
+                    .iter()
+                    .any(|stat| stat.backend == id.as_str() && stat.is_fresh())
+            });
+        }
         if is_stale {
             app.out.warn(format!(
-                "the {} cache is stale because at least one backend did not refresh successfully; later list/search/picker runs will retry it",
+                "the {} cache is stale because it predates a successful action or at least one backend did not refresh successfully; later list/search/picker runs will retry it",
                 mode.name()
             ));
         }
@@ -181,7 +219,7 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             ));
         }
         summary.insert(mode.name().to_string(), counts.total);
-        fresh.insert(mode.name().to_string(), counts.fresh);
+        refreshed.insert(mode.name().to_string(), counts.fresh);
         stale.insert(mode.name().to_string(), is_stale);
         metadata_stale.insert(mode.name().to_string(), metadata_was_stale);
         total += counts.total;
@@ -191,17 +229,23 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
         struct CacheSummary {
             modes: BTreeMap<String, usize>,
             total: usize,
-            fresh: BTreeMap<String, usize>,
+            /// Rows listed by the backends that actually ran. This is not a
+            /// freshness claim; `stale` and `metadata_stale` carry that.
+            refreshed: BTreeMap<String, usize>,
             stale: BTreeMap<String, bool>,
             metadata_stale: BTreeMap<String, bool>,
         }
         app.out.print_json(&CacheSummary {
             modes: summary,
             total,
-            fresh,
+            refreshed,
             stale,
             metadata_stale,
         })?;
+    }
+    if !any_backend_succeeded {
+        app.out.error("no enabled backend refreshed successfully");
+        return Ok(1);
     }
     Ok(0)
 }
@@ -214,21 +258,41 @@ struct ModeInfo {
     updated: Option<String>,
     age_seconds: Option<i64>,
     stale: bool,
+    metadata_stale: bool,
+    coherent: bool,
+    missing: bool,
     backends: Vec<BackendStat>,
 }
 
 pub fn cache_info(app: &App) -> Result<i32> {
+    let view_filtered = app.manager.config.enabled.is_some();
     let mut infos = Vec::new();
     for mode in Mode::all() {
         let meta = cache::load_meta(mode);
+        let mut backends = meta
+            .as_ref()
+            .map(|meta| meta.backends.clone())
+            .unwrap_or_default();
+        if view_filtered {
+            let ids = app.manager.ids();
+            backends.retain(|stat| ids.iter().any(|id| id.as_str() == stat.backend));
+        }
+        let count = if view_filtered {
+            backends.iter().map(|stat| stat.count).sum()
+        } else {
+            meta.as_ref().map(|meta| meta.count).unwrap_or(0)
+        };
         infos.push(ModeInfo {
             mode: mode.name().to_string(),
-            count: meta.as_ref().map(|meta| meta.count).unwrap_or(0),
+            count,
             updated_at: meta.as_ref().map(|meta| meta.updated_at),
             updated: meta.as_ref().map(|meta| format_timestamp(meta.updated_at)),
             age_seconds: cache::cache_age_seconds(mode),
             stale: app.manager.is_stale(mode),
-            backends: meta.map(|meta| meta.backends).unwrap_or_default(),
+            metadata_stale: app.manager.metadata_is_stale(mode),
+            coherent: cache::is_coherent(mode),
+            missing: !cache::has_index(mode),
+            backends,
         });
     }
     if app.opts.json {
@@ -241,14 +305,24 @@ pub fn cache_info(app: &App) -> Result<i32> {
             Some(seconds) => format!("{seconds}s ago"),
             None => "never".to_string(),
         };
-        let stale = if info.stale { "  [stale]" } else { "" };
+        let marker = if info.missing {
+            "  [missing]"
+        } else if info.stale {
+            "  [stale]"
+        } else if info.metadata_stale {
+            "  [stale metadata]"
+        } else if !info.coherent {
+            "  [incoherent]"
+        } else {
+            ""
+        };
         crate::outln!(
             "  {:<10} {:>15}   updated {:<24} ({}){}",
             info.mode,
             count_label(info.count, "package", "packages"),
             info.updated.as_deref().unwrap_or("-"),
             age,
-            stale
+            marker
         );
         for backend in &info.backends {
             let status = match &backend.error {
@@ -273,16 +347,37 @@ pub fn cache_info(app: &App) -> Result<i32> {
 }
 
 pub fn cache_clear(app: &App) -> Result<i32> {
+    let path = cache::root().display().to_string();
+    if app.opts.dry_run {
+        if app.opts.json {
+            #[derive(Serialize)]
+            struct Cleared {
+                cleared: bool,
+                dry_run: bool,
+                path: String,
+            }
+            app.out.print_json(&Cleared {
+                cleared: false,
+                dry_run: true,
+                path,
+            })?;
+        } else {
+            app.out.info("Cache would be cleared. Nothing was deleted.");
+        }
+        return Ok(0);
+    }
     cache::clear()?;
     if app.opts.json {
         #[derive(Serialize)]
         struct Cleared {
             cleared: bool,
-            cache: String,
+            dry_run: bool,
+            path: String,
         }
         app.out.print_json(&Cleared {
             cleared: true,
-            cache: cache::root().display().to_string(),
+            dry_run: false,
+            path,
         })?;
     } else {
         app.out.info("Cache cleared.");
