@@ -670,6 +670,21 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     );
     assert!(!both_text.contains("flatpak"), "{both_text}");
 
+    let aur_only = env.run_with_env(
+        &["__preview", "__all__"],
+        &[
+            ("FZPM_BACKENDS", "aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ],
+    );
+    assert_success(&aur_only);
+    assert!(
+        stdout(&aur_only)
+            .contains("The AUR helper upgrades repository packages as well as AUR packages"),
+        "an AUR-only full upgrade must disclose the repository packages it also updates:\n{}",
+        stdout(&aur_only)
+    );
+
     let filtered = env.run_with_env(&["--backend", "pacman", "__preview", "__all__"], &both);
     assert_success(&filtered);
     assert!(
