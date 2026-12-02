@@ -158,6 +158,9 @@ impl Pacman {
                 metadata_failed: true,
             };
         }
+        // Mark the version root before the first cache write so a crash during
+        // checkupdates still leaves a directory `cache clear` recognizes.
+        let _ = crate::cache::mark_cache_root();
 
         // Several fzpm instances can share this scratch database. Hold a
         // cross-process lock so only one of them runs `checkupdates`; otherwise
@@ -377,7 +380,12 @@ impl Pacman {
         // compare repository versions ourselves. When checkupdates synced a
         // scratch database, ask pacman against that database instead.
         let args = self.with_dbpath(&["-Qu"]);
-        let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
+        let output = run_capture_env(
+            &self.cfg.pacman_cmd,
+            &args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )
+        .map_err(|e| e.to_string())?;
         // pacman exits 1 with no output when there are no updates. A status-1
         // failure that printed anything is a real error, not an empty answer.
         if !output.status.success() {

@@ -642,7 +642,9 @@ pub(crate) fn stderr_is_benign(stderr: &[u8]) -> bool {
         .lines()
         .filter(|line| !line.trim().is_empty())
         .all(|line| {
-            let line = line.trim_start().to_ascii_lowercase();
+            let line = line.trim_start();
+            let line = line.strip_prefix(":: ").unwrap_or(line);
+            let line = line.to_ascii_lowercase();
             line.starts_with("warning:") || line.starts_with("warning ")
         })
 }

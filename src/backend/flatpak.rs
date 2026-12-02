@@ -261,7 +261,8 @@ impl Flatpak {
                 let Some(reference) = references.iter().find(|reference| {
                     reference.branch == app.branch
                         && (reference.arch.is_empty() || reference.arch == app.arch)
-                        && (reference.origin.is_empty() || reference.origin == app.origin)
+                        && !reference.origin.is_empty()
+                        && reference.origin == app.origin
                 }) else {
                     continue;
                 };

@@ -6117,7 +6117,7 @@ fn pacman_status_one_with_only_a_warning_is_no_updates() {
     let env = TestEnv::new();
     env.script(
         "pacman",
-        "#!/bin/sh\ncase \"$1\" in\n  -Slq) exit 0 ;;\n  -Qu) echo 'warning: unknown directive ignored' >&2; exit 1 ;;\nesac\nexit 0\n",
+        "#!/bin/sh\ncase \"$1\" in\n  -Slq) exit 0 ;;\n  -Qu) echo ':: warning: unknown directive ignored' >&2; exit 1 ;;\nesac\nexit 0\n",
     );
     env.checkupdates_script("0");
     let output = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
@@ -6197,4 +6197,41 @@ fn search_limit_zero_does_not_report_a_miss() {
         "{}",
         stdout(&output)
     );
+}
+
+#[test]
+fn partial_spawn_failure_keeps_completed_json_commands() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -Sy) rm -f \"$0\"; exit 0 ;;\n  -Slq) exit 0 ;;\n  -Sii) exit 0 ;;\nesac\nexit 0\n",
+    );
+    let output = env.run(&["--json", "--yes", "install", "pacman:ghost"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let json = json_array(&output);
+    assert_eq!(json["success"], false, "{json}");
+    let commands = json["commands"].as_array().unwrap();
+    assert!(
+        commands.iter().any(|command| command["command"]
+            .as_str()
+            .is_some_and(|command| command.contains("-Sy"))),
+        "completed commands must survive a later spawn failure: {json}"
+    );
+}
+
+#[test]
+fn scratch_creation_marks_the_cache_root_for_clearing() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.script("checkupdates", "#!/bin/sh\nexit 7\n");
+    let output = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    let marker = env.cache.join("v11/.fzpm-cache");
+    assert!(
+        marker.is_file(),
+        "scratch creation must mark the cache root: {}",
+        stderr(&output)
+    );
+    let cleared = env.run(&["--json", "cache", "clear"]);
+    assert_success(&cleared);
+    assert!(!env.cache.join("v11").exists(), "{}", stdout(&cleared));
 }

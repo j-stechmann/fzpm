@@ -7,7 +7,7 @@ use super::pacman;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture};
+use crate::util::{count_label, run_capture_env};
 
 pub struct Aur {
     cfg: Config,
@@ -92,7 +92,12 @@ impl Aur {
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let installed = self.installed();
         let owned: Vec<String> = vec!["-Qua".to_string()];
-        let raw = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
+        let raw = run_capture_env(
+            &self.helper,
+            &owned,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )
+        .map_err(|e| e.to_string())?;
         // paru/yay exit specifically with status 1 and no stdout when there is
         // nothing to update. Warnings are benign, but an explicit `error:` line
         // must not become a fresh "no updates" statistic.

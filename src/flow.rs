@@ -820,16 +820,21 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 fn key_matches_name(key: &str, name: &str) -> bool {
     if key.starts_with("flatpak:") {
         let fields: Vec<&str> = key.split(':').collect();
-        if let Some((application, arch, branch)) = flatpak_ref_parts(name) {
-            // Installed/update keys carry the full ref after the installation:
-            // flatpak:origin:installation:application:branch:arch.
-            return fields.len() >= 6
-                && fields[3] == application
-                && fields[4] == branch
-                && fields[5] == arch;
+        if fields.len() >= 6 {
+            let application = fields[fields.len() - 3];
+            let branch = fields[fields.len() - 2];
+            let arch = fields[fields.len() - 1];
+            if let Some((wanted_application, wanted_arch, wanted_branch)) = flatpak_ref_parts(name)
+            {
+                // Installed/update keys end in application:branch:arch. Reading
+                // from the right keeps a colon in the installation id harmless.
+                return application == wanted_application
+                    && branch == wanted_branch
+                    && arch == wanted_arch;
+            }
+            return application == name;
         }
-        // A bare app ID matches only the application-id field. The trailing
-        // architecture is not a package name.
+        // Available keys are flatpak:::application.
         return fields.get(3) == Some(&name);
     }
     key.rsplit(':').next() == Some(name)
@@ -952,9 +957,8 @@ fn flatpak_keys_share_ref(keys: &[&str]) -> bool {
     if first.len() < 6 {
         return false;
     }
-    fields.all(|fields| {
-        fields.len() >= 6 && fields[3] == first[3] && fields[4] == first[4] && fields[5] == first[5]
-    })
+    let reference = &first[first.len() - 3..];
+    fields.all(|fields| fields.len() >= 6 && fields[fields.len() - 3..] == *reference)
 }
 
 /// Finish a command that had nothing to change, including in `--json` mode.
@@ -1162,14 +1166,19 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
             Ok(record) => record,
             Err(err) => {
                 // The plan may have started (or an earlier plan already ran)
-                // even though its output could not be collected. Do not let
-                // the cache keep claiming to predate the action.
-                if let Err(warn) = cache::bump_generation() {
-                    app.out.warn(format!(
-                        "could not mark the package cache stale; the next run may show old data: {warn}"
-                    ));
-                }
-                return Err(err);
+                // even though its output could not be collected. Keep the
+                // completed records in the JSON result and let run_action
+                // invalidate the cache from the non-empty record list.
+                let rendered = render_argv(&sudo::final_argv(&app.config, plan));
+                records.push(
+                    JsonCommand::new(plan.backend.as_str(), &plan.label, rendered, false, None)
+                        .with_output(String::new(), err.to_string()),
+                );
+                return Ok((
+                    records,
+                    false,
+                    Some(format!("{} command failed: {err}", plan.backend.label())),
+                ));
             }
         };
         let success = record.success;

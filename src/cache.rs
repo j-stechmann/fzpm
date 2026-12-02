@@ -132,7 +132,7 @@ pub fn generation() -> String {
 }
 
 /// Mark a version directory as belonging to fzpm before it is populated.
-fn mark_cache_root() -> Result<()> {
+pub(crate) fn mark_cache_root() -> Result<()> {
     let marker = root().join(CACHE_MARKER);
     if marker.is_file() {
         return Ok(());
@@ -340,7 +340,9 @@ pub fn load_index_coherent(mode: Mode) -> Option<Vec<IndexEntry>> {
     let _lock = ModeLock::acquire(mode, false);
     let meta = load_meta(mode)?;
     let index = load_index_unlocked(mode);
+    let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
     if meta.count != index.len()
+        || backend_total != meta.count
         || unique_key_count(&index) != index.len()
         || index_hash(&index) != meta.index_hash
         || !shard_manifest_matches(mode, &meta.shards)
