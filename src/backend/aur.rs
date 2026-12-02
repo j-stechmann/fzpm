@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard};
 
 use super::pacman;
 use super::{Action, Backend, Config, Plan};
@@ -13,8 +13,9 @@ pub struct Aur {
     cfg: Config,
     helper: String,
     /// A compatibility fallback that listed from the helper's local name
-    /// cache because its live listing failed.
-    fallback: OnceLock<FallbackListing>,
+    /// cache because its live listing failed. It is cleared by a later live
+    /// listing in the same process.
+    fallback: Mutex<Option<FallbackListing>>,
 }
 
 struct FallbackListing {
@@ -28,8 +29,14 @@ impl Aur {
         Self {
             cfg,
             helper,
-            fallback: OnceLock::new(),
+            fallback: Mutex::new(None),
         }
+    }
+
+    fn fallback(&self) -> MutexGuard<'_, Option<FallbackListing>> {
+        self.fallback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn installed(&self) -> HashMap<String, String> {
@@ -39,7 +46,10 @@ impl Aur {
     fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let installed = self.installed();
         let (output, names_only) = match super::run_text(&self.helper, &["-Sl", "aur"]) {
-            Ok(output) => (output, false),
+            Ok(output) => {
+                *self.fallback() = None;
+                (output, false)
+            }
             Err(primary_err) => {
                 // Fallback for paru's own name cache if `-Sl aur` is unsupported.
                 let cache = crate::util::home_dir()
@@ -47,7 +57,7 @@ impl Aur {
                     .filter(|path| path.is_file());
                 match cache {
                     Some(path) => {
-                        let _ = self.fallback.set(FallbackListing {
+                        *self.fallback() = Some(FallbackListing {
                             mode: Mode::Available,
                             note: format!(
                                 "{primary_err}; using the cached paru package list instead of a live refresh"
@@ -84,9 +94,12 @@ impl Aur {
         let owned: Vec<String> = vec!["-Qua".to_string()];
         let raw = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
         // paru/yay exit specifically with status 1 and no output when there is
-        // nothing to update. Any other failure is a real error, even with an
-        // empty stdout, so it cannot become a fresh "no updates" statistic.
-        if raw.status.code() == Some(1) && raw.stdout.is_empty() {
+        // nothing to update. A non-empty stderr means the helper reported a
+        // problem, so it must not become a fresh "no updates" statistic.
+        if raw.status.code() == Some(1)
+            && raw.stdout.is_empty()
+            && raw.stderr.trim_ascii().is_empty()
+        {
             return Ok(0);
         }
         if !raw.status.success() {
@@ -215,15 +228,15 @@ impl Backend for Aur {
     }
 
     fn metadata_note(&self, mode: Mode) -> Option<String> {
-        self.fallback
-            .get()
+        self.fallback()
+            .as_ref()
             .filter(|fallback| fallback.mode == mode)
             .map(|fallback| fallback.note.clone())
     }
 
     fn metadata_failed(&self, mode: Mode) -> bool {
-        self.fallback
-            .get()
+        self.fallback()
+            .as_ref()
             .is_some_and(|fallback| fallback.mode == mode)
     }
 

@@ -354,11 +354,12 @@ Backend details that matter for correctness:
   comparison. dnf/Copr repository selection stays with dnf. Both managers
   refresh their metadata as part of a confirmed action, because the action
   already needs root.
-- The AUR `-Qua` command exits with status 1 when there are no AUR updates; that
-  is treated as "no updates", not as an error. Any other failure is an error,
-  even when it writes nothing to stdout. If the helper cannot list the AUR live
-  and fzpm falls back to paru's local name cache, that fallback is recorded as
-  stale metadata rather than presented as a current listing.
+- The AUR `-Qua` command exits with status 1 and no stdout or stderr when there
+  are no AUR updates; that is treated as "no updates", not as an error. Any
+  other failure is an error, even when stdout is empty. If the helper cannot
+  list the AUR live and fzpm falls back to paru's local name cache, that
+  fallback is recorded as stale metadata rather than presented as a current
+  listing.
 - Flatpak system installations need root; user installations do not, so sudo is
   requested only when a selected plan actually needs it. A named non-default
   installation (`--installation=NAME`) is system-wide and therefore needs root

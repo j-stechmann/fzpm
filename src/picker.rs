@@ -394,34 +394,11 @@ fn write_refresh_stream(
         displayed.insert(all_line.clone());
     }
     let mut pipe_open = context.pipe_open;
-    // A picker refresh never runs privileged metadata refreshes, so it must
-    // not clear a flag recorded by an earlier explicit refresh. Keep the flag
-    // for backends that were already known to be using unrefreshed metadata.
-    let old_meta = cache::load_meta(context.mode);
-    let old_backends: HashSet<String> = old_meta
-        .as_ref()
-        .map(|meta| {
-            meta.backends
-                .iter()
-                .map(|stat| stat.backend.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let old_metadata_stale: HashSet<String> = old_meta
-        .as_ref()
-        .map(|meta| {
-            meta.backends
-                .iter()
-                .filter(|stat| stat.metadata_is_stale())
-                .map(|stat| stat.backend.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    // A picker refresh is rootless, so it cannot clear a privileged metadata
-    // refresh that was skipped or failed. Backends whose `list` already
-    // refreshed their metadata (flatpak, AUR, pacman via `checkupdates`) can
-    // clear an old flag when they succeed; backends that need `root_refresh`
-    // keep it.
+    // A picker refresh never runs privileged metadata refreshes. Any backend
+    // whose freshness depends on `root_refresh` therefore keeps a stale
+    // metadata statistic on every picker refresh, exactly like the synchronous
+    // automatic policy. Backends whose `list` refreshes metadata itself
+    // (flatpak, AUR, pacman via `checkupdates`) clear an old flag on success.
     let root_refresh_required: HashSet<String> = context
         .manager
         .root_refreshes(context.mode)
@@ -472,14 +449,15 @@ fn write_refresh_stream(
                 let backend_note = context.manager.metadata_note(&backend, context.mode);
                 let metadata_failed = context.manager.metadata_failed(&backend, context.mode);
                 let needs_root_refresh = root_refresh_required.contains(&backend_name);
-                let metadata_was_stale = metadata_failed
-                    || (needs_root_refresh
-                        && (!old_backends.contains(&backend_name)
-                            || old_metadata_stale.contains(&backend_name)));
+                let metadata_was_stale = metadata_failed || needs_root_refresh;
                 let note = if metadata_failed {
                     backend_note.or_else(|| Some("metadata not refreshed (failed)".to_string()))
                 } else if metadata_was_stale {
-                    Some("metadata not refreshed (needs sudo or failed)".to_string())
+                    let suffix = "metadata not refreshed (needs sudo or failed)";
+                    Some(match backend_note {
+                        Some(existing) => format!("{existing}; {suffix}"),
+                        None => suffix.to_string(),
+                    })
                 } else {
                     backend_note
                 };

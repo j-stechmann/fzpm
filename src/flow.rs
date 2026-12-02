@@ -11,7 +11,7 @@ use crate::model::{BackendId, Package};
 use crate::output::Out;
 use crate::picker::{self, PickerOptions};
 use crate::sudo;
-use crate::util::{count_label, render_argv};
+use crate::util::{count_label, render_argv, truncate};
 
 mod commands;
 mod details;
@@ -183,17 +183,54 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
     } else {
         mode.name()
     };
+    let details = stale_view_details(app, mode);
     Some(if app.opts.no_refresh {
         AppError::usage(format!(
-            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given{details}; run `fzpm cache refresh --mode {}` first",
             mode.name()
         ))
     } else {
         AppError::new(format!(
-            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped; run `fzpm cache refresh --mode {}` and retry",
+            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; run `fzpm cache refresh --mode {}` and retry",
             mode.name()
         ))
     })
+}
+
+/// The per-backend reason for an empty view, when the cache metadata has one.
+fn stale_view_details(app: &App, mode: Mode) -> String {
+    let Some(meta) = cache::load_meta(mode) else {
+        return String::new();
+    };
+    let mut reasons = Vec::new();
+    for id in app.manager.ids() {
+        match meta
+            .backends
+            .iter()
+            .find(|stat| stat.backend == id.as_str())
+        {
+            Some(stat) if !stat.is_fresh() || stat.metadata_is_stale() => {
+                let reason = stat
+                    .error
+                    .as_deref()
+                    .or(stat.note.as_deref())
+                    .unwrap_or("no current result")
+                    .replace(['\n', '\r'], " ");
+                reasons.push(format!(
+                    "{}: {}",
+                    stat.backend,
+                    truncate(reason.trim(), 160)
+                ));
+            }
+            None => reasons.push(format!("{}: no current statistic", id.as_str())),
+            Some(_) => {}
+        }
+    }
+    if reasons.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", reasons.join("; "))
+    }
 }
 
 /// Make sure the picker has something to show, refreshing synchronously when

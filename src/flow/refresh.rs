@@ -122,7 +122,8 @@ pub(super) fn refresh_and_cache(
     Ok(RefreshSummary { fresh, total })
 }
 
-/// The shared `--no-refresh` error when a mode has no cache for this view.
+/// The shared `--no-refresh` error when a mode has no usable cache for this
+/// view.
 ///
 /// When no backend is available at all, suggesting a cache refresh would send
 /// the user to a command that fails for the same reason. Name the real cause
@@ -134,7 +135,7 @@ pub(super) fn no_cache_error(app: &App, mode: Mode) -> AppError {
         );
     }
     AppError::usage(format!(
-        "no cache for the enabled backends in {} mode and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+        "the {} cache has no usable data for the enabled backends and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
         mode.name(),
         mode.name()
     ))

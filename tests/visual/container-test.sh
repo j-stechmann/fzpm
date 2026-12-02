@@ -337,10 +337,13 @@ cache_reports_backend_error() {
 
 # A rootless metadata refresh that failed (for example a broken checkupdates)
 # leaves no error field but records a fallback note. The visual layer must not
-# treat those rows as a current listing or synthesize updates from them.
+# treat those rows as a current listing or synthesize updates from them. A
+# privileged-refresh skip under FZPM_NO_SUDO is intentionally not matched here:
+# the distro setup above already refreshed apt/dnf metadata as root, and the
+# run fails if that setup fails.
 cache_reports_metadata_fallback() {
     [ -f "$mode_dir/$1/meta.json" ] &&
-        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|cannot create|using the cached paru package list)' \
+        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|cannot create|cannot lock|cannot open|timed out waiting for another fzpm checkupdates|using the previous scratch database|using the cached paru package list)' \
             "$mode_dir/$1/meta.json"
 }
 
@@ -349,6 +352,9 @@ cache_reports_metadata_fallback() {
 # otherwise a broken manager would still produce a green visual run.
 if cache_reports_backend_error updates; then
     fail "the update cache refresh reported a backend error; not synthesizing update rows"
+fi
+if cache_reports_backend_error available; then
+    fail "the available cache refresh reported a backend error"
 fi
 if cache_reports_metadata_fallback updates; then
     fail "the update cache fell back to local metadata; its rows are not a current update list"
@@ -365,14 +371,10 @@ installed_key="$(first_key installed)"
 say "-- first available row: $first ($available_key); first installed row: $installed_first ($installed_key)"
 
 if [ "$updates_total" -eq 0 ]; then
-    # The synthetic rows come from the available cache, so a backend error
-    # there must fail too; otherwise the copied snapshot would hide it.
-    if cache_reports_backend_error available; then
-        fail "the available cache refresh reported a backend error; not synthesizing update rows from it"
-    fi
     # A fresh container often has nothing to upgrade. Copy the real available
     # snapshot into the update mode so the ALL row, update preview and
-    # update cancellation can still be checked visually.
+    # update cancellation can still be checked visually. Both caches were
+    # already checked for backend errors and rootless metadata fallbacks above.
     rm -rf "$mode_dir/updates"
     cp -a "$mode_dir/available" "$mode_dir/updates"
     sed -i 's/"mode"[[:space:]]*:[[:space:]]*"available"/"mode": "updates"/' \

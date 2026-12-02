@@ -1882,6 +1882,48 @@ fn aur_fallback_and_failed_update_check_are_not_current() {
         "a failed AUR update check must not claim there are no updates:\n{}",
         stdout(&update)
     );
+
+    // Status 1 is only "nothing to update" when the helper stayed silent. An
+    // error on stderr still has to fail instead of becoming a fresh empty view.
+    let noisy = TestEnv::new();
+    noisy.pacman_script();
+    let helper = noisy.script(
+        "paru",
+        "#!/bin/sh\necho 'error: failed to sync AUR database' >&2\nexit 1\n",
+    );
+    let noisy_envs = [
+        ("FZPM_BACKENDS", "aur"),
+        ("FZPM_AUR_HELPER", helper.to_str().unwrap()),
+    ];
+    let refreshed = noisy.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &noisy_envs,
+    );
+    assert_success(&refreshed);
+    assert_eq!(
+        json_array(&refreshed)["stale"]["updates"],
+        true,
+        "a status-1 helper error must leave the update cache stale: {}",
+        stdout(&refreshed)
+    );
+    assert!(
+        stderr(&refreshed).contains("failed to sync AUR database"),
+        "the helper's stderr must be surfaced:\n{}",
+        stderr(&refreshed)
+    );
+    let update = noisy.run_with_env(&["--no-refresh", "update", "--json"], &noisy_envs);
+    assert_ne!(
+        update.status.code(),
+        Some(0),
+        "a status-1 helper error must not become a current empty view; stdout:\n{}\nstderr:\n{}",
+        stdout(&update),
+        stderr(&update)
+    );
+    assert!(
+        !stdout(&update).contains("No updates available."),
+        "a status-1 helper error must not claim there are no updates:\n{}",
+        stdout(&update)
+    );
 }
 
 #[test]
@@ -4518,6 +4560,107 @@ fn successful_checkupdates_clears_a_picker_metadata_stale_flag() {
             .as_str()
             .is_some_and(|note| note.contains("fresh via checkupdates")),
         "the success note must replace the old failure note: {updates}"
+    );
+}
+
+#[test]
+fn picker_rootless_refresh_keeps_root_metadata_stale() {
+    let env = TestEnv::new();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let marker = env.dir.path().join("has-updates");
+    fs::write(&marker, b"1").unwrap();
+    env.script(
+        "pacman",
+        &format!(
+            r#"#!/bin/sh
+case "$1" in
+  -Slq) cat "$FZPM_TEST_SL" 2>/dev/null; exit 0 ;;
+  -Qu) if [ -f '{}' ]; then cat "$FZPM_TEST_QU"; fi; exit 0 ;;
+esac
+exit 0
+"#,
+            marker.display()
+        ),
+    );
+    // The fake sudo forwards the privileged refresh and the action. The test
+    // host may be root, in which case fzpm runs the commands directly.
+    env.script(
+        "sudo",
+        r#"#!/bin/sh
+case "$1" in
+  -n|-v) exit 0 ;;
+  --preserve-env=*) shift; [ "${1:-}" = "--" ] && shift ;;
+  --) shift ;;
+esac
+exec "$@"
+"#,
+    );
+    let envs = [("FZPM_NO_SUDO", "")];
+
+    // An explicit refresh runs pacman -Sy, so the non-empty update cache is
+    // genuinely current and records a privileged-success note.
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 1);
+
+    // A successful action supersedes that snapshot. The picker then starts
+    // from the old rows and refreshes in the background, but no privileged
+    // metadata refresh runs in that picker process.
+    let bumped = env.run_with_env(&["--yes", "install", "pacman:foo"], &envs);
+    assert_success(&bumped);
+    fs::remove_file(&marker).unwrap();
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
+    let picker = env.run_with_env(
+        &["update"],
+        &[
+            ("FZPM_NO_SUDO", ""),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(picker.status.code(), Some(130), "{}", stderr(&picker));
+
+    let info = env.run_with_env(&["cache", "info", "--json"], &envs);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info after picker");
+    let pacman = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "pacman")
+        .expect("pacman statistic after picker");
+    assert_eq!(
+        pacman["metadata_stale"], true,
+        "a rootless picker refresh cannot refresh privileged metadata: {updates}"
+    );
+    assert!(
+        pacman["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("metadata not refreshed")),
+        "the stale reason must be recorded: {updates}"
+    );
+
+    let empty = env.run_with_env(&["--no-refresh", "--json", "update"], &envs);
+    assert_eq!(
+        empty.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&empty),
+        stderr(&empty)
+    );
+    let error = json_array(&empty);
+    assert_eq!(error["success"], false, "{error}");
+    assert!(
+        !stdout(&empty).contains("No updates available."),
+        "a rootless picker refresh must not turn into a current empty view:\n{}",
+        stdout(&empty)
     );
 }
 
