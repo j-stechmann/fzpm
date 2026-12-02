@@ -1373,6 +1373,22 @@ exit 0
         &extra,
     );
     assert_success(&refreshed);
+
+    // The ALL card must show apt's full sudo/env wrapper, not just the command.
+    let mut sudo_envs = extra.to_vec();
+    sudo_envs.push(("FZPM_NO_SUDO", ""));
+    let card = env.run_with_env(&["__preview", "__all__"], &sudo_envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("sudo '--preserve-env=DEBIAN_FRONTEND,APT_LISTCHANGES_FRONTEND' --"),
+        "the ALL card must show apt's sudo/env wrapper:\n{card_text}"
+    );
+    assert!(
+        card_text.contains("apt-get update") && card_text.contains("apt-get upgrade -y"),
+        "the ALL card must show the full apt plan:\n{card_text}"
+    );
+
     let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &extra);
     assert_success(&list);
     let json = json_array(&list);

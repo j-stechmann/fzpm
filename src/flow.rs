@@ -175,7 +175,8 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
         ))
     } else {
         AppError::new(format!(
-            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped; see the warnings above and retry"
+            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped; run `fzpm cache refresh --mode {}` and retry",
+            mode.name()
         ))
     })
 }

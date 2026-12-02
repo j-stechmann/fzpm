@@ -189,6 +189,9 @@ Package names may be prefixed with a backend to disambiguate duplicates:
 prefixes use the canonical names (`pacman`, `aur`, `flatpak`, `apt`, `dnf`);
 the aliases above are only for `--backend` and `FZPM_BACKENDS`. This keeps apt
 architecture qualifiers such as `rpm:amd64` from being mistaken for a dnf pin.
+To pass an arch-qualified name whose first component is itself a canonical
+backend name, repeat the canonical prefix: `fzpm install apt:flatpak:amd64`
+pins apt and passes `flatpak:amd64` as the package name.
 
 ## User flows
 
@@ -406,7 +409,9 @@ $XDG_CACHE_HOME/fzpm/v8/
   current. The failed backend keeps its error and leaves the cache stale;
   `cache refresh` warns about it and its JSON summary includes per-mode
   `stale`, `fresh` and `metadata_stale` maps, while later
-  `list`/`search`/picker runs retry the backend. A filtered refresh only rebuilds the selected backends; rows from
+  `list`/`search`/picker runs retry the backend. Those maps describe the
+  selected backend view: a filtered refresh does not claim that preserved
+  backends are current. A filtered refresh only rebuilds the selected backends; rows from
   the others are kept and only the refreshed backends get fresh statistics.
   Preserved rows have their own statistic marked `preserved`, so the mode's
   package count still equals the sum of its backend counts. Re-enabling one of
