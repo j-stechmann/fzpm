@@ -247,13 +247,19 @@ impl Flatpak {
         let installed = self.installed_by_app()?;
         let mut packages = Vec::new();
         for (application, references) in self.refs_by_app(true)? {
-            let Some(reference) = references.first() else {
-                continue;
-            };
             let Some(apps) = installed.get(&application) else {
                 continue;
             };
             for app in apps {
+                // A remote update ref belongs to one installed branch/arch.
+                // Pairing every installed branch with the first remote ref
+                // would invent phantom updates and duplicate cache keys.
+                let Some(reference) = references.iter().find(|reference| {
+                    reference.branch == app.branch
+                        && (reference.arch.is_empty() || reference.arch == app.arch)
+                }) else {
+                    continue;
+                };
                 let from = app.version_or_branch();
                 let mut pkg = make_package(
                     reference,
@@ -263,12 +269,10 @@ impl Flatpak {
                 );
                 pkg.key = format!(
                     "flatpak:{}:{}:{}:{}:{}",
-                    reference.origin,
-                    app.installation,
-                    reference.application,
-                    reference.branch,
-                    reference.arch
+                    app.origin, app.installation, app.application, app.branch, app.arch
                 );
+                pkg.repo = app.origin.clone();
+                pkg.arch = app.arch.clone();
                 pkg.installed_version = Some(from);
                 packages.push(pkg);
             }
@@ -659,7 +663,7 @@ impl Backend for Flatpak {
                 groups
                     .entry(scope_of(pkg).to_string())
                     .or_default()
-                    .push(pkg.name.clone());
+                    .push(flatpak_target(pkg, action));
             }
         }
 
@@ -770,6 +774,29 @@ fn scope_of(pkg: &Package) -> &str {
         "system"
     } else {
         &pkg.scope
+    }
+}
+
+fn branch_of(pkg: &Package) -> &str {
+    pkg.extra
+        .iter()
+        .find(|(key, _)| key == "Branch")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("")
+}
+
+/// What to pass to Flatpak for this row. Install resolves a bare app ID;
+/// selective update/remove must name the installed ref so two branches of the
+/// same application remain distinct targets.
+fn flatpak_target(pkg: &Package, action: Action) -> String {
+    if action == Action::Install {
+        return pkg.name.clone();
+    }
+    let branch = branch_of(pkg);
+    if branch.is_empty() || pkg.arch.is_empty() {
+        pkg.name.clone()
+    } else {
+        format!("{}/{}/{}", pkg.name, pkg.arch, branch)
     }
 }
 

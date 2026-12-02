@@ -19,7 +19,7 @@ mod refresh;
 mod report;
 
 pub use commands::{ListKind, cache_clear, cache_info, cache_path, cache_refresh, list, search};
-use refresh::{no_cache_error, refresh_and_cache, refresh_policy_for};
+use refresh::{no_backend_error, no_cache_error, refresh_and_cache, refresh_policy_for};
 use report::{JsonCommand, JsonResult, cap};
 
 #[derive(Clone, Debug)]
@@ -315,12 +315,21 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
         // A dry run must not execute package-manager queries or rewrite the
         // cache; use what is already there, or explain that it is missing.
         if mode == Mode::Updates && visible_empty && !app.opts.no_refresh {
-            return Err(AppError::usage(
-                "the cached update view is empty and --dry-run does not refresh it; re-run without --dry-run to refresh, or add --no-refresh to accept the cached empty view",
-            ));
+            if app.manager.is_stale(mode) || app.manager.metadata_is_stale(mode) {
+                return Err(AppError::usage(
+                    "the cached update view is empty and stale, and --dry-run does not refresh it; re-run without --dry-run to refresh, or add --no-refresh to accept the cached empty view",
+                ));
+            }
+            // A fresh empty view can be reported, but the dry run still did not
+            // check the network for new updates.
+            app.out.warn(
+                "the cached update view is empty; --dry-run does not check for new updates (remove --dry-run to refresh)",
+            );
         }
         return if usable {
             Ok(false)
+        } else if app.manager.ids().is_empty() {
+            Err(no_backend_error())
         } else {
             Err(AppError::usage(format!(
                 "the {} cache has no usable data and --dry-run does not refresh it; run `fzpm cache refresh --mode {}` first",
@@ -928,6 +937,9 @@ fn finish_dry_run(
             JsonCommand::new(plan.backend.as_str(), &plan.label, rendered, true, None).planned(),
         );
     }
+    if !app.opts.json {
+        app.out.info("Dry run: no commands were executed.");
+    }
     let mut result = JsonResult::for_action(action, packages, all);
     result.accepted = true;
     result.success = true;
@@ -960,12 +972,16 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
     for plan in plans {
         let record = execute_plan(app, plan)?;
         let success = record.success;
+        let exit = record.exit_code;
         records.push(record);
         if !success {
+            let status = exit
+                .map(|code| format!(" (exit code {code})"))
+                .unwrap_or_default();
             return Ok((
                 records,
                 false,
-                Some(format!("{} command failed", plan.backend.label())),
+                Some(format!("{} command failed{status}", plan.backend.label())),
             ));
         }
     }

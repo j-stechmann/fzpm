@@ -262,9 +262,9 @@ Pressing `ESC` cancels the picker and prints the corresponding
   input order; it deliberately avoids `length`, which would rank by the whole
   line and push exact names down. The key stays hidden in the second field and
   resolves the package identity. The cache holds one row per package name (or
-  flatpak app ID for available/update views; the installed Flatpak view keeps
-  one row per installed ref so distinct branches remain removable). Entries
-  from different package managers remain separate.
+  flatpak app ID for the available view; installed and update Flatpak views
+  keep one row per installed ref so distinct branches remain update/removal
+  targets). Entries from different package managers remain separate.
 - Matching is **package-name only** in both the picker and `fzpm search`.
   `neo` finds names containing it; fzf users can still type `^neo` for a prefix
   match, `'neovim` for an exact name or `neovim$` for a suffix.
@@ -349,10 +349,13 @@ Backend details that matter for correctness:
   both pacman and the AUR; the preview shows the source. `fzpm install
   aur:<name>` forces the AUR build with `--aur`. Selected AUR installs and
   updates pass `--refresh` so paru's repository databases are current too.
-- Flatpak's available and update views store one row per app ID; the installed
-  view stores one row per installed ref (origin, installation, branch and
-  arch), so two installed branches of the same app remain distinct removal
-  targets. Flatpak does not choose a remote. The preview
+- Flatpak's available view stores one row per app ID. The installed view stores
+  one row per installed ref (origin, installation, branch and arch), and the
+  update view pairs each remote update ref with the installed branch/arch it
+  belongs to, so two installed branches remain distinct update and removal
+  targets. Selective update and removal pass the full `app/arch/branch` ref;
+  install lets Flatpak resolve a bare app ID. Flatpak does not choose a remote.
+  The preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
   `flatpak install <app>` lets flatpak resolve. System, user and named system
   installations remain distinct; a named installation is addressed with
@@ -565,7 +568,9 @@ Example JSON result:
       "command": "sudo -- pacman -Sy",
       "success": true,
       "planned": false,
-      "exit_code": 0
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
     },
     {
       "backend": "pacman",
@@ -573,13 +578,19 @@ Example JSON result:
       "command": "sudo -- pacman -S --needed --noconfirm -- neovim",
       "success": true,
       "planned": false,
-      "exit_code": 0
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
     }
   ],
   "message": null,
   "exit_code": 0
 }
 ```
+
+Executed command objects carry `stdout`/`stderr` (empty when the manager was
+silent). Planned dry-run command objects have `planned: true`,
+`success: false`, and omit those output fields.
 
 ## sudo
 

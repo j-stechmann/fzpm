@@ -43,7 +43,7 @@ pub(super) struct JsonCommand {
     pub(super) success: bool,
     /// A dry-run command that was planned but not executed.
     pub(super) planned: bool,
-    exit_code: Option<i32>,
+    pub(super) exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stdout: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

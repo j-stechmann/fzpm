@@ -5503,7 +5503,7 @@ fn dry_run_cancellation_keeps_the_dry_run_flag() {
 }
 
 #[test]
-fn dry_run_empty_update_view_is_not_reported_as_no_updates() {
+fn dry_run_empty_update_view_is_not_reported_as_current() {
     let env = TestEnv::new();
     env.pacman_script();
     env.checkupdates_script("2");
@@ -5512,16 +5512,200 @@ fn dry_run_empty_update_view_is_not_reported_as_no_updates() {
     let primed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
     assert_success(&primed);
 
+    // A fresh empty view is a completed no-op, but the dry run is explicit
+    // that it did not check the network for new updates.
     let output = env.run(&["--dry-run", "--json", "update"]);
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert_success(&output);
+    let json = json_array(&output);
+    assert_eq!(json["message"], "No updates available.", "{json}");
+    assert!(
+        stderr(&output).contains("--dry-run does not check for new updates"),
+        "{}",
+        stderr(&output)
+    );
+
+    // Once an action makes the empty snapshot stale, a dry run cannot present
+    // it as current.
+    let bumped = env.run(&["--no-refresh", "--yes", "install", "pacman:ghost"]);
+    assert_success(&bumped);
+    let stale = env.run(&["--dry-run", "--json", "update"]);
+    assert_eq!(stale.status.code(), Some(2), "{}", stderr(&stale));
+    assert!(
+        stderr(&stale).contains("empty and stale"),
+        "{}",
+        stderr(&stale)
+    );
+}
+
+#[test]
+fn flatpak_removal_and_updates_target_the_selected_branch() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-branches",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'system\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"2.0","origin":"flathub","installation":"system","branch":"beta","arch":"x86_64"},{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"system","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+  remote-ls)
+    case " $* " in
+      *" --updates "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.1","origin":"flathub","branch":"stable","arch":"x86_64"}]'
+        ;;
+      *" --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.1","origin":"flathub","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&installed);
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "remove", "org.example.App"], &envs);
+    assert_success(&dry);
+    assert!(
+        stdout(&dry).contains("org.example.App/x86_64/"),
+        "removal must target the installed ref, not just the app name:\n{}",
+        stdout(&dry)
+    );
+
+    let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&updates);
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(
+        json.as_array().unwrap().len(),
+        1,
+        "only the installed branch with a remote update may appear: {json}"
+    );
+    assert_eq!(
+        json[0]["key"],
+        "flatpak:flathub:system:org.example.App:stable:x86_64"
+    );
+}
+
+#[test]
+fn pacman_status_one_with_stderr_is_not_no_updates() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -Slq) exit 0 ;;\n  -Qu) echo 'error: could not read local database' >&2; exit 1 ;;\nesac\nexit 0\n",
+    );
+    env.checkupdates_script("0");
+    let output = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let err = stderr(&output);
     assert!(
-        err.contains("--dry-run does not refresh"),
-        "a dry run must not claim a stale empty view is current:\n{err}"
+        err.contains("-Qu failed") && err.contains("could not read local database"),
+        "a status-1 pacman failure must not become an empty update answer:\n{err}"
+    );
+}
+
+#[test]
+fn dry_run_without_a_backend_names_the_real_cause() {
+    let env = TestEnv::new();
+    let missing = env.dir.path().join("missing-flatpak");
+    let output = env.run_with_env(
+        &["--dry-run", "list"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", missing.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no enabled package manager backend"),
+        "{}",
+        stderr(&output)
     );
     assert!(
-        !stdout(&output).contains("No updates available."),
-        "stdout: {}",
+        !stderr(&output).contains("cache refresh --mode"),
+        "a dry run must not recommend a refresh that cannot run:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn action_failure_reports_the_exit_code() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -S) exit 3 ;;\n  -Sy) exit 0 ;;\n  -Slq) exit 0 ;;\nesac\nexit 0\n",
+    );
+    let output = env.run(&["--yes", "install", "pacman:ghost"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("pacman command failed (exit code 3)"),
+        "a silent command failure must carry its status:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn preview_reports_a_partial_failure_even_with_stdout() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -Slq) echo foo ;;\n  -Sii) echo 'partial stanza'; exit 3 ;;\nesac\nexit 0\n",
+    );
+    let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&refreshed);
+    let listed = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_success(&listed);
+    let json = json_array(&listed);
+    let key = json[0]["key"].as_str().unwrap();
+    let preview = env.run(&["__preview", key]);
+    assert_success(&preview);
+    let text = stdout(&preview);
+    assert!(text.contains("partial stanza"), "{text}");
+    assert!(
+        text.contains("failed (exit status: 3)"),
+        "partial output must still disclose the failure:\n{text}"
+    );
+}
+
+#[test]
+fn cache_subcommand_error_is_stable_when_the_flag_comes_after_it() {
+    let env = TestEnv::new();
+    let output = env.run(&["cache", "--json"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let json = json_array(&output);
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("requires a subcommand")),
+        "{json}"
+    );
+}
+
+#[test]
+fn human_dry_run_says_nothing_was_executed() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let output = env.run(&["--yes", "--dry-run", "install", "foo"]);
+    assert_success(&output);
+    assert!(
+        stdout(&output).contains("Dry run: no commands were executed."),
+        "{}",
         stdout(&output)
     );
 }

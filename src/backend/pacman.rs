@@ -378,8 +378,15 @@ impl Pacman {
         // scratch database, ask pacman against that database instead.
         let args = self.with_dbpath(&["-Qu"]);
         let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
-        // pacman exits 1 when there are no updates.
-        if !output.status.success() && output.status.code() != Some(1) {
+        // pacman exits 1 with no output when there are no updates. A status-1
+        // failure that printed anything is a real error, not an empty answer.
+        if !output.status.success() {
+            if output.status.code() == Some(1)
+                && output.stdout.is_empty()
+                && output.stderr.trim_ascii().is_empty()
+            {
+                return Ok(0);
+            }
             return Err(super::command_failure(
                 &self.cfg.pacman_cmd,
                 &["-Qu"],

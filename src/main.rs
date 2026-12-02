@@ -76,6 +76,7 @@ fn clap_error_message(err: &clap::Error) -> String {
     if matches!(
         err.kind(),
         clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            | clap::error::ErrorKind::MissingSubcommand
     ) {
         let cache = std::env::args_os()
             .skip(1)

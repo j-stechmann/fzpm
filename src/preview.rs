@@ -93,13 +93,11 @@ fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
 fn print_output(program: &str, args: &[String], output: &Output) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let mut printed = false;
     if !stdout.trim().is_empty() {
         crate::util::safe_print(&stdout);
         if !stdout.ends_with('\n') {
             crate::outln!();
         }
-        printed = true;
     }
     if !output.status.success() {
         if !stderr.trim().is_empty() {
@@ -107,7 +105,7 @@ fn print_output(program: &str, args: &[String], output: &Output) {
             if !stderr.ends_with('\n') {
                 crate::outln!();
             }
-        } else if !printed {
+        } else {
             crate::outln!("{} {} failed ({}).", program, args.join(" "), output.status);
         }
     }

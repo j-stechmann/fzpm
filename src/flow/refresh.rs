@@ -146,11 +146,15 @@ pub(super) fn refresh_and_cache(
 /// When no backend is available at all, suggesting a cache refresh would send
 /// the user to a command that fails for the same reason. Name the real cause
 /// instead.
+pub(super) fn no_backend_error() -> AppError {
+    AppError::new(
+        "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
+    )
+}
+
 pub(super) fn no_cache_error(app: &App, mode: Mode) -> AppError {
     if app.manager.ids().is_empty() {
-        return AppError::new(
-            "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
-        );
+        return no_backend_error();
     }
     let remedy = if super::no_sudo_blocks_refresh(app, mode) {
         format!(

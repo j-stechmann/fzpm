@@ -11,7 +11,7 @@ use crate::error::{AppError, Result};
 use crate::model::{BackendStat, Package};
 use crate::util::{count_label, format_timestamp, truncate};
 
-use super::refresh::{no_cache_error, refresh_and_cache};
+use super::refresh::{no_backend_error, no_cache_error, refresh_and_cache};
 use super::report::JsonPackage;
 use super::{App, RefreshPolicy};
 
@@ -56,6 +56,9 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
     }
     if app.opts.no_refresh || app.opts.dry_run {
         if !usable {
+            if app.manager.ids().is_empty() {
+                return Err(no_backend_error());
+            }
             if app.opts.dry_run && !app.opts.no_refresh {
                 return Err(AppError::usage(format!(
                     "the {} cache has no usable data and --dry-run does not refresh it; run `fzpm cache refresh --mode {}` first",
