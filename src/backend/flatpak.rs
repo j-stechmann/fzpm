@@ -269,7 +269,7 @@ pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
 /// Supports the seven-column app layout requested by `installed_apps` and
 /// Flatpak's six-column default. Any other shape is ignored so callers can
 /// refuse to guess; the caller still errors if no scope was found.
-fn installation_scopes_from_listing(output: &str) -> Vec<String> {
+pub fn installation_scopes_from_listing(output: &str) -> Vec<String> {
     let mut scopes = Vec::new();
     for line in output.lines() {
         let fields: Vec<&str> = line.split('\t').collect();

@@ -82,6 +82,7 @@ fn exercise_all(data: &str) {
     let _ = aur::parse_updates_output(data, &installed);
     let _ = flatpak::parse_installed_apps(data);
     let _ = flatpak::parse_available_refs(data);
+    let _ = flatpak::installation_scopes_from_listing(data);
 
     if let Some(pkg) = Package::from_record(data) {
         let record = pkg.record_line();
