@@ -491,6 +491,62 @@ fn stale_empty_picker_views_refresh_before_erroring() {
 }
 
 #[test]
+fn stale_empty_install_and_remove_without_refresh_name_the_stale_cache() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let primed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&primed);
+    assert_eq!(json_array(&primed)["total"], 0);
+
+    // Bump the generation without rebuilding the empty available cache, then
+    // ask for the install picker with refreshing disabled.
+    let bumped = env.run(&["--no-refresh", "--yes", "install", "pacman:foo"]);
+    assert_success(&bumped);
+    let install = env.run(&["--no-refresh", "install"]);
+    assert_eq!(
+        install.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&install),
+        stderr(&install)
+    );
+    let err = stderr(&install);
+    assert!(
+        err.contains("stale") && err.contains("cache refresh --mode available"),
+        "a stale empty available view must name the stale cache and its remedy:\n{err}"
+    );
+    assert!(
+        !err.contains("no packages were found"),
+        "a stale empty cache must not be reported as a genuine empty view:\n{err}"
+    );
+
+    let remove_env = TestEnv::new();
+    remove_env.pacman_script();
+    let primed = remove_env.run(&["cache", "refresh", "--mode", "installed", "--json"]);
+    assert_success(&primed);
+    assert_eq!(json_array(&primed)["total"], 0);
+    let bumped = remove_env.run(&["--no-refresh", "--yes", "remove", "pacman:foo"]);
+    assert_success(&bumped);
+    let remove = remove_env.run(&["--no-refresh", "remove"]);
+    assert_eq!(
+        remove.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&remove),
+        stderr(&remove)
+    );
+    let err = stderr(&remove);
+    assert!(
+        err.contains("stale") && err.contains("cache refresh --mode installed"),
+        "a stale empty installed view must name the stale cache and its remedy:\n{err}"
+    );
+    assert!(
+        !err.contains("no installed packages were found"),
+        "a stale empty cache must not be reported as a genuine empty view:\n{err}"
+    );
+}
+
+#[test]
 fn explicit_passthrough_dedup_and_backend_priority() {
     let env = TestEnv::new();
     env.pacman_script();
@@ -3422,6 +3478,11 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
         "{}",
         stderr(&output)
     );
+    assert!(
+        !stderr(&output).contains("cache refresh --mode available"),
+        "a successfully refreshed empty cache must not suggest another refresh:\n{}",
+        stderr(&output)
+    );
 
     let empty_installed = TestEnv::new();
     empty_installed.script("pacman", "#!/bin/sh\nexit 0\n");
@@ -3430,6 +3491,11 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
     assert!(
         stderr(&output).contains("no installed packages were found"),
         "{}",
+        stderr(&output)
+    );
+    assert!(
+        !stderr(&output).contains("cache refresh --mode installed"),
+        "a successfully refreshed empty cache must not suggest another refresh:\n{}",
         stderr(&output)
     );
 

@@ -417,7 +417,10 @@ $XDG_CACHE_HOME/fzpm/v8/
   refresh, then replaced in the picker if the list changed. Non-interactive
   `list`/`search` and explicit package names rebuild a stale cache before
   answering. `--no-refresh` keeps the stale data and does not touch the
-  package managers.
+  package managers. An empty interactive picker view is only a genuine empty
+  result when the cache statistics are current: a stale empty update view, or
+  an empty install/remove view kept stale by `--no-refresh`, reports the stale
+  cache and exits non-zero instead of claiming there is nothing to do.
 - `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly
   and is the place where fzpm will explain and ask for sudo for root-requiring
   backends. `list --refresh` and `search --refresh` do the same.

@@ -192,30 +192,36 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
 fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Package>>> {
     let refreshed = prepare_picker_cache(app, mode)?;
     if visible_index(app, mode).is_empty() {
+        // An empty view is only trustworthy when every enabled backend has a
+        // current statistic. A failed or skipped refresh leaves the cache
+        // stale, and claiming there is nothing to do would hide the backends
+        // that could not be checked.
+        if app.manager.is_stale(mode) {
+            let cache = if mode == Mode::Updates {
+                "update"
+            } else {
+                mode.name()
+            };
+            return Err(if app.opts.no_refresh {
+                AppError::usage(format!(
+                    "the {cache} cache is empty but stale and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+                    mode.name()
+                ))
+            } else {
+                AppError::new(format!(
+                    "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully; see the warnings above and retry"
+                ))
+            });
+        }
         return match mode {
-            Mode::Updates => {
-                // An empty update view is only trustworthy when every enabled
-                // backend has a current statistic. A failed or skipped refresh
-                // leaves the cache stale, and claiming "no updates" would hide
-                // the backends that could not be checked.
-                if app.manager.is_stale(mode) {
-                    return Err(if app.opts.no_refresh {
-                        AppError::usage(
-                            "the update cache is empty but stale and --no-refresh was given; run `fzpm cache refresh --mode updates` first",
-                        )
-                    } else {
-                        AppError::new(
-                            "the update cache is incomplete because at least one backend did not refresh successfully; see the warnings above and retry",
-                        )
-                    });
-                }
-                Ok(Some(Vec::new()))
-            }
+            Mode::Updates => Ok(Some(Vec::new())),
+            // These caches were just refreshed and are genuinely empty, so
+            // suggesting another refresh would send the user in a circle.
             Mode::Installed => Err(AppError::new(
-                "no installed packages were found for the enabled backends; if that is wrong, run `fzpm cache refresh --mode installed`",
+                "no installed packages were found for the enabled backends",
             )),
             Mode::Available => Err(AppError::new(
-                "no packages were found for the enabled backends; run `fzpm cache refresh --mode available` or check the package manager configuration",
+                "no packages were found for the enabled backends; check the package manager configuration",
             )),
         };
     }
