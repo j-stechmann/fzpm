@@ -39,12 +39,15 @@ case "$DISTRO" in
         PREVIEW_RE='Name *:'
         ALL_PRESENT='pacman -Syu --noconfirm'
         ALL_ABSENT='apt-get dnf flatpak paru yay'
-        say "-- upgrading pacman and installing fzf, tmux and pacman-contrib"
+        say "-- upgrading pacman and installing fzf, tmux, pacman-contrib and fakeroot"
         # Upgrade before installing tools: installing from a refreshed sync
         # database without upgrading the rest of a rolling release is not
         # supported and can produce binaries newer than the container libc.
-        pacman -Syu --noconfirm --needed fzf tmux pacman-contrib >/dev/null 2>&1 ||
-            fail "pacman could not upgrade and install fzf, tmux and pacman-contrib"
+        # checkupdates needs fakeroot; without it the update cache silently
+        # falls back to local metadata and this layer must not synthesise over
+        # that failure.
+        pacman -Syu --noconfirm --needed fzf tmux pacman-contrib fakeroot >/dev/null 2>&1 ||
+            fail "pacman could not upgrade and install fzf, tmux, pacman-contrib and fakeroot"
         ;;
     *debian*|*ubuntu*)
         MANAGER=apt

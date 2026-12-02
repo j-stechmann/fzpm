@@ -12,7 +12,9 @@ interactive picker inside four ephemeral Podman containers:
 
 These are the supported native distro targets from `packaging/README.md`.
 The containers use their own `fzf` and package manager; the host only supplies
-the static binary and the mounted test script. The container script pins
+the static binary and the mounted test script. The Arch container also installs
+`pacman-contrib` and `fakeroot` so `checkupdates` can produce real update
+metadata instead of falling back to local data. The container script pins
 `FZPM_BACKENDS` to each image's package manager so the per-distro absence
 checks stay deterministic; backend auto-detection is covered by the Rust e2e
 tests. The image tags are intentionally floating (`latest`/`sid`), so use

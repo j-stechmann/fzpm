@@ -166,12 +166,13 @@ impl Pacman {
         let _lock = match lock_scratch(&dir, &cancel) {
             Ok(lock) => lock,
             Err(err) => {
-                let dbpath = fresh_sync_db();
-                let metadata_failed = dbpath.is_none();
+                // Even a scratch database left by an earlier successful run is
+                // not evidence that this refresh reached the network, so the
+                // listing must not be presented as current metadata.
                 return ScratchState {
-                    dbpath,
+                    dbpath: fresh_sync_db(),
                     note: format!("{err}; using the previous scratch database"),
-                    metadata_failed,
+                    metadata_failed: true,
                 };
             }
         };
