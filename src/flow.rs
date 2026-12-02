@@ -267,16 +267,41 @@ fn print_cancelled(app: &App, action: Action) {
 
 /// Cached update rows limited to the backends the current invocation allows.
 ///
-/// A stale snapshot is not a trustworthy source for the full-upgrade table or
-/// its plan; the action message falls back to the generic full-upgrade text.
+/// A generation mismatch means a successful action superseded the whole
+/// snapshot, so none of its rows are shown. A failed backend is different: its
+/// error statistic makes the view stale for retrying, but rows from the
+/// backends that did refresh successfully are still useful. The caller warns
+/// that the list is incomplete.
 fn visible_cached_updates(app: &App) -> Vec<Package> {
-    if app.manager.is_stale(Mode::Updates) {
+    let Some(meta) = cache::load_meta(Mode::Updates) else {
+        return Vec::new();
+    };
+    if meta.generation != cache::generation() {
         return Vec::new();
     }
+    let fresh: HashSet<&str> = meta
+        .backends
+        .iter()
+        .filter(|stat| stat.error.is_none())
+        .map(|stat| stat.backend.as_str())
+        .collect();
     cache::cached_updates()
         .into_iter()
-        .filter(|pkg| app.manager.allows(&pkg.backend))
+        .filter(|pkg| app.manager.allows(&pkg.backend) && fresh.contains(pkg.backend.as_str()))
         .collect()
+}
+
+/// Whether a backend in the current update view failed its last refresh.
+fn update_cache_incomplete(app: &App) -> bool {
+    let Some(meta) = cache::load_meta(Mode::Updates) else {
+        return false;
+    };
+    app.manager.ids().iter().any(|id| {
+        meta.backends
+            .iter()
+            .find(|stat| stat.backend == id.as_str())
+            .is_some_and(|stat| stat.error.is_some())
+    })
 }
 
 /// Cache index rows limited to the backends the current invocation handles.
@@ -594,6 +619,11 @@ fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool
             "Starting a full upgrade; the table shows the {} currently cached as upgradable:",
             count_label(packages.len(), "available update", "available updates")
         ));
+    }
+    if all && update_cache_incomplete(app) {
+        app.out.warn(
+            "The cached update list is incomplete because a backend refresh failed; the full upgrade refreshes metadata itself.",
+        );
     }
     if !packages.is_empty() {
         app.out.info(picker::selection_table(packages));

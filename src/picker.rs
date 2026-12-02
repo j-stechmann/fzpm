@@ -462,33 +462,21 @@ fn write_refresh_stream(
             .collect();
         let keep_old =
             !failed.is_empty() && !(context.cache_was_stale && context.mode == Mode::Updates);
-        let merged = cache::merge_refresh(
+        let packages = cache::merge_refresh(
             context.mode,
             std::mem::take(&mut packages),
             &failed,
             keep_old,
             |pkg| !context.manager.allows(&pkg.backend),
         );
-        let write_generation =
-            if context.cache_was_stale && (!failed.is_empty() || merged.preserved_failed) {
-                cache::stale_generation(context.mode)
-            } else {
-                context.generation.clone()
-            };
         // Rows from disabled or unavailable backends may be kept in the cache,
         // but they must not enter the list fzf reloads.
-        let visible: Vec<Package> = merged
-            .packages
+        let visible: Vec<Package> = packages
             .iter()
             .filter(|pkg| context.manager.allows(&pkg.backend))
             .cloned()
             .collect();
-        match cache::write_cache_at(
-            context.mode,
-            &merged.packages,
-            &outcome.stats,
-            &write_generation,
-        ) {
+        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &context.generation) {
             Ok(_) => outcome.wrote_cache = true,
             Err(err) => outcome.errors.push(format!("cache write: {err}")),
         }

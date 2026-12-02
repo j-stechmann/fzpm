@@ -158,18 +158,6 @@ pub(crate) fn cached_updates() -> Vec<Package> {
     packages
 }
 
-/// Rows preserved while writing a refresh snapshot.
-pub(crate) struct MergedPackages {
-    pub packages: Vec<Package>,
-    /// Rows from a backend that this refresh tried to rebuild but that failed.
-    /// If these are kept from an already-stale snapshot, the written cache
-    /// must stay stale: they were not refreshed. Rows from backends outside the
-    /// refresh's view are preserved too, but the next refresh that enables
-    /// their backend sees that backend's missing statistics and refreshes it
-    /// before trusting them.
-    pub preserved_failed: bool,
-}
-
 /// Merge a fresh snapshot with rows the refresh did not rebuild.
 ///
 /// A `--backend` run only rebuilds the enabled backends, and a backend may be
@@ -177,23 +165,23 @@ pub(crate) struct MergedPackages {
 /// mode. Without this merge, writing the new snapshot would erase the other
 /// managers' rows. `keep_failed` controls whether rows from backends that were
 /// visited but failed are retained; `keep_unrefreshed` selects rows from
-/// backends the refresh did not visit at all.
+/// backends the refresh did not visit at all. Failed and unvisited backends
+/// have error or missing statistics, which the manager treats as stale when
+/// that backend is in the current view.
 pub(crate) fn merge_refresh(
     mode: Mode,
     fresh: Vec<Package>,
     failed: &HashSet<String>,
     keep_failed: bool,
     keep_unrefreshed: impl Fn(&Package) -> bool,
-) -> MergedPackages {
+) -> Vec<Package> {
     let old = load_packages(mode);
     let mut seen: HashSet<String> = fresh.iter().map(|pkg| pkg.key.clone()).collect();
     let mut packages = fresh;
-    let mut preserved_failed = false;
     if keep_failed {
         for pkg in &old {
             if failed.contains(pkg.backend.as_str()) && seen.insert(pkg.key.clone()) {
                 packages.push(pkg.clone());
-                preserved_failed = true;
             }
         }
     }
@@ -202,28 +190,7 @@ pub(crate) fn merge_refresh(
             packages.push(pkg);
         }
     }
-    MergedPackages {
-        packages,
-        preserved_failed,
-    }
-}
-
-/// A generation token for a cache that preserved rows from an older snapshot.
-///
-/// The next invocation must still treat the cache as stale, otherwise rows
-/// that were not refreshed would be relabelled as fresh. Reuse the previous
-/// token when it differs from the current one, or synthesize a distinct token
-/// when there is no usable previous metadata.
-pub(crate) fn stale_generation(mode: Mode) -> String {
-    let current = generation();
-    let previous = load_meta(mode)
-        .map(|meta| meta.generation)
-        .unwrap_or_default();
-    if previous != current {
-        previous
-    } else {
-        format!("partial-{current}")
-    }
+    packages
 }
 
 /// The file used by fzf's `reload` action for this process.

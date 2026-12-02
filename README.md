@@ -394,10 +394,15 @@ $XDG_CACHE_HOME/fzpm/v8/
 - If a backend fails during a refresh, its previous records are preserved
   instead of being dropped, except when an already-stale update snapshot is
   rebuilt: those outdated update rows are dropped rather than presented as
-  current. A filtered refresh only rebuilds the selected backends; rows from
-  the others are kept and only the refreshed backends get fresh statistics.
-  Re-enabling one of the preserved backends makes the cache stale, so its old
-  rows are rebuilt before they are trusted again.
+  current. The failed backend keeps its error and leaves the cache stale;
+  `cache refresh` warns about it and its JSON summary includes a per-mode
+  `stale` map, while later `list`/`search`/picker runs retry the backend. A
+  filtered refresh only rebuilds the selected backends; rows from the others
+  are kept and only the refreshed backends get fresh statistics. Re-enabling
+  one of the preserved backends makes the cache stale, so its old rows are
+  rebuilt before they are trusted again. A full-upgrade table still shows known
+  rows from backends that refreshed successfully and warns when the list is
+  incomplete.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
 - A successful install/update/remove bumps a cache generation. Existing

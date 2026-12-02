@@ -70,18 +70,18 @@ impl Flatpak {
     /// from applications alone can skip an installation that only contains
     /// runtimes. A failed `flatpak list` is propagated: silently falling back
     /// after an operational failure would produce a plan that claims to cover
-    /// every installation while skipping some. The application-list fallback
-    /// is only for a successful response that does not contain a usable
-    /// installation column (some fake/older implementations return the full
-    /// tab-separated listing regardless of `--columns`).
+    /// every installation while skipping some. When the command succeeds but
+    /// ignores the single-column request, parse the returned full rows directly
+    /// so runtime-only scopes are not lost; refuse to guess if the layout is
+    /// unrecognized.
     fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
         let output = super::run_text(&self.cfg.flatpak_cmd, &["list", "--columns=installation"])?;
         let mut scopes = Vec::new();
         for line in output.lines() {
             let scope = line.trim();
-            // Application rows in the fallback have tabs; installation names
-            // do not. Named installations are valid Flatpak scope targets too,
-            // not just system/user.
+            // Full rows in the compatibility response have tabs; installation
+            // names do not. Named installations are valid Flatpak scope targets
+            // too, not just system/user.
             if !scope.is_empty()
                 && scope != "installation"
                 && !scope.contains('\t')
@@ -93,11 +93,22 @@ impl Flatpak {
         if !scopes.is_empty() {
             return Ok(scopes);
         }
-        let mut scopes = Vec::new();
-        for app in self.installed_apps()? {
+        if output.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        // Some fake/older implementations return the full tab-separated
+        // listing regardless of `--columns`. Parse it with the same layout
+        // `installed_apps` requests, including runtime rows.
+        for app in parse_installed_apps(&output) {
             if !scopes.iter().any(|known| known == &app.installation) {
                 scopes.push(app.installation);
             }
+        }
+        if scopes.is_empty() {
+            return Err(format!(
+                "{} list --columns=installation returned an unrecognized listing; cannot determine every installed scope",
+                self.cfg.flatpak_cmd
+            ));
         }
         Ok(scopes)
     }

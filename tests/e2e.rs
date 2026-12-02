@@ -375,9 +375,15 @@ fn failing_backend_is_reported_and_cached_without_data() {
     let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
     assert_success(&refreshed);
     assert_eq!(json_array(&refreshed)["total"], 0);
+    assert_eq!(json_array(&refreshed)["stale"]["available"], true);
     assert!(
         stderr(&refreshed).contains("pacman -Slq failed"),
         "stderr:\n{}",
+        stderr(&refreshed)
+    );
+    assert!(
+        stderr(&refreshed).contains("available cache is stale"),
+        "a failed refresh must report that the cache stayed stale:\n{}",
         stderr(&refreshed)
     );
 
@@ -1785,6 +1791,51 @@ exit 0
 }
 
 #[test]
+fn flatpak_full_listing_fallback_keeps_runtime_only_scopes() {
+    let env = TestEnv::new();
+    // The compatibility response ignores --columns and returns full rows.
+    // The runtime-only user installation must still contribute a scope.
+    let flatpak = env.script(
+        "flatpak-full-fallback",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
+    printf 'org.freedesktop.Platform\t\t1.0\tflathub\tuser\tstable\tx86_64\n'
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    for scope in ["--system", "--user"] {
+        assert!(
+            card_text.contains(&format!("update -y --noninteractive {scope}")),
+            "the fallback must keep the runtime-only scope ({scope}):\n{card_text}"
+        );
+    }
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_success(&dry);
+    let dry_text = stdout(&dry);
+    for scope in ["--system", "--user"] {
+        assert!(
+            dry_text.contains(&format!(
+                "flatpak-full-fallback update -y --noninteractive {scope}"
+            )),
+            "the action must keep the runtime-only scope ({scope}):\n{dry_text}"
+        );
+    }
+}
+
+#[test]
 fn preview_all_updates_every_installed_flatpak_scope() {
     let env = TestEnv::new();
     // The packaged Flatpak uses an internal wrapper as FZPM_FLATPAK_CMD. The
@@ -2073,6 +2124,24 @@ fn filtered_refresh_does_not_leave_the_visible_cache_stale() {
     );
     assert_success(&primed);
 
+    // Make the snapshot stale first, so the filtered refreshes below exercise
+    // the preservation path rather than starting from a current generation.
+    let bumped = env.run_with_env(
+        &["--backend", "pacman", "--yes", "install", "pacman:neovim"],
+        &both,
+    );
+    assert_success(&bumped);
+    let before = env.run_with_env(&["--backend", "pacman", "cache", "info", "--json"], &both);
+    assert_success(&before);
+    let before_json = json_array(&before);
+    let available = before_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["stale"], true, "{before_json}");
+
     // Repeated filtered refreshes must not pin the global generation to the
     // old one forever just because disabled-backend rows are preserved.
     for _ in 0..3 {
@@ -2326,7 +2395,7 @@ fn picker_keeps_a_stale_cache_stale_when_a_backend_fails() {
     let picker = env.run_with_env(&["--dry-run", "install"], &picker_env);
     assert_success(&picker);
 
-    let info = env.run(&["cache", "info", "--json"]);
+    let info = env.run_with_env(&["cache", "info", "--json"], &both);
     assert_success(&info);
     let json = json_array(&info);
     let available = json
@@ -2351,6 +2420,58 @@ fn picker_keeps_a_stale_cache_stale_when_a_backend_fails() {
     assert!(
         names.iter().any(|name| name == "slow-aur"),
         "the failed backend's rows were lost: {names:?}"
+    );
+}
+
+#[test]
+fn picker_keeps_a_stale_update_cache_stale_when_a_backend_fails() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let no_home = env.dir.path().join("no-home");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ("HOME", no_home.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&refreshed);
+    let bumped = env.run_with_env(
+        &["--backend", "pacman", "--yes", "install", "pacman:foo"],
+        &both,
+    );
+    assert_success(&bumped);
+
+    // Let the background refresh finish before fzf exits, so the picker
+    // writer actually persists the failed refresh.
+    env.script("paru", "#!/bin/sh\necho 'aur offline'\nexit 4\n");
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 0.5\nexit 1\n");
+    let output = env.run_with_env(
+        &["update"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+            ("HOME", no_home.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+
+    let info = env.run_with_env(&["cache", "info", "--json"], &both);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info");
+    assert_eq!(
+        updates["stale"], true,
+        "the picker must keep a failed stale update refresh stale: {json}"
     );
 }
 
@@ -2474,6 +2595,44 @@ fn stale_update_refresh_with_a_failed_backend_stays_stale() {
     assert_eq!(
         updates["stale"], true,
         "a failed backend on a stale update snapshot must leave it stale: {json}"
+    );
+}
+
+#[test]
+fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let no_home = env.dir.path().join("no-home");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ("HOME", no_home.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&refreshed);
+
+    env.script("paru", "#!/bin/sh\necho 'aur offline'\nexit 4\n");
+    let failed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&failed);
+    assert_eq!(json_array(&failed)["stale"]["updates"], true);
+
+    // The AUR refresh failed, but pacman's update row is still known and must
+    // not be hidden behind "No cached updates".
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &both);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("foo") && text.contains("Starting a full upgrade"),
+        "the full-upgrade table hid a successful backend's cached update:\n{text}"
+    );
+    assert!(
+        stderr(&dry).contains("incomplete"),
+        "the action must say that the cached update list is incomplete:\n{}",
+        stderr(&dry)
     );
 }
 
@@ -2671,7 +2830,7 @@ exit 0
         let kept: Vec<String> = fs::read_to_string(&path)
             .unwrap()
             .lines()
-            .filter(|line| !line.starts_with("pacman:extra::foo\t"))
+            .filter(|line| !line.starts_with("pacman:::foo\t"))
             .map(str::to_string)
             .collect();
         fs::write(&path, kept.join("\n") + "\n").unwrap();
@@ -2681,6 +2840,7 @@ exit 0
         &[
             "--backend",
             "pacman",
+            "--no-refresh",
             "--yes",
             "--dry-run",
             "install",

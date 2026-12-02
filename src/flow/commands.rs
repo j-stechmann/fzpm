@@ -129,10 +129,19 @@ fn print_packages(app: &App, packages: &[Package], noun: &str, plural: &str) -> 
 
 pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stale: BTreeMap<String, bool> = BTreeMap::new();
     let mut total = 0usize;
     for mode in modes {
         let count = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
+        let is_stale = app.manager.is_stale(*mode);
+        if is_stale {
+            app.out.warn(format!(
+                "the {} cache is stale because one or more backend refreshes failed; later list/search/picker runs will retry them",
+                mode.name()
+            ));
+        }
         summary.insert(mode.name().to_string(), count);
+        stale.insert(mode.name().to_string(), is_stale);
         total += count;
     }
     if app.opts.json {
@@ -140,10 +149,12 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
         struct CacheSummary {
             modes: BTreeMap<String, usize>,
             total: usize,
+            stale: BTreeMap<String, bool>,
         }
         app.out.print_json(&CacheSummary {
             modes: summary,
             total,
+            stale,
         })?;
     }
     Ok(0)
