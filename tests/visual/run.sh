@@ -168,5 +168,8 @@ if [ "$failed" -ne 0 ]; then
     done
 fi
 echo
-echo "    screen captures: $artifacts_root/<distro>/"
+echo "    screen captures:"
+for image in $distros; do
+    echo "      $artifacts_root/$(slug_for "$image")/"
+done
 exit "$failed"

@@ -14,6 +14,15 @@ These are the supported native distro targets from `packaging/README.md`.
 The containers use their own `fzf` and package manager; the host only supplies
 the static binary and the mounted test script.
 
+## Requirements
+
+- A Rust toolchain with the `x86_64-unknown-linux-gnu` target (install it with
+  `rustup target add x86_64-unknown-linux-gnu` if needed).
+- Podman.
+- Network access for pulling images and refreshing package metadata.
+
+Nothing else is installed on the host.
+
 ## Usage
 
 ```sh
@@ -26,16 +35,19 @@ FZPM_VISUAL_DISTROS="archlinux:latest fedora:latest" tests/visual/run.sh
 FZPM_VISUAL_JOBS=2 tests/visual/run.sh
 ```
 
-Per-distro logs go to `target/visual-logs/`; screen captures go to
-`target/visual-artifacts/<distro>/` as both plain text (`*.txt`) and ANSI
-(`*.ansi`) files. Each selected distro's log and capture directory is cleared
+Per-distro logs go to `target/visual-logs/<slug>.log`; screen captures go to
+`target/visual-artifacts/<slug>/` as both plain text (`*.txt`) and ANSI
+(`*.ansi`) files. The slug replaces `/` and `:` with `_`, so the default
+matrix writes `archlinux_latest/`, `debian_sid-slim/`, `ubuntu_26.10/` and
+`fedora_latest/`. Each selected distro's log and capture directory is cleared
 at the start of every run, so a failed or skipped distro cannot leave stale
 evidence behind. Nothing is installed on the host.
 
 ## What is checked
 
-Each container builds real available and installed caches plus an update cache,
-then drives `fzpm` through tmux and captures the rendered pane:
+Each container builds real available and installed caches plus an update cache
+(real, or synthesized from the available cache when the fresh image has no
+updates), then drives `fzpm` through tmux and captures the rendered pane:
 
 - the picker is full-screen (`--with-nth=1`, no `--height`, no `--color`) and
   the list shows package names only, not the hidden keys;
@@ -51,7 +63,8 @@ then drives `fzpm` through tmux and captures the rendered pane:
   message;
 - the update picker shows `ALL`, explains the action, and lists only the
   upgrade commands that will actually run on that distro;
-- the remove picker lists installed packages with the installed stanza;
+- the remove picker lists installed packages and shows the manager's stanza
+  (pacman/AUR use their installed `-Qi` form);
 - at 80x24 the list, preview and key-hint label are still visible.
 
 The update view is synthesized from the available cache only when a fresh

@@ -600,7 +600,7 @@ cargo test --locked --all-targets # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
-tests/visual/run.sh            # interactive visual UX matrix (needs podman + network)
+tests/visual/run.sh            # interactive visual UX matrix (needs cargo + podman + network)
 tests/packaging.sh             # build/install native packages, build/run Flatpak (needs podman + network)
 ```
 

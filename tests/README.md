@@ -1,12 +1,13 @@
 # fzpm test suite
 
-The suite has seven layers, each runnable on its own:
+The suite has eight layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |
 | Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
+| Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
 | Visual UX | `tests/visual/run.sh` | Drives the real picker on Arch, Debian sid, Ubuntu 26.10 and Fedora; captures layout, preview, colors, search, confirmation and cancellation (run in parallel) |
@@ -30,7 +31,7 @@ run a single layer:
 tests/coverage.sh
 tests/fuzz.sh                  # needs cargo-fuzz on a nightly toolchain
 tests/podman/run.sh            # needs podman and network access
-tests/visual/run.sh            # needs podman and network access
+tests/visual/run.sh            # needs cargo, podman and network access
 tests/packaging.sh             # needs podman and network access
 ```
 
@@ -89,8 +90,9 @@ synthesis) is defensive and not covered by design.
   to detect its package manager and preview stanza.
 - Add the same distro to the visual matrix with
   `FZPM_VISUAL_DISTROS="..."`, teach `tests/visual/container-test.sh` how to
-  install its `fzf`/`tmux` and identify its preview stanza, and keep the matrix
-  in `tests/visual/README.md` in sync.
+  install its `fzf`/`tmux` and set its `MANAGER`, `KNOWN`, `PREVIEW_RE`,
+  `ALL_PRESENT` and `ALL_ABSENT` case variables, and keep the matrix in
+  `tests/visual/README.md` in sync.
 - Add a packaging target to `tests/packaging.sh` with
   `FZPM_PACKAGING_TARGETS="..."` and teach the target script how to build and
   install that ecosystem's package. Every new backend and every new package
@@ -105,10 +107,11 @@ list, below-the-list preview with the manager's stanza, bottom key-hint label,
 inherited `FZF_DEFAULT_OPTS` colors, search and no-match states, `alt-p`
 preview toggling, the confirmation table, cancellation exit codes, the update
 `ALL` card, and an 80x24 terminal. Plain-text and ANSI screen captures are
-written to `target/visual-artifacts/<distro>/`; see `tests/visual/README.md`
-for the matrix. The update view is synthesized from the available view only
-when a fresh container has no real updates, so the `ALL` layout is always
-exercised.
+written to `target/visual-artifacts/<slug>/` (for example
+`target/visual-artifacts/archlinux_latest/`); see `tests/visual/README.md` for
+the matrix and the slug rule. The update view is synthesized from the
+available view only when a fresh container has no real updates, so the `ALL`
+layout is always exercised.
 
 ## Packaging
 

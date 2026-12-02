@@ -37,7 +37,7 @@ case "$DISTRO" in
         MANAGER=pacman
         KNOWN=which
         PREVIEW_RE='Name *:'
-        ALL_PRESENT='-Syu --noconfirm'
+        ALL_PRESENT='pacman -Syu --noconfirm'
         ALL_ABSENT='apt-get dnf flatpak paru'
         say "-- installing fzf, tmux and pacman-contrib with pacman"
         pacman -Sy --noconfirm --needed fzf tmux pacman-contrib >/dev/null 2>&1 ||
@@ -48,7 +48,7 @@ case "$DISTRO" in
         MANAGER=apt
         KNOWN=bash
         PREVIEW_RE='Package:'
-        ALL_PRESENT='apt-get'
+        ALL_PRESENT='apt-get upgrade -y'
         ALL_ABSENT='pacman paru flatpak dnf'
         say "-- installing fzf and tmux with apt"
         apt-get update -qq >/dev/null 2>&1 || fail "apt-get update"
@@ -59,7 +59,7 @@ case "$DISTRO" in
         MANAGER=dnf
         KNOWN=bash
         PREVIEW_RE='Name *:'
-        ALL_PRESENT='dnf'
+        ALL_PRESENT='dnf -y --refresh upgrade'
         ALL_ABSENT='pacman paru flatpak apt-get'
         say "-- installing fzf and tmux with dnf"
         dnf -q -y install fzf tmux >/dev/null 2>&1 ||
@@ -516,7 +516,7 @@ check_contains "update picker explains the ALL action" "$ART/update-initial.txt"
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
-check_contains "ALL preview lists this distro's manager" /tmp/fzpm-visual-all-card.txt "$ALL_PRESENT"
+check_contains "ALL preview lists the planned manager command" /tmp/fzpm-visual-all-card.txt "$ALL_PRESENT"
 for absent in $ALL_ABSENT; do
     check_not_contains "ALL preview omits undetected backend $absent" /tmp/fzpm-visual-all-card.txt "$absent"
 done
@@ -541,7 +541,7 @@ check_contains "ESC prints the update cancellation message" "$ART/update-cancell
 tmux kill-server >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------
-# Remove picker: installed rows, installed stanza, cancellation.
+# Remove picker: installed rows, manager stanza, cancellation.
 # ---------------------------------------------------------------------------
 say "-- remove picker: installed rows, preview and cancellation"
 start_picker remove
@@ -551,12 +551,12 @@ if ! wait_for "$installed_total/$installed_total" 240; then
 fi
 if ! wait_for_regex "$PREVIEW_RE" 150; then
     capture remove-no-preview
-    fail "remove picker did not show the installed stanza"
+    fail "remove picker did not show the manager stanza"
 fi
 sleep 0.4
 capture remove-initial
 check_contains "remove picker lists installed packages" "$ART/remove-initial.txt" "$installed_first"
-check_matches "remove preview shows the installed stanza" "$ART/remove-initial.txt" "$PREVIEW_RE"
+check_matches "remove preview shows the manager stanza" "$ART/remove-initial.txt" "$PREVIEW_RE"
 check_not_contains "remove picker hides the internal package keys" "$ART/remove-initial.txt" ":::"
 tmux send-keys -t "$SESS" Escape
 if ! wait_for_done; then

@@ -109,8 +109,10 @@ workflow also builds every package for changes under `packaging/`, `debian/`,
 `tests/packaging.sh` or `tests/packaging/`, and attaches the built packages to
 a published GitHub Release. It never publishes from a branch or pull request.
 Coverage needs LLVM tools and fuzzing needs `cargo-fuzz` on nightly; the Podman
-and visual matrices need containers and network access. Those stay local, so
-the suite evidence in the pull request is how reviewers verify them.
+and visual matrices need containers and network access. The visual runner also
+needs a Rust toolchain with the `x86_64-unknown-linux-gnu` target for its
+static binary. Those stay local, so the suite evidence in the pull request is
+how reviewers verify them.
 
 Notes on the maximum-effort configuration:
 
@@ -122,8 +124,9 @@ Notes on the maximum-effort configuration:
 - **Visual UX:** leave `FZPM_VISUAL_DISTROS` unset so the supported Arch,
   Debian sid, Ubuntu 26.10 and Fedora images run, each with its own `fzf` and
   package manager. Screen captures are written to
-  `target/visual-artifacts/<distro>/`; per-distro logs go to
-  `target/visual-logs/`. Set `FZPM_VISUAL_JOBS` to cap concurrency.
+  `target/visual-artifacts/<slug>/` (for example `archlinux_latest/`);
+  per-distro logs go to `target/visual-logs/<slug>.log`. Set
+  `FZPM_VISUAL_JOBS` to cap concurrency.
 - **Packaging:** `tests/packaging.sh` builds and installs the native Arch, AUR
   `fzpm-git`, Debian/Ubuntu and Fedora packages, and builds and runs the
   Flatpak. The Flatpak target runs `flatpak-builder` in a disposable
@@ -140,8 +143,8 @@ Notes on the maximum-effort configuration:
   any unexplained drop in coverage rather than lowering expectations.
 
 Include the command summary and any relevant log paths in the pull request.
-`tests/README.md` and `tests/podman/README.md` describe the layers and their
-prerequisites.
+`tests/README.md`, `tests/podman/README.md` and `tests/visual/README.md`
+describe the layers and their prerequisites.
 
 ## Tests must be updated or extended with every change
 
@@ -154,7 +157,9 @@ A change is not complete without tests that would fail without it:
   `fuzz/corpus/`.
 - Bug fixes: add a regression test that fails before the fix.
 - Backend or distro behavior: extend `tests/podman/container-test.sh` and, when
-  needed, the matrix in `tests/podman/run.sh`.
+  needed, the matrix in `tests/podman/run.sh`; update the visual matrix in
+  `tests/visual/container-test.sh` and `tests/visual/run.sh` when the
+  interactive UI or a supported distro image changes.
 - Packaging changes: extend `tests/packaging.sh` and the matrix in
   `packaging/README.md`; a native package must build and install in its native
   container, and the Flatpak must build and run in its sandbox.
@@ -197,8 +202,9 @@ Clarity applies to both the code and the user experience:
   commands. Automation depends on them.
 - Preview, confirmation and destructive operation behavior must stay
   predictable; never add a surprise prompt or silent action.
-- Update the relevant sections of `README.md`, `tests/README.md` and
-  `tests/podman/README.md` whenever commands, prerequisites or behavior change.
+- Update the relevant sections of `README.md`, `tests/README.md`,
+  `tests/podman/README.md`, `tests/visual/README.md` and
+  `packaging/README.md` whenever commands, prerequisites or behavior change.
 
 If a reviewer has to ask what a name, message or test means, the change is not
 ready.
