@@ -520,7 +520,7 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
         return UpdateCacheState {
             packages: Vec::new(),
             notice: UpdateCacheNotice {
-                unusable: cache::has_index(Mode::Updates),
+                unusable: cache::has_cache_data(Mode::Updates),
                 ..UpdateCacheNotice::default()
             },
         };
@@ -591,6 +591,9 @@ fn ownership_evidence_invalid(mode: Mode) -> bool {
     }
     if mode != Mode::Available {
         modes.push(Mode::Available);
+    }
+    if mode != Mode::Updates {
+        modes.push(Mode::Updates);
     }
     modes
         .into_iter()
@@ -669,6 +672,11 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // The available view also knows about installed apps, so use it as
         // ownership evidence when the installed cache could not be rebuilt.
         full_index.extend(cache::load_index(Mode::Available));
+    }
+    if mode != Mode::Updates {
+        // Pending updates also prove the package is installed and carry its
+        // Flatpak scope/ref.
+        full_index.extend(cache::load_index(Mode::Updates));
     }
     let mut already_refreshed = false;
     if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh && !app.opts.dry_run
@@ -1069,10 +1077,14 @@ fn run_action(
         sudo::ensure_authenticated(&app.out, &app.config, "run these package manager commands")?;
     }
 
-    // Invalidate before starting: an interrupted transaction must not leave the
+    // Invalidate before and after: a refresh overlapping the action must not be
+    // treated as current, and an interrupted transaction must not leave the
     // cache claiming to be current.
+    let _action = cache::ActionGuard::begin()?;
     mark_cache_stale(app);
-    let (records, success, failure_message) = execute_all(app, &plans)?;
+    let result = execute_all(app, &plans);
+    mark_cache_stale(app);
+    let (records, success, failure_message) = result?;
 
     if success {
         app.out
@@ -1201,8 +1213,8 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
             Err(err) => {
                 // The plan may have started (or an earlier plan already ran)
                 // even though its output could not be collected. Keep the
-                // completed records in the JSON result and let run_action
-                // invalidate the cache from the non-empty record list.
+                // completed records in the JSON result; run_action already
+                // invalidated before execution and will again afterwards.
                 let rendered = render_argv(&sudo::final_argv(&app.config, plan));
                 records.push(
                     JsonCommand::new(plan.backend.as_str(), &plan.label, rendered, false, None)

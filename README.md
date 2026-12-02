@@ -405,7 +405,7 @@ $XDG_CACHE_HOME/fzpm/v11/
   pacman-sync/               # checkupdates scratch DB + `fresh` marker + lock
   session-<pid>.tsv          # live entries for previews during a run
   snapshot-<pid>.tsv         # authoritative list for fzf's reload action
-  generation                 # token bumped after an action that attempted at least one command
+  generation                 # action boundary token, bumped before and after a command attempt
 ```
 
 - Index and record files are written atomically (temp file + rename), a
@@ -469,7 +469,7 @@ $XDG_CACHE_HOME/fzpm/v11/
   refresh rebuilds the snapshot.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
-- An install/update/remove that attempts at least one command bumps a cache generation, even if a later command fails. Existing
+- An install/update/remove that attempts at least one command bumps the cache generation before and after execution, even if the command fails; an in-progress marker keeps snapshots written during the action stale. Existing
   snapshots stay on disk so the next picker still opens instantly; they are
   marked stale (`cache info` shows `[stale]`) and are rebuilt by the background
   refresh, then replaced in the picker if the list changed. Non-interactive
@@ -783,7 +783,7 @@ Covered end to end:
   `apt-get update`, `dnf --refresh`), while `update --all` runs the full
   manager sysupgrade even when the cache is empty and does not pre-refresh the
   update cache;
-- an action that attempts at least one command marks the cache stale; `list`/`search` rebuild stale
+- an action that attempts at least one command marks the cache stale before and after execution; `list`/`search` rebuild stale
   caches, `--no-refresh` keeps them, and `cache info` reports `stale`;
 - the picker asks fzf to reload only when the fresh snapshot drops entries
   (`--listen` + `reload-sync`); an unchanged list is not reloaded;

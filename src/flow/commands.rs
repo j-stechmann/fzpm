@@ -347,11 +347,11 @@ pub fn cache_info(app: &App) -> Result<i32> {
                 cache::cache_age_seconds(mode)
             },
             stale: no_view_backend
-                || (cache::has_index(mode) && !coherent)
+                || (cache::has_cache_data(mode) && !coherent)
                 || app.manager.is_stale(mode),
             metadata_stale: app.manager.metadata_is_stale(mode),
             coherent,
-            missing: !cache::has_index(mode) || view_empty,
+            missing: !cache::has_cache_data(mode) || view_empty,
             backends,
         });
     }

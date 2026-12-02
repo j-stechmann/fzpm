@@ -137,13 +137,62 @@ pub fn has_cache_data(mode: Mode) -> bool {
         .unwrap_or(false)
 }
 
+const ACTION_PREFIX: &str = ".action-";
+
+/// Marks a mutating action as in progress so cache snapshots written while it
+/// runs cannot be treated as current, even if the process is interrupted.
+pub struct ActionGuard {
+    path: PathBuf,
+}
+
+impl ActionGuard {
+    pub fn begin() -> Result<Self> {
+        mark_cache_root()?;
+        let path = root().join(format!("{ACTION_PREFIX}{}", std::process::id()));
+        fs::write(&path, b"action\n")?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for ActionGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn action_in_progress() -> bool {
+    let Ok(entries) = fs::read_dir(root()) else {
+        return false;
+    };
+    let mut active = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(pid) = name
+            .strip_prefix(ACTION_PREFIX)
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        #[cfg(unix)]
+        let alive = std::path::Path::new("/proc").join(pid.to_string()).exists();
+        #[cfg(not(unix))]
+        let alive = true;
+        if alive {
+            active = true;
+        } else {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    active
+}
+
 pub fn generation_path() -> PathBuf {
     root().join("generation")
 }
 
-/// Token identifying the last successful mutating action. Every cache write
-/// records the token it was built under; a different current token means the
-/// package managers may have changed the system since then.
+/// Token identifying the last action boundary. It is bumped before and after
+/// an action that attempts a command, and snapshots written while an action is
+/// in progress carry a deliberately different token so they stay stale.
 pub fn generation() -> String {
     fs::read_to_string(generation_path())
         .map(|value| value.trim().to_string())
@@ -164,6 +213,63 @@ pub(crate) fn mark_cache_root() -> Result<()> {
         return Err(err.into());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+struct RootLock {
+    file: Option<File>,
+}
+
+#[cfg(unix)]
+impl RootLock {
+    fn acquire(exclusive: bool) -> Self {
+        use std::os::fd::AsRawFd;
+
+        let dir = crate::util::cache_root();
+        if fs::create_dir_all(&dir).is_err() {
+            return Self { file: None };
+        }
+        let Ok(file) = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(".root.lock"))
+        else {
+            return Self { file: None };
+        };
+        let operation = if exclusive {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            Self { file: Some(file) }
+        } else {
+            Self { file: None }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RootLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+
+        if let Some(file) = &self.file {
+            let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct RootLock;
+
+#[cfg(not(unix))]
+impl RootLock {
+    fn acquire(_exclusive: bool) -> Self {
+        Self
+    }
 }
 
 #[cfg(unix)]
@@ -232,6 +338,7 @@ impl ModeLock {
 /// stale without being deleted, so pickers can still open instantly and then
 /// replace their list with the fresh snapshot.
 pub fn bump_generation() -> Result<String> {
+    let _root_lock = RootLock::acquire(false);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -257,7 +364,7 @@ pub fn bump_generation() -> Result<String> {
 /// [`crate::backend::Manager::is_stale`] adds the view-aware coverage rule on
 /// top. An absent cache is not "stale"; callers check [`has_index`] for that.
 pub fn generation_is_stale(mode: Mode) -> bool {
-    if !has_index(mode) {
+    if !has_cache_data(mode) {
         return false;
     }
     match load_meta(mode) {
@@ -507,6 +614,7 @@ pub(crate) fn write_refreshed(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<RefreshedCache> {
+    let _root_lock = RootLock::acquire(false);
     mark_cache_root()?;
     let _lock = ModeLock::acquire(mode, true);
     let packages = merge_refresh_locked(mode, fresh, failed, keep_failed, keep_unrefreshed);
@@ -624,6 +732,7 @@ pub fn write_cache_at(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<usize> {
+    let _root_lock = RootLock::acquire(false);
     mark_cache_root()?;
     let _lock = ModeLock::acquire(mode, true);
     write_cache_at_locked(mode, packages, stats, generation)
@@ -655,11 +764,18 @@ fn write_cache_at_locked(
     let records_digest = line_hash(packages.iter().map(|pkg| pkg.record_line()));
     let shards = write_records(mode, &packages)?;
     write_index(mode, &packages)?;
+    let generation = if action_in_progress() {
+        // A refresh that overlaps a mutating action must not be treated as
+        // current after the action finishes.
+        format!("{generation}:in-progress")
+    } else {
+        generation.to_string()
+    };
     write_meta(
         mode,
         packages.len(),
         &stats,
-        generation,
+        &generation,
         &shards,
         index_digest,
         records_digest,
@@ -843,6 +959,7 @@ pub fn snapshot_lines(packages: &[Package], include_all: bool) -> Vec<String> {
 
 /// Write a ready-to-`cat` snapshot atomically for fzf's `reload` action.
 pub fn write_snapshot(path: &Path, lines: &[String]) -> Result<()> {
+    let _root_lock = RootLock::acquire(false);
     mark_cache_root()?;
     let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
     write_lines_atomic(&tmp_path, path, lines)
@@ -1043,6 +1160,7 @@ pub fn append_session(file: &mut File, pkg: &Package) -> Result<()> {
 }
 
 pub fn create_session_file() -> Result<(PathBuf, File)> {
+    let _root_lock = RootLock::acquire(false);
     let path = session_path();
     mark_cache_root()?;
     crate::util::ensure_parent(&path)?;
@@ -1059,11 +1177,22 @@ pub fn remove_session_file(path: &Path) {
 }
 
 pub fn clear() -> Result<usize> {
+    let cache_root = crate::util::cache_root();
+    if !cache_root.exists() {
+        return Ok(0);
+    }
+    if !cache_root.is_dir() {
+        return Err(AppError::new(format!(
+            "cache root {} is not a directory",
+            cache_root.display()
+        )));
+    }
+    let _root_lock = RootLock::acquire(true);
     // Remove every fzpm version directory, including snapshots left by an
     // older cache format. A version-shaped directory is only touched when it
     // carries fzpm's marker or recognizable cache contents, so pointing
     // FZPM_CACHE_DIR at a shared directory does not delete unrelated data.
-    let entries = match fs::read_dir(crate::util::cache_root()) {
+    let entries = match fs::read_dir(&cache_root) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err.into()),
@@ -1284,6 +1413,26 @@ mod tests {
         .unwrap();
         assert!(!is_coherent(Mode::Available));
         assert!(load_coherent(Mode::Available).is_none());
+    }
+
+    #[test]
+    fn action_in_progress_forces_a_stale_snapshot() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        let action = ActionGuard::begin().unwrap();
+        write_cache_at(Mode::Available, &[pkg("foo", "extra")], &[], "active").unwrap();
+        let meta = load_meta(Mode::Available).expect("meta");
+        assert!(
+            meta.generation.ends_with(":in-progress"),
+            "{}",
+            meta.generation
+        );
+        assert!(generation_is_stale(Mode::Available));
+        drop(action);
+        assert!(generation_is_stale(Mode::Available));
     }
 
     #[test]

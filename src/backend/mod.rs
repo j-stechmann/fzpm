@@ -391,7 +391,7 @@ impl Manager {
     /// refresh does not count as fresh either, so another invocation retries
     /// it.
     pub fn is_stale(&self, mode: Mode) -> bool {
-        if !crate::cache::has_index(mode) {
+        if !crate::cache::has_cache_data(mode) {
             return false;
         }
         if !crate::cache::is_coherent(mode) || crate::cache::generation_is_stale(mode) {
