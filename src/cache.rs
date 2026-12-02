@@ -91,9 +91,7 @@ pub fn root() -> PathBuf {
 /// The marker file `fresh` is written only after a successful sync, so
 /// previews and detail lookups never trust a half-written or failed one.
 pub fn pacman_sync_dir() -> PathBuf {
-    let root = root();
-    let _ = mark_cache_root();
-    root.join("pacman-sync")
+    root().join("pacman-sync")
 }
 
 pub fn mode_dir(mode: Mode) -> PathBuf {
@@ -335,6 +333,23 @@ fn parts_are_coherent(
         && shard_manifest_matches(mode, &meta.shards)
 }
 
+/// Index-only validated read for picker startup. It checks the index digest,
+/// count and shard manifest without parsing every record; per-shard lookup
+/// validation protects previews and name resolution.
+pub fn load_index_coherent(mode: Mode) -> Option<Vec<IndexEntry>> {
+    let _lock = ModeLock::acquire(mode, false);
+    let meta = load_meta(mode)?;
+    let index = load_index_unlocked(mode);
+    if meta.count != index.len()
+        || unique_key_count(&index) != index.len()
+        || index_hash(&index) != meta.index_hash
+        || !shard_manifest_matches(mode, &meta.shards)
+    {
+        return None;
+    }
+    Some(index)
+}
+
 /// A validated snapshot read under one shared lock.
 pub struct CoherentSnapshot {
     pub meta: CacheMeta,
@@ -348,8 +363,8 @@ pub fn load_coherent(mode: Mode) -> Option<CoherentSnapshot> {
     let _lock = ModeLock::acquire(mode, false);
     let meta = load_meta(mode)?;
     let index = load_index_unlocked(mode);
-    let packages = load_packages_unlocked(mode);
-    if !parts_are_coherent(mode, &meta, &index, &packages) {
+    let (packages, shards_valid) = load_packages_with_manifest(mode, Some(&meta.shards));
+    if !shards_valid || !parts_are_coherent(mode, &meta, &index, &packages) {
         return None;
     }
     Some(CoherentSnapshot {
@@ -825,9 +840,13 @@ pub fn load_packages(mode: Mode) -> Vec<Package> {
 }
 
 fn load_packages_unlocked(mode: Mode) -> Vec<Package> {
+    load_packages_with_manifest(mode, None).0
+}
+
+fn load_packages_with_manifest(mode: Mode, manifest: Option<&[ShardInfo]>) -> (Vec<Package>, bool) {
     let dir = records_dir(mode);
     let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
+        return (Vec::new(), manifest.is_none_or(<[ShardInfo]>::is_empty));
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()
@@ -835,27 +854,46 @@ fn load_packages_unlocked(mode: Mode) -> Vec<Package> {
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
         .collect();
     paths.sort();
+    let expected: BTreeMap<&str, (u64, u64)> = manifest
+        .unwrap_or_default()
+        .iter()
+        .map(|shard| (shard.name.as_str(), (shard.bytes, shard.hash)))
+        .collect();
 
     // Shards are independent; read them concurrently and concatenate in shard
     // order so the result does not depend on which read finishes first.
     let chunks = crate::util::parallel_map(&paths, |path| {
-        let mut packages = Vec::new();
-        let Ok(file) = File::open(path) else {
-            return packages;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let Ok(bytes) = fs::read(path) else {
+            return (Vec::new(), false);
         };
-        for line in BufReader::new(file)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if let Some(pkg) = Package::from_record(&line) {
-                packages.push(pkg);
-            }
+        let mut valid = true;
+        if manifest.is_some() {
+            valid = expected.get(name).is_some_and(|(size, hash)| {
+                *size == bytes.len() as u64 && *hash == fnv1a_bytes(&bytes)
+            });
         }
-        packages
+        let packages = String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(Package::from_record)
+            .collect();
+        (packages, valid)
     });
-    let mut packages: Vec<Package> = chunks.into_iter().flatten().collect();
+    let mut valid = chunks.iter().all(|(_, valid)| *valid);
+    if let Some(manifest) = manifest
+        && paths.len() != manifest.len()
+    {
+        valid = false;
+    }
+    let mut packages: Vec<Package> = chunks
+        .into_iter()
+        .flat_map(|(packages, _)| packages)
+        .collect();
     packages.sort_by_key(|a| a.name.to_lowercase());
-    packages
+    (packages, valid)
 }
 
 /// One coherent read of the update snapshot for the full-upgrade table.
@@ -871,8 +909,9 @@ pub fn load_update_snapshot() -> Option<UpdateSnapshot> {
     let _lock = ModeLock::acquire(Mode::Updates, false);
     let meta = load_meta(Mode::Updates)?;
     let index = load_index_unlocked(Mode::Updates);
-    let mut packages = load_packages_unlocked(Mode::Updates);
-    if !parts_are_coherent(Mode::Updates, &meta, &index, &packages) {
+    let (mut packages, shards_valid) =
+        load_packages_with_manifest(Mode::Updates, Some(&meta.shards));
+    if !shards_valid || !parts_are_coherent(Mode::Updates, &meta, &index, &packages) {
         return None;
     }
     let generation = generation();
@@ -1024,12 +1063,10 @@ fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;
     }
-    if path.join("pacman-sync").is_dir() {
-        return true;
-    }
     Mode::all().iter().any(|mode| {
         let dir = path.join(mode.name());
-        mode_meta_is_valid(&dir.join("meta.json"), mode) || dir.join("index.tsv").is_file()
+        mode_meta_is_valid(&dir.join("meta.json"), mode)
+            || (dir.join("index.tsv").is_file() && dir.join("records").is_dir())
     }) || root_meta_is_valid(&path.join("meta.json"))
 }
 

@@ -150,8 +150,8 @@ impl Drop for PickerCleanup {
 }
 
 pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
-    let cached_all = match cache::load_coherent(options.mode) {
-        Some(snapshot) => snapshot.index,
+    let cached_all = match cache::load_index_coherent(options.mode) {
+        Some(index) => index,
         None if options.refresh => {
             // The background refresh will replace this empty list with a
             // coherent snapshot.

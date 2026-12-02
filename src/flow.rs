@@ -971,7 +971,20 @@ fn finish_declined(app: &App, action: Action, packages: &[Package], all: bool) -
 fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Option<String>)> {
     let mut records = Vec::new();
     for plan in plans {
-        let record = execute_plan(app, plan)?;
+        let record = match execute_plan(app, plan) {
+            Ok(record) => record,
+            Err(err) => {
+                // The plan may have started (or an earlier plan already ran)
+                // even though its output could not be collected. Do not let
+                // the cache keep claiming to predate the action.
+                if let Err(warn) = cache::bump_generation() {
+                    app.out.warn(format!(
+                        "could not mark the package cache stale; the next run may show old data: {warn}"
+                    ));
+                }
+                return Err(err);
+            }
+        };
         let success = record.success;
         let exit = record.exit_code;
         records.push(record);

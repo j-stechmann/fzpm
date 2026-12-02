@@ -322,7 +322,8 @@ fn cache_info_clear_and_refresh_modes() {
     fs::write(env.cache.join("v1/available/data"), b"unrelated").unwrap();
     fs::create_dir_all(env.cache.join("v7/pacman-sync")).unwrap();
     fs::write(env.cache.join("v7/pacman-sync/fresh"), b"ok").unwrap();
-    fs::create_dir_all(env.cache.join("v6/available")).unwrap();
+    fs::write(env.cache.join("v7/.fzpm-cache"), b"fzpm\n").unwrap();
+    fs::create_dir_all(env.cache.join("v6/available/records")).unwrap();
     fs::write(env.cache.join("v6/available/index.tsv"), b"").unwrap();
     fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
 
@@ -5791,4 +5792,58 @@ fn same_size_record_corruption_cannot_redirect_an_explicit_name() {
         !text.contains("boo"),
         "a corrupted record must not redirect the action:\n{text}"
     );
+}
+
+#[test]
+fn partial_action_spawn_error_still_invalidates_the_cache() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -Sy) rm -f \"$0\"; exit 0 ;;\n  -Slq) exit 0 ;;\n  -Sii) exit 0 ;;\nesac\nexit 0\n",
+    );
+    let generation = env.cache.join("v10/generation");
+    let before = fs::read_to_string(&generation).unwrap_or_default();
+    let output = env.run(&["--yes", "install", "pacman:ghost"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let after = fs::read_to_string(&generation).unwrap_or_default();
+    assert!(
+        !after.is_empty() && after != before,
+        "a partially executed action must invalidate the cache"
+    );
+}
+
+#[test]
+fn raw_shard_layout_corruption_is_not_coherent() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let records = env.cache.join("v10/available/records");
+    let shard = fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .expect("a record shard");
+    let mut bytes = fs::read(&shard).unwrap();
+    let last = bytes.len() - 1;
+    assert_eq!(bytes[last], b'\n');
+    bytes[last] = b'\t';
+    fs::write(&shard, bytes).unwrap();
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["coherent"], false, "{available}");
+
+    let no_refresh = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_eq!(no_refresh.status.code(), Some(2), "{}", stderr(&no_refresh));
+    let rebuilt = env.run(&["list", "--available", "--json"]);
+    assert_success(&rebuilt);
 }
