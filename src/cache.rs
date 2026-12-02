@@ -599,7 +599,8 @@ pub fn clear() -> Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.into()),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         let version_dir = name
             .strip_prefix('v')

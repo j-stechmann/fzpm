@@ -306,6 +306,7 @@ fn cache_info_clear_and_refresh_modes() {
     );
 
     fs::create_dir_all(env.cache.join("v8")).unwrap();
+    fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
     let cleared = env.run(&["cache", "clear"]);
     assert_success(&cleared);
     assert!(stdout(&cleared).contains("Cache cleared."));
@@ -313,6 +314,10 @@ fn cache_info_clear_and_refresh_modes() {
     assert!(
         !env.cache.join("v8").exists(),
         "cache clear must remove older cache versions too"
+    );
+    assert!(
+        env.cache.join("keep-me.txt").exists(),
+        "cache clear must not delete unrelated files in an overridden cache root"
     );
 
     let cleared_json = env.run(&["--json", "cache", "clear"]);

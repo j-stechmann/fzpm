@@ -435,16 +435,16 @@ $XDG_CACHE_HOME/fzpm/v9/
   marked stale (`cache info` shows `[stale]`) and are rebuilt by the background
   refresh, then replaced in the picker if the list changed. Non-interactive
   `list`/`search` and explicit package names rebuild a stale cache before
-  answering. `--no-refresh` keeps the stale data and does not touch the
-  package managers. An empty interactive picker view is only a genuine empty
+  answering. `--no-refresh` keeps the stale data and does not rebuild the
+  cache. An empty interactive picker view is only a genuine empty
   result when the cache statistics are current: a stale empty update view, or
   an empty install/remove view kept stale by `--no-refresh`, reports the stale
   cache and exits non-zero instead of claiming there is nothing to do.
-- `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly
-  and is the place where fzpm will explain and ask for sudo for root-requiring
-  backends; it rejects `--no-refresh` because an explicit rebuild cannot honour
-  "use only the existing cache". `list --refresh` and `search --refresh` do the
-  same.
+- `--no-refresh` never rebuilds the cache. `fzpm cache refresh` builds it
+  explicitly and is the place where fzpm will explain and ask for sudo for
+  root-requiring backends; it rejects `--no-refresh` because an explicit
+  rebuild cannot honour "do not rebuild". `list --refresh` and `search
+  --refresh` do the same.
 - Per-backend freshness is recorded as a note in `meta.json` and shown by
   `cache info`. An empty/missing update cache asks for sudo each time it is
   rebuilt, because the point of that prompt is to make sure the root-requiring

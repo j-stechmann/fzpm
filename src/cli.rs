@@ -160,7 +160,7 @@ pub enum CacheCmd {
     },
     /// Show cache location, age and per-backend statistics.
     Info,
-    /// Delete the cache directory.
+    /// Delete cached data for every cache version.
     Clear,
     /// Print the cache directory.
     Path,
