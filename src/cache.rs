@@ -13,7 +13,7 @@ use crate::error::{AppError, Result};
 use crate::model::{BackendStat, Package};
 use crate::util::{cache_root, ensure_parent, fnv1a, now_secs};
 
-pub const CACHE_VERSION: u32 = 10;
+pub const CACHE_VERSION: u32 = 11;
 const SHARDS: u64 = 128;
 const CACHE_MARKER: &str = ".fzpm-cache";
 
@@ -375,6 +375,9 @@ pub fn load_coherent(mode: Mode) -> Option<CoherentSnapshot> {
 }
 
 fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
+    if shards.iter().any(|shard| shard.hash == 0) {
+        return false;
+    }
     let expected: BTreeMap<&str, u64> = shards
         .iter()
         .map(|shard| (shard.name.as_str(), shard.bytes))
@@ -1063,11 +1066,36 @@ fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;
     }
-    Mode::all().iter().any(|mode| {
-        let dir = path.join(mode.name());
-        mode_meta_is_valid(&dir.join("meta.json"), mode)
-            || (dir.join("index.tsv").is_file() && dir.join("records").is_dir())
-    }) || root_meta_is_valid(&path.join("meta.json"))
+    path.join("pacman-sync").is_dir()
+        || Mode::all().iter().any(|mode| {
+            let dir = path.join(mode.name());
+            mode_meta_is_valid(&dir.join("meta.json"), mode)
+                || index_looks_like_fzpm(&dir.join("index.tsv"))
+        })
+        || root_meta_is_valid(&path.join("meta.json"))
+}
+
+fn index_looks_like_fzpm(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let mut saw_line = false;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let Some(entry) = parse_index_line(line) else {
+            return false;
+        };
+        if entry.key.matches(':').count() < 3 {
+            return false;
+        }
+        let Some((prefix, _)) = entry.key.split_once(':') else {
+            return false;
+        };
+        if crate::model::BackendId::parse(prefix).is_none() {
+            return false;
+        }
+        saw_line = true;
+    }
+    saw_line
 }
 
 fn mode_meta_is_valid(path: &Path, mode: &Mode) -> bool {
@@ -1175,6 +1203,26 @@ mod tests {
         write_cache_at(Mode::Available, &[first, second], &[], &generation()).unwrap();
         assert_eq!(load_packages(Mode::Available).len(), 1);
         assert!(is_coherent(Mode::Available));
+    }
+
+    #[test]
+    fn missing_shard_hash_is_incoherent() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        write_cache_at(Mode::Available, &[pkg("foo", "extra")], &[], &generation()).unwrap();
+        let mut meta = load_meta(Mode::Available).expect("meta");
+        assert!(!meta.shards.is_empty());
+        meta.shards[0].hash = 0;
+        fs::write(
+            meta_path(Mode::Available),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+        assert!(!is_coherent(Mode::Available));
+        assert!(load_coherent(Mode::Available).is_none());
     }
 
     #[test]

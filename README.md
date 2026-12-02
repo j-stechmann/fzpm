@@ -354,7 +354,11 @@ Backend details that matter for correctness:
   update view pairs each remote update ref with the installed branch/arch it
   belongs to, so two installed branches remain distinct update and removal
   targets. Selective update and removal pass the full `app/arch/branch` ref;
-  install lets Flatpak resolve a bare app ID. Flatpak does not choose a remote.
+  install lets Flatpak resolve a bare app ID. A bare app ID that matches more
+  than one cached ref is rejected with guidance to pass the full ref, and an
+  unknown full ref is rejected instead of defaulting to an unknown system
+  scope. Flatpak does not choose a remote; an update ref must belong to the
+  installed origin.
   The preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
   `flatpak install <app>` lets flatpak resolve. System, user and named system
@@ -389,7 +393,7 @@ Backend details that matter for correctness:
 ## Cache
 
 ```
-$XDG_CACHE_HOME/fzpm/v10/
+$XDG_CACHE_HOME/fzpm/v11/
   available/index.tsv        # name<TAB>key lines fed to fzf
   available/records/NNN.tsv  # full records, 128 shards
   available/meta.json        # timestamp, counts, per-backend stats + notes
@@ -483,10 +487,11 @@ $XDG_CACHE_HOME/fzpm/v10/
 - `cache clear` removes fzpm's version directories, including older formats,
   but only when they carry fzpm's marker or recognizable cache contents. It
   never deletes unrelated files or arbitrary `vN` directories in a shared
-  `FZPM_CACHE_DIR`. `--dry-run cache clear` reports that it would clear the
-  cache without deleting anything; it does not enumerate old version
-  directories.
-- Cache version is part of the path (`v10`), so format changes never read
+  `FZPM_CACHE_DIR`. A real clear reports `cleared`/`removed` in JSON (human
+  output stays the idempotent `Cache cleared.`), and `--dry-run cache clear`
+  reports that it would clear the cache without deleting anything; it does
+  not enumerate old version directories.
+- Cache version is part of the path (`v11`), so format changes never read
   incompatible files. `meta.json` also records its version and is rejected if
   it does not match.
 

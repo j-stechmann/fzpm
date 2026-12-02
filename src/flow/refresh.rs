@@ -95,8 +95,10 @@ pub(super) fn refresh_and_cache(
         .filter(|stat| stat.is_fresh())
         .map(|stat| stat.backend.as_str())
         .collect();
-    let fresh = result
-        .packages
+    let mut packages = result.packages;
+    let mut seen = HashSet::new();
+    packages.retain(|pkg| seen.insert(pkg.key.clone()));
+    let fresh = packages
         .iter()
         .filter(|pkg| fresh_backends.contains(pkg.backend.as_str()))
         .count();
@@ -111,7 +113,7 @@ pub(super) fn refresh_and_cache(
     // refresh was in flight. The merge and write share one mode lock.
     let total = cache::write_refreshed(
         mode,
-        result.packages,
+        packages,
         &failed,
         keep_failed,
         |pkg| !app.manager.allows(&pkg.backend),

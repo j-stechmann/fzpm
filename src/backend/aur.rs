@@ -98,7 +98,7 @@ impl Aur {
         // problem, so it must not become a fresh "no updates" statistic.
         if raw.status.code() == Some(1)
             && raw.stdout.is_empty()
-            && raw.stderr.trim_ascii().is_empty()
+            && !super::stderr_reports_error(&raw.stderr)
         {
             return Ok(0);
         }

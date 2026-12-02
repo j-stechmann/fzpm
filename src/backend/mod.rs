@@ -624,6 +624,15 @@ pub(crate) fn run_text(program: &str, args: &[&str]) -> std::result::Result<Stri
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Whether stderr contains an explicit error line. Warnings alone are not a
+/// failure: pacman can exit 1 with only a configuration warning when there are
+/// no updates.
+pub(crate) fn stderr_reports_error(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .any(|line| line.trim_start().to_ascii_lowercase().starts_with("error"))
+}
+
 /// A failure message that always names the command and its status, even when
 /// the manager wrote nothing to stderr.
 pub(crate) fn command_failure(

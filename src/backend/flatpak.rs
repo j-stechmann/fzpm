@@ -260,6 +260,7 @@ impl Flatpak {
                 let Some(reference) = references.iter().find(|reference| {
                     reference.branch == app.branch
                         && (reference.arch.is_empty() || reference.arch == app.arch)
+                        && (reference.origin.is_empty() || reference.origin == app.origin)
                 }) else {
                     continue;
                 };
@@ -313,7 +314,12 @@ fn unexpected_header(output: &str, expected: &str) -> bool {
         "branch",
         "arch",
     ];
-    if !lower.iter().any(|field| known.contains(&field.as_str())) {
+    if lower
+        .iter()
+        .filter(|field| known.contains(&field.as_str()))
+        .count()
+        < 2
+    {
         return false;
     }
     lower.join(",") != expected
@@ -869,6 +875,8 @@ mod tests {
         let reordered = "Name\tApplication ID\tVersion\tBranch\tArch\tOrigin\tInstallation\n";
         assert!(unexpected_header(reordered, INSTALLED_COLUMNS));
         assert!(!unexpected_header(expected, INSTALLED_COLUMNS));
+        let origin_named_app = "org.example.App\tOrigin\t1.0\tflathub\tsystem\tstable\tx86_64\n";
+        assert!(!unexpected_header(origin_named_app, INSTALLED_COLUMNS));
 
         let json = r#"[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]"#;
         let apps = parse_installed_apps_json(json).unwrap();

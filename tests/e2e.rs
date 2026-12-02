@@ -304,7 +304,7 @@ fn cache_info_clear_and_refresh_modes() {
     let json = json_array(&path_json);
     assert_eq!(
         json["path"],
-        env.cache.join("v10").to_str().unwrap(),
+        env.cache.join("v11").to_str().unwrap(),
         "{json}"
     );
 
@@ -322,9 +322,12 @@ fn cache_info_clear_and_refresh_modes() {
     fs::write(env.cache.join("v1/available/data"), b"unrelated").unwrap();
     fs::create_dir_all(env.cache.join("v7/pacman-sync")).unwrap();
     fs::write(env.cache.join("v7/pacman-sync/fresh"), b"ok").unwrap();
-    fs::write(env.cache.join("v7/.fzpm-cache"), b"fzpm\n").unwrap();
-    fs::create_dir_all(env.cache.join("v6/available/records")).unwrap();
-    fs::write(env.cache.join("v6/available/index.tsv"), b"").unwrap();
+    fs::create_dir_all(env.cache.join("v6/available")).unwrap();
+    fs::write(
+        env.cache.join("v6/available/index.tsv"),
+        b"foo\tpacman:::foo\n",
+    )
+    .unwrap();
     fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
 
     let dry = env.run(&["--dry-run", "--json", "cache", "clear"]);
@@ -332,7 +335,7 @@ fn cache_info_clear_and_refresh_modes() {
     let json = json_array(&dry);
     assert_eq!(json["cleared"], false, "{json}");
     assert_eq!(json["dry_run"], true, "{json}");
-    assert!(env.cache.join("v10").exists(), "dry run deleted the cache");
+    assert!(env.cache.join("v11").exists(), "dry run deleted the cache");
     assert!(
         env.cache.join("v8").exists(),
         "dry run deleted an old cache"
@@ -341,7 +344,7 @@ fn cache_info_clear_and_refresh_modes() {
     let cleared = env.run(&["cache", "clear"]);
     assert_success(&cleared);
     assert!(stdout(&cleared).contains("Cache cleared."));
-    assert!(!env.cache.join("v10").exists());
+    assert!(!env.cache.join("v11").exists());
     assert!(
         !env.cache.join("v8").exists(),
         "cache clear must remove older fzpm cache versions too"
@@ -360,7 +363,7 @@ fn cache_info_clear_and_refresh_modes() {
     );
 
     // A regular file named like the current version is not fzpm's cache.
-    fs::write(env.cache.join("v10"), b"unrelated").unwrap();
+    fs::write(env.cache.join("v11"), b"unrelated").unwrap();
     let cleared_json = env.run(&["--json", "cache", "clear"]);
     assert_success(&cleared_json);
     let json = json_array(&cleared_json);
@@ -368,12 +371,12 @@ fn cache_info_clear_and_refresh_modes() {
     assert_eq!(json["removed"], 0, "{json}");
     assert_eq!(
         json["path"],
-        env.cache.join("v10").to_str().unwrap(),
+        env.cache.join("v11").to_str().unwrap(),
         "{json}"
     );
     assert!(
-        env.cache.join("v10").is_file(),
-        "cache clear deleted an unrelated file named v10"
+        env.cache.join("v11").is_file(),
+        "cache clear deleted an unrelated file named v11"
     );
 
     let info = env.run(&["cache", "info", "--json"]);
@@ -798,7 +801,7 @@ exit 0
 
     // Make the next cache write observable even if the first refresh happened
     // in the same second as the picker.
-    let meta_path = env.cache.join("v10/updates/meta.json");
+    let meta_path = env.cache.join("v11/updates/meta.json");
     let mut meta: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
     meta["updated_at"] = serde_json::json!(1);
@@ -2082,11 +2085,11 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
     // A snapshot from a build before the metadata_stale field existed can
     // carry the evidence only in the note; migration must keep it when the
     // rows are preserved.
-    let updates_dir = env.cache.join("v10/updates");
+    let updates_dir = env.cache.join("v11/updates");
     fs::create_dir_all(updates_dir.join("records")).unwrap();
     fs::write(updates_dir.join("index.tsv"), "").unwrap();
     let legacy = serde_json::json!({
-        "version": 10,
+        "version": 11,
         "mode": "updates",
         "updated_at": 1,
         "count": 0,
@@ -3904,7 +3907,7 @@ exit 0
     // be resolved from the allowed backend while the pre-refresh index still
     // proves that the allowed backend also knows it. The disabled AUR entry
     // must not turn this into a hard error.
-    let records = env.cache.join("v10/available/records");
+    let records = env.cache.join("v11/available/records");
     for entry in fs::read_dir(&records).unwrap().flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {
@@ -5041,7 +5044,7 @@ fn corrupt_record_shards_are_not_trusted() {
     env.add_sync("extra", "foo", "1.0-1", "foo");
     refresh(&env, "available");
 
-    let records = env.cache.join("v10/available/records");
+    let records = env.cache.join("v11/available/records");
     let shard = fs::read_dir(&records)
         .unwrap()
         .flatten()
@@ -5195,7 +5198,7 @@ fn dry_run_does_not_refresh_the_cache() {
     env.pacman_script();
     env.add_sync("extra", "foo", "1.0-1", "foo");
     refresh(&env, "available");
-    let meta_path = env.cache.join("v10/available/meta.json");
+    let meta_path = env.cache.join("v11/available/meta.json");
     let before = fs::read(&meta_path).unwrap();
     env.clear_log();
 
@@ -5588,12 +5591,60 @@ exit 0
     );
     assert_success(&installed);
 
-    let dry = env.run_with_env(&["--yes", "--dry-run", "remove", "org.example.App"], &envs);
+    let ambiguous = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "org.example.App",
+        ],
+        &envs,
+    );
+    assert_eq!(ambiguous.status.code(), Some(2), "{}", stderr(&ambiguous));
+    assert!(
+        stderr(&ambiguous).contains("use a full app/arch/branch ref"),
+        "an ambiguous app id must not silently pick a branch:\n{}",
+        stderr(&ambiguous)
+    );
+
+    let dry = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "flatpak:org.example.App/x86_64/beta",
+        ],
+        &envs,
+    );
     assert_success(&dry);
     assert!(
-        stdout(&dry).contains("org.example.App/x86_64/"),
-        "removal must target the installed ref, not just the app name:\n{}",
+        stdout(&dry).contains("org.example.App/x86_64/beta"),
+        "removal must target the selected installed ref:\n{}",
         stdout(&dry)
+    );
+
+    let missing_ref = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "flatpak:org.example.App/x86_64/nightly",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        missing_ref.status.code(),
+        Some(2),
+        "{}",
+        stderr(&missing_ref)
+    );
+    assert!(
+        stderr(&missing_ref).contains("is not in the installed cache"),
+        "an unknown full ref must not fall back to an unknown system scope:\n{}",
+        stderr(&missing_ref)
     );
 
     let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
@@ -5768,7 +5819,7 @@ fn same_size_record_corruption_cannot_redirect_an_explicit_name() {
     env.pacman_script();
     env.add_sync("extra", "foo", "1.0-1", "foo");
     refresh(&env, "available");
-    let records = env.cache.join("v10/available/records");
+    let records = env.cache.join("v11/available/records");
     let shard = fs::read_dir(&records)
         .unwrap()
         .flatten()
@@ -5801,7 +5852,7 @@ fn partial_action_spawn_error_still_invalidates_the_cache() {
         "pacman",
         "#!/bin/sh\ncase \"$1\" in\n  -Sy) rm -f \"$0\"; exit 0 ;;\n  -Slq) exit 0 ;;\n  -Sii) exit 0 ;;\nesac\nexit 0\n",
     );
-    let generation = env.cache.join("v10/generation");
+    let generation = env.cache.join("v11/generation");
     let before = fs::read_to_string(&generation).unwrap_or_default();
     let output = env.run(&["--yes", "install", "pacman:ghost"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
@@ -5818,7 +5869,7 @@ fn raw_shard_layout_corruption_is_not_coherent() {
     env.pacman_script();
     env.add_sync("extra", "foo", "1.0-1", "foo");
     refresh(&env, "available");
-    let records = env.cache.join("v10/available/records");
+    let records = env.cache.join("v11/available/records");
     let shard = fs::read_dir(&records)
         .unwrap()
         .flatten()
@@ -5846,4 +5897,102 @@ fn raw_shard_layout_corruption_is_not_coherent() {
     assert_eq!(no_refresh.status.code(), Some(2), "{}", stderr(&no_refresh));
     let rebuilt = env.run(&["list", "--available", "--json"]);
     assert_success(&rebuilt);
+}
+
+#[test]
+fn quiet_dry_run_still_shows_the_planned_commands() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let output = env.run(&["--quiet", "--yes", "--dry-run", "install", "foo"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(
+        text.contains("pacman -S --needed --noconfirm -- foo"),
+        "quiet must not hide the dry-run command:\n{text}"
+    );
+}
+
+#[test]
+fn flatpak_update_rows_must_match_the_installed_origin() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-other-origin",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'system\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"system","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+  remote-ls)
+    case " $* " in
+      *" --updates "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"9.0","origin":"other-remote","branch":"stable","arch":"x86_64"}]'
+        ;;
+      *" --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"9.0","origin":"other-remote","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&updates);
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
+    assert_success(&list);
+    assert!(
+        json_array(&list).as_array().unwrap().is_empty(),
+        "an update from another remote must not be paired with the installed ref"
+    );
+}
+
+#[test]
+fn pacman_status_one_with_only_a_warning_is_no_updates() {
+    let env = TestEnv::new();
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -Slq) exit 0 ;;\n  -Qu) echo 'warning: unknown directive ignored' >&2; exit 1 ;;\nesac\nexit 0\n",
+    );
+    env.checkupdates_script("0");
+    let output = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&output);
+    assert_eq!(json_array(&output)["total"], 0);
+    assert!(
+        !stderr(&output).contains("-Qu failed"),
+        "a warning-only status 1 must mean no updates:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn refreshed_counts_match_the_deduplicated_rows() {
+    let env = TestEnv::new();
+    let aur = env.script(
+        "paru-dupes",
+        "#!/bin/sh\ncase \"$1\" in\n  -Sl) printf 'aur duplicate 1.0\\naur duplicate 1.0\\n' ;;\n  -Qua) exit 1 ;;\nesac\nexit 0\n",
+    );
+    let output = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[
+            ("FZPM_BACKENDS", "aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+    let json = json_array(&output);
+    assert_eq!(json["modes"]["available"], 1, "{json}");
+    assert_eq!(json["refreshed"]["available"], 1, "{json}");
+    assert_eq!(json["total"], 1, "{json}");
 }

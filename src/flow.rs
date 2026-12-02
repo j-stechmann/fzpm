@@ -313,10 +313,21 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
     if app.opts.dry_run {
         // A dry run must not execute package-manager queries or rewrite the
         // cache; use what is already there, or explain that it is missing.
+        if !usable {
+            return if app.manager.ids().is_empty() {
+                Err(no_backend_error())
+            } else {
+                Err(AppError::usage(format!(
+                    "the {} cache has no usable data and --dry-run does not refresh it; run `fzpm cache refresh --mode {}` first",
+                    mode.name(),
+                    mode.name()
+                )))
+            };
+        }
         if mode == Mode::Updates && visible_empty && !app.opts.no_refresh {
             if app.manager.is_stale(mode) || app.manager.metadata_is_stale(mode) {
                 return Err(AppError::usage(
-                    "the cached update view is empty and stale, and --dry-run does not refresh it; re-run without --dry-run to refresh, or add --no-refresh to accept the cached empty view",
+                    "the cached update view is empty and stale, and --dry-run does not refresh it; re-run without --dry-run to refresh",
                 ));
             }
             // A fresh empty view can be reported, but the dry run still did not
@@ -325,17 +336,7 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
                 "the cached update view is empty; --dry-run does not check for new updates (remove --dry-run to refresh)",
             );
         }
-        return if usable {
-            Ok(false)
-        } else if app.manager.ids().is_empty() {
-            Err(no_backend_error())
-        } else {
-            Err(AppError::usage(format!(
-                "the {} cache has no usable data and --dry-run does not refresh it; run `fzpm cache refresh --mode {}` first",
-                mode.name(),
-                mode.name()
-            )))
-        };
+        return Ok(false);
     }
     if app.opts.no_refresh {
         if !usable {
@@ -615,7 +616,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     let mut resolved = Vec::new();
     let mut unresolved = Vec::new();
     for request in &requested {
-        match best_match(mode, &index, &request.name, request.backend.clone()) {
+        match best_match(mode, &index, &request.name, request.backend.clone())? {
             Some(pkg) => resolved.push(pkg),
             None => unresolved.push(RequestedName {
                 backend: request.backend.clone(),
@@ -629,18 +630,14 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     if !unresolved.is_empty() && !app.opts.no_refresh && !app.opts.dry_run && !already_refreshed {
         refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
         let index = visible_index(app, mode);
-        unresolved = unresolved
-            .into_iter()
-            .filter_map(|request| {
-                match best_match(mode, &index, &request.name, request.backend.clone()) {
-                    Some(pkg) => {
-                        resolved.push(pkg);
-                        None
-                    }
-                    None => Some(request),
-                }
-            })
-            .collect();
+        let mut still_unresolved = Vec::new();
+        for request in unresolved {
+            match best_match(mode, &index, &request.name, request.backend.clone())? {
+                Some(pkg) => resolved.push(pkg),
+                None => still_unresolved.push(request),
+            }
+        }
+        unresolved = still_unresolved;
     }
 
     for request in unresolved {
@@ -704,6 +701,13 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 AppError::new(format!("no backend available to handle '{}'", request.name))
             })?,
         };
+        if backend == BackendId::Flatpak && flatpak_ref_parts(&request.name).is_some() {
+            return Err(AppError::usage(format!(
+                "flatpak ref '{}' is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
+                request.name,
+                mode.name()
+            )));
+        }
         app.out.warn(format!(
             "'{}' is not in the {} cache; passing it directly to {}",
             request.name,
@@ -731,12 +735,32 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 /// carry the branch and architecture after the app ID:
 /// `flatpak:origin:installation:application:branch:arch`.
 fn key_matches_name(key: &str, name: &str) -> bool {
-    // Flatpak installed/update keys end in the architecture, which is not a
-    // package name. Match only the application-id field (nth(3)) for Flatpak.
     if key.starts_with("flatpak:") {
-        return key.split(':').nth(3) == Some(name);
+        let fields: Vec<&str> = key.split(':').collect();
+        if let Some((application, arch, branch)) = flatpak_ref_parts(name) {
+            // Installed/update keys carry the full ref after the installation:
+            // flatpak:origin:installation:application:branch:arch.
+            return fields.len() >= 6
+                && fields[3] == application
+                && fields[4] == branch
+                && fields[5] == arch;
+        }
+        // A bare app ID matches only the application-id field. The trailing
+        // architecture is not a package name.
+        return fields.get(3) == Some(&name);
     }
     key.rsplit(':').next() == Some(name)
+}
+
+fn flatpak_ref_parts(name: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = name.split('/');
+    let application = parts.next()?;
+    let arch = parts.next()?;
+    let branch = parts.next()?;
+    if parts.next().is_some() || application.is_empty() || arch.is_empty() || branch.is_empty() {
+        return None;
+    }
+    Some((application, arch, branch))
 }
 
 fn best_match(
@@ -744,7 +768,7 @@ fn best_match(
     index: &[cache::IndexEntry],
     name: &str,
     backend_filter: Option<BackendId>,
-) -> Option<Package> {
+) -> Result<Option<Package>> {
     let mut candidates: Vec<Package> = Vec::new();
     for entry in index {
         if !key_matches_name(&entry.key, name) {
@@ -760,6 +784,26 @@ fn best_match(
         }
         candidates.push(pkg);
     }
+    if candidates.len() > 1
+        && candidates
+            .iter()
+            .all(|pkg| pkg.backend == BackendId::Flatpak)
+    {
+        let refs = candidates
+            .iter()
+            .map(|pkg| pkg.key.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppError::usage(if flatpak_ref_parts(name).is_some() {
+            format!(
+                "'{name}' matches multiple cached flatpak installations ({refs}); remove the duplicate installation or select it in the picker"
+            )
+        } else {
+            format!(
+                "'{name}' matches multiple cached flatpak refs ({refs}); use a full app/arch/branch ref"
+            )
+        }));
+    }
     // Only the backend is a decision here (a native manager before an AUR
     // helper); the package manager resolves repository/version at install time.
     candidates.sort_by(|a, b| {
@@ -768,7 +812,7 @@ fn best_match(
             .cmp(&b.backend.priority())
             .then_with(|| a.repo.cmp(&b.repo))
     });
-    candidates.into_iter().next()
+    Ok(candidates.into_iter().next())
 }
 
 /// Finish a command that had nothing to change, including in `--json` mode.
@@ -882,17 +926,17 @@ fn describe_selection(
             Action::Update => "updated",
             Action::Remove => "removed",
         };
-        app.out.info(format!(
+        app.out.essential(format!(
             "The following {} will be {}:",
             count_label(packages.len(), "package", "packages"),
             verb
         ));
     } else if packages.is_empty() {
-        app.out.info(
+        app.out.essential(
             "Running a full upgrade so the package managers can refresh their metadata and apply anything new:",
         );
     } else {
-        app.out.info(format!(
+        app.out.essential(format!(
             "Starting a full upgrade; the table shows the {} currently cached as upgradable:",
             count_label(packages.len(), "available update", "available updates")
         ));
@@ -917,8 +961,8 @@ fn describe_selection(
         }
     }
     if !packages.is_empty() {
-        app.out.info(picker::selection_table(packages));
-        app.out.info("");
+        app.out.essential(picker::selection_table(packages));
+        app.out.essential("");
     }
 }
 
@@ -933,7 +977,8 @@ fn finish_dry_run(
     for plan in plans {
         let argv = sudo::final_argv(&app.config, plan);
         let rendered = render_argv(&argv);
-        app.out.info(format!("==> {}\n$ {}", plan.label, rendered));
+        app.out
+            .essential(format!("==> {}\n$ {}", plan.label, rendered));
         commands.push(
             JsonCommand::new(plan.backend.as_str(), &plan.label, rendered, true, None).planned(),
         );

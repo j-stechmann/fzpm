@@ -568,10 +568,8 @@ pub fn parse_updates(text: &str) -> Vec<Package> {
             None => (first, "apt"),
         };
         let from = line
-            .split('[')
-            .nth(1)
-            .and_then(|rest| rest.split(':').nth(1))
-            .map(|v| v.trim().trim_end_matches(']').to_string())
+            .split_once("from:")
+            .map(|(_, rest)| rest.trim().trim_end_matches(']').trim().to_string())
             .unwrap_or_default();
         let mut pkg = Package::new(BackendId::Apt, repo, "", name, new_version);
         pkg.status = Status::Upgrade { from: from.clone() };
@@ -580,4 +578,17 @@ pub fn parse_updates(text: &str) -> Vec<Package> {
         packages.insert(name.to_string(), pkg);
     }
     packages.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_rows_keep_epoch_versions() {
+        let packages = parse_updates("foo/stable 1:2.1 amd64 [upgradable from: 1:2.0-1]\n");
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].version, "1:2.1");
+        assert_eq!(packages[0].installed_version.as_deref(), Some("1:2.0-1"));
+    }
 }
