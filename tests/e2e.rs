@@ -5782,6 +5782,28 @@ exit 0
         stderr(&runtime_ref)
     );
 
+    let runtime_install = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "install",
+            "runtime/org.example.App/x86_64/stable",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        runtime_install.status.code(),
+        Some(2),
+        "{}",
+        stderr(&runtime_install)
+    );
+    assert!(
+        stderr(&runtime_install).contains("cannot manage runtime refs"),
+        "{}",
+        stderr(&runtime_install)
+    );
+
     let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
     assert_success(&updates);
     let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
@@ -6234,4 +6256,39 @@ fn scratch_creation_marks_the_cache_root_for_clearing() {
     let cleared = env.run(&["--json", "cache", "clear"]);
     assert_success(&cleared);
     assert!(!env.cache.join("v11").exists(), "{}", stdout(&cleared));
+}
+
+#[test]
+fn flatpak_multi_remote_search_result_is_not_passed_as_one_remote() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-multi-remote",
+        r#"#!/bin/sh
+case "$1" in
+  remote-ls) printf 'org.example.App\tExample\t\tflathub\tstable\tx86_64\n' ;;
+  search) printf 'org.example.App\tExample\t1.5\tstable\tflathub,flathub-beta\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &envs,
+    );
+    assert_success(&refreshed);
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "install", "flatpak:org.example.App"],
+        &envs,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        !text.contains("flathub,flathub-beta")
+            && text.contains("install -y --noninteractive org.example.App"),
+        "multiple remotes must be left for Flatpak to resolve:\n{text}"
+    );
 }

@@ -132,7 +132,19 @@ fn resolve_flatpak(app: &App, packages: &mut [Package]) {
             let fields: Vec<&str> = line.split('\t').collect();
             if fields.len() >= 5 && fields[0] == pkg.name {
                 pkg.version = fields[2].to_string();
-                pkg.repo = fields[4].to_string();
+                // flatpak search returns all remotes comma-joined; a remote
+                // argument must be exactly one name. Let Flatpak resolve when
+                // more than one remote carries the app.
+                let remotes: Vec<&str> = fields[4]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|remote| !remote.is_empty())
+                    .collect();
+                pkg.repo = if remotes.len() == 1 {
+                    remotes[0].to_string()
+                } else {
+                    String::new()
+                };
                 break;
             }
         }

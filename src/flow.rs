@@ -609,7 +609,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     for request in &requested {
         if is_runtime_ref(&request.name) {
             return Err(AppError::usage(format!(
-                "'{}' is a Flatpak runtime ref; fzpm lists applications only and cannot update or remove runtimes by ref",
+                "'{}' is a Flatpak runtime ref; fzpm cannot manage runtime refs because it lists applications only",
                 request.name
             )));
         }
