@@ -1295,9 +1295,9 @@ exit 0
     assert_success(&install);
     let log = env.log_contents();
     assert!(
-        log.contains("flatpak install -y --noninteractive --system flathub org.example.App")
-            || log.contains("flatpak install -y --noninteractive --system org.example.App"),
-        "log:\n{log}"
+        log.contains("flatpak install -y --noninteractive org.example.App")
+            && !log.contains("--system"),
+        "available rows must let Flatpak choose the installation:\n{log}"
     );
 
     let installed = run(&["cache", "refresh", "--mode", "installed", "--json"], &[]);

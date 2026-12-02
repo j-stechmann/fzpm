@@ -1072,14 +1072,12 @@ fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;
     }
-    path.join("pacman-sync").is_dir()
-        || Mode::all().iter().any(|mode| {
-            let dir = path.join(mode.name());
-            mode_meta_is_valid(&dir.join("meta.json"), mode)
-                || index_looks_like_fzpm(&dir.join("index.tsv"))
-                || records_look_like_fzpm(&dir.join("records"))
-        })
-        || root_meta_is_valid(&path.join("meta.json"))
+    Mode::all().iter().any(|mode| {
+        let dir = path.join(mode.name());
+        mode_meta_is_valid(&dir.join("meta.json"), mode)
+            || index_looks_like_fzpm(&dir.join("index.tsv"))
+            || records_look_like_fzpm(&dir.join("records"))
+    })
 }
 
 fn index_looks_like_fzpm(path: &Path) -> bool {
@@ -1142,22 +1140,17 @@ fn mode_meta_is_valid(path: &Path, mode: &Mode) -> bool {
             .get("mode")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|value| value == mode.name())
-}
-
-fn root_meta_is_valid(path: &Path) -> bool {
-    let Ok(data) = fs::read(path) else {
-        return false;
-    };
-    let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&data) else {
-        return false;
-    };
-    meta.get("version")
-        .and_then(serde_json::Value::as_u64)
-        .is_some()
+        && meta.get("updated_at").is_some()
         && meta
-            .get("mode")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|mode| Mode::all().iter().any(|known| known.name() == mode))
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .is_some()
+        && meta
+            .get("generation")
+            .is_some_and(serde_json::Value::is_string)
+        && meta
+            .get("backends")
+            .is_some_and(serde_json::Value::is_array)
 }
 
 #[cfg(test)]

@@ -188,11 +188,12 @@ pub fn search(
             .then_with(|| a.repo.cmp(&b.repo))
     });
     let mut packages: Vec<Package> = matches.into_iter().map(|(pkg, _)| pkg).collect();
+    let matched = packages.len();
     if let Some(limit) = limit {
         packages.truncate(limit);
     }
     print_packages(app, &packages, "result", "results")?;
-    Ok(if packages.is_empty() { 1 } else { 0 })
+    Ok(if matched == 0 { 1 } else { 0 })
 }
 
 fn print_packages(app: &App, packages: &[Package], noun: &str, plural: &str) -> Result<()> {
@@ -262,9 +263,13 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
         metadata_stale.insert(mode.name().to_string(), metadata_was_stale);
         total += counts.total;
     }
+    let failure =
+        (!any_backend_succeeded).then(|| "no enabled backend refreshed successfully".to_string());
     if app.opts.json {
         #[derive(Serialize)]
         struct CacheSummary {
+            success: bool,
+            error: Option<String>,
             modes: BTreeMap<String, usize>,
             total: usize,
             /// Rows listed by the backends that actually ran. This is not a
@@ -274,6 +279,8 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             metadata_stale: BTreeMap<String, bool>,
         }
         app.out.print_json(&CacheSummary {
+            success: failure.is_none(),
+            error: failure.clone(),
             modes: summary,
             total,
             refreshed,
@@ -281,8 +288,8 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             metadata_stale,
         })?;
     }
-    if !any_backend_succeeded {
-        app.out.error("no enabled backend refreshed successfully");
+    if let Some(failure) = failure {
+        app.out.error(failure);
         return Ok(1);
     }
     Ok(0)

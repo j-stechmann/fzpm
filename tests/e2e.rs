@@ -322,6 +322,8 @@ fn cache_info_clear_and_refresh_modes() {
     fs::write(env.cache.join("v1/available/data"), b"unrelated").unwrap();
     fs::create_dir_all(env.cache.join("v7/pacman-sync")).unwrap();
     fs::write(env.cache.join("v7/pacman-sync/fresh"), b"ok").unwrap();
+    fs::write(env.cache.join("v7/.fzpm-cache"), b"fzpm\n").unwrap();
+    fs::create_dir_all(env.cache.join("v3/pacman-sync")).unwrap();
     fs::create_dir_all(env.cache.join("v6/available")).unwrap();
     fs::write(
         env.cache.join("v6/available/index.tsv"),
@@ -547,8 +549,16 @@ fn failing_backend_is_reported_and_cached_without_data() {
 
     let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
     assert_eq!(refreshed.status.code(), Some(1), "{}", stderr(&refreshed));
-    assert_eq!(json_array(&refreshed)["total"], 0);
-    assert_eq!(json_array(&refreshed)["stale"]["available"], true);
+    let summary = json_array(&refreshed);
+    assert_eq!(summary["success"], false, "{summary}");
+    assert!(
+        summary["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("no enabled backend")),
+        "{summary}"
+    );
+    assert_eq!(summary["total"], 0);
+    assert_eq!(summary["stale"]["available"], true);
     assert!(
         stderr(&refreshed).contains("pacman -Slq failed"),
         "stderr:\n{}",
@@ -2401,6 +2411,26 @@ exit 0
             .contains("flatpak uninstall -y --noninteractive --user org.example.App"),
         "{}",
         env.log_contents()
+    );
+
+    // A full ref may be installed with no pending update. It must resolve the
+    // installed user scope rather than inventing a system target.
+    env.clear_log();
+    let installed_ref = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "update",
+            "flatpak:org.example.App/x86_64/stable",
+        ],
+        &envs,
+    );
+    assert_success(&installed_ref);
+    assert!(
+        stdout(&installed_ref).contains("--user org.example.App/x86_64/stable"),
+        "{}",
+        stdout(&installed_ref)
     );
 
     let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
@@ -4617,6 +4647,10 @@ exit 0
     let text = stdout(&dry);
     assert!(text.contains("1.5"), "{text}");
     assert!(text.contains("flatpak/flathub"), "{text}");
+    assert!(
+        !text.contains("--system") && !text.contains("--user"),
+        "an available row has no installation scope; Flatpak must choose:\n{text}"
+    );
 }
 
 #[test]
@@ -5721,9 +5755,31 @@ exit 0
         stderr(&install_ref)
     );
     assert!(
-        stderr(&install_ref).contains("flatpak install accepts a bare app ID"),
+        stderr(&install_ref).contains("fzpm resolves flatpak installs from a bare app ID"),
         "{}",
         stderr(&install_ref)
+    );
+
+    let runtime_ref = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "runtime/org.example.App/x86_64/stable",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        runtime_ref.status.code(),
+        Some(2),
+        "{}",
+        stderr(&runtime_ref)
+    );
+    assert!(
+        stderr(&runtime_ref).contains("Flatpak runtime ref"),
+        "{}",
+        stderr(&runtime_ref)
     );
 
     let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
@@ -5894,11 +5950,13 @@ exit 0
         &["--no-refresh", "--yes", "--dry-run", "remove", "x86_64"],
         &envs,
     );
-    assert_success(&output);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     assert!(
-        !stdout(&output).contains("org.example.App"),
-        "an architecture name must not resolve to a Flatpak app:\n{}",
-        stdout(&output)
+        !stderr(&output).contains("org.example.App")
+            && !stdout(&output).contains("org.example.App"),
+        "an architecture name must not resolve to a Flatpak app:\n{}{}",
+        stdout(&output),
+        stderr(&output)
     );
 }
 
@@ -6123,5 +6181,20 @@ fn failed_refresh_does_not_launder_corrupt_rows() {
     assert!(
         text.contains("-- foo") && !text.contains("boo"),
         "a failed refresh must not re-sign corrupt rows:\n{text}"
+    );
+}
+
+#[test]
+fn search_limit_zero_does_not_report_a_miss() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let output = env.run(&["--no-refresh", "search", "foo", "--limit", "0", "--json"]);
+    assert_success(&output);
+    assert!(
+        json_array(&output).as_array().unwrap().is_empty(),
+        "{}",
+        stdout(&output)
     );
 }

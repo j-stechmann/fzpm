@@ -16,7 +16,7 @@ use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::error::{AppError, Result};
 use crate::model::{BackendId, BackendStat, Package};
-use crate::util::{command_exists, env_flag, run_capture};
+use crate::util::{command_exists, env_flag, run_capture_env};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -611,8 +611,16 @@ pub fn synthetic_package(backend: BackendId, name: &str, action: Action) -> Pack
 /// Run `program` and return its stdout, or a message that names the failed
 /// command and includes the manager's stderr.
 pub(crate) fn run_text(program: &str, args: &[&str]) -> std::result::Result<String, String> {
+    run_text_env(program, args, &[])
+}
+
+pub(crate) fn run_text_env(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, String)],
+) -> std::result::Result<String, String> {
     let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    let output = run_capture(program, &owned).map_err(|e| e.to_string())?;
+    let output = run_capture_env(program, &owned, envs).map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(command_failure(
             program,

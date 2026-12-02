@@ -149,22 +149,11 @@ impl Drop for PickerCleanup {
     }
 }
 
-pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
-    let cached_all = match cache::load_index_coherent(options.mode) {
-        Some(index) => index,
-        None if options.refresh => {
-            // The background refresh will replace this empty list with a
-            // coherent snapshot.
-            Vec::new()
-        }
-        None => {
-            return Err(AppError::new(format!(
-                "the {} cache is incomplete and cannot be refreshed in this mode; run `fzpm cache refresh --mode {}` first",
-                options.mode.name(),
-                options.mode.name()
-            )));
-        }
-    };
+pub fn pick(
+    manager: &Manager,
+    options: &PickerOptions,
+    cached_all: &[cache::IndexEntry],
+) -> Result<PickOutcome> {
     // An explicit `--backend`/FZPM_BACKENDS filter must hide disabled rows
     // here as well as in the preview and action; otherwise selecting one
     // looks like a no-op action. Keep the unfiltered rows for the refresh

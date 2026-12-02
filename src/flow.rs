@@ -295,20 +295,45 @@ fn stale_view_details(app: &App, mode: Mode) -> String {
     }
 }
 
+struct PreparedPicker {
+    refreshed: bool,
+    index: Vec<cache::IndexEntry>,
+}
+
+fn visible_index_from(
+    snapshot: Option<Vec<cache::IndexEntry>>,
+    manager: &crate::backend::Manager,
+) -> Vec<cache::IndexEntry> {
+    snapshot
+        .map(|index| {
+            index
+                .into_iter()
+                .filter(|entry| manager.allows_key(&entry.key))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Make sure the picker has something to show, refreshing synchronously when
 /// the cache is missing or the enabled/available view would be empty.
 ///
-/// Returns true when a refresh actually ran.
-fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
-    let usable = cache_is_usable(app, mode);
-    let visible_empty = visible_index(app, mode).is_empty();
+/// The validated index is returned so the picker does not re-read and re-hash
+/// it immediately afterwards.
+fn prepare_picker_cache(app: &App, mode: Mode) -> Result<PreparedPicker> {
+    let loaded = cache::load_index_coherent(mode);
+    let mut index = visible_index_from(loaded.clone(), &app.manager);
+    let usable = loaded.is_some() && (!index.is_empty() || app.manager.cache_has_backends(mode));
+    let visible_empty = index.is_empty();
     // An empty view is rebuilt when it is stale, and the update view is rebuilt
     // even when its snapshot is fresh: the point of the update picker is to
     // discover new updates, and that may require the explicit sudo policy.
     let needs_refresh =
         !usable || (visible_empty && (mode == Mode::Updates || app.manager.is_stale(mode)));
     if !needs_refresh {
-        return Ok(false);
+        return Ok(PreparedPicker {
+            refreshed: false,
+            index,
+        });
     }
     if app.opts.dry_run {
         // A dry run must not execute package-manager queries or rewrite the
@@ -336,13 +361,19 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
                 "the cached update view is empty; --dry-run does not check for new updates (remove --dry-run to refresh)",
             );
         }
-        return Ok(false);
+        return Ok(PreparedPicker {
+            refreshed: false,
+            index,
+        });
     }
     if app.opts.no_refresh {
         if !usable {
             return Err(no_cache_error(app, mode));
         }
-        return Ok(false);
+        return Ok(PreparedPicker {
+            refreshed: false,
+            index,
+        });
     }
     let policy = if mode == Mode::Updates {
         refresh_policy_for(app, mode)
@@ -350,15 +381,19 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
         RefreshPolicy::Automatic
     };
     refresh_and_cache(app, mode, policy)?;
-    Ok(true)
+    index = visible_index_from(cache::load_index_coherent(mode), &app.manager);
+    Ok(PreparedPicker {
+        refreshed: true,
+        index,
+    })
 }
 
 /// Open the picker and turn its selection into packages.
 ///
 /// `Ok(None)` means the user cancelled or selected nothing.
 fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Package>>> {
-    let refreshed = prepare_picker_cache(app, mode)?;
-    if visible_index(app, mode).is_empty() {
+    let prepared = prepare_picker_cache(app, mode)?;
+    if prepared.index.is_empty() {
         // An empty view is only trustworthy when every enabled backend has a
         // current statistic. A failed or skipped refresh leaves the cache
         // stale, and claiming there is nothing to do would hide the backends
@@ -375,25 +410,23 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
     let options = PickerOptions {
         mode,
         show_all: mode == Mode::Updates,
-        refresh: !refreshed && !app.opts.no_refresh && !app.opts.dry_run,
+        refresh: !prepared.refreshed && !app.opts.no_refresh && !app.opts.dry_run,
         refresh_timeout: app.opts.refresh_timeout,
     };
-    let outcome = picker::pick(&app.manager, &options)?;
+    let outcome = picker::pick(&app.manager, &options, &prepared.index)?;
     for error in &outcome.errors {
         app.out.warn(error);
     }
-    if !visible_index(app, mode).is_empty() {
-        if app.manager.is_stale(mode) {
-            app.out.warn(format!(
-                "the {} cache is stale; the shown rows may be outdated and will be retried",
-                mode.name()
-            ));
-        } else if app.manager.metadata_is_stale(mode) {
-            app.out.warn(format!(
-                "the {} cache used metadata that was not refreshed successfully; the shown rows may be incomplete",
-                mode.name()
-            ));
-        }
+    if app.manager.is_stale(mode) {
+        app.out.warn(format!(
+            "the {} cache is stale; the shown rows may be outdated and will be retried",
+            mode.name()
+        ));
+    } else if app.manager.metadata_is_stale(mode) {
+        app.out.warn(format!(
+            "the {} cache used metadata that was not refreshed successfully; the shown rows may be incomplete",
+            mode.name()
+        ));
     }
     if options.refresh && !outcome.cache_written {
         app.out
@@ -573,6 +606,15 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         })
         .collect();
 
+    for request in &requested {
+        if is_runtime_ref(&request.name) {
+            return Err(AppError::usage(format!(
+                "'{}' is a Flatpak runtime ref; fzpm lists applications only and cannot update or remove runtimes by ref",
+                request.name
+            )));
+        }
+    }
+
     for name in names {
         if let Some((prefix, _)) = name.split_once(':')
             && let Some(id) = BackendId::parse_canonical(prefix)
@@ -694,10 +736,42 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 }
             }
         }
-        if request.backend.is_none()
-            && flatpak_ref_parts(&request.name).is_some()
-            && app.manager.allows(&BackendId::Flatpak)
+        if action == Action::Update
+            && let Some(snapshot) = cache::load_coherent(Mode::Installed)
         {
+            let installed_index: Vec<cache::IndexEntry> = snapshot
+                .index
+                .into_iter()
+                .filter(|entry| app.manager.allows_key(&entry.key))
+                .collect();
+            if let Some(pkg) = best_match(
+                Mode::Installed,
+                &installed_index,
+                &request.name,
+                request.backend.clone(),
+            )? && pkg.backend == BackendId::Flatpak
+            {
+                // The update snapshot only contains pending updates. A full
+                // ref or app ID from this installation still has a known
+                // scope, so plan against the installed row instead of
+                // inventing a system target.
+                resolved.push(pkg);
+                continue;
+            }
+        }
+        if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {
+            if !app.manager.config.allows(&BackendId::Flatpak) {
+                return Err(AppError::usage(format!(
+                    "'{}' is a Flatpak ref, but the flatpak backend is disabled by --backend/FZPM_BACKENDS; remove the filter or include flatpak",
+                    request.name
+                )));
+            }
+            if !app.manager.has(&BackendId::Flatpak) {
+                return Err(AppError::usage(format!(
+                    "'{}' is a Flatpak ref, but the flatpak backend is enabled and not available on this system",
+                    request.name
+                )));
+            }
             return Err(flatpak_ref_error(action, &request.name, mode));
         }
         let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
@@ -709,6 +783,13 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         };
         if backend == BackendId::Flatpak && flatpak_ref_parts(&request.name).is_some() {
             return Err(flatpak_ref_error(action, &request.name, mode));
+        }
+        if backend == BackendId::Flatpak && action != Action::Install {
+            return Err(AppError::usage(format!(
+                "flatpak package '{}' is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
+                request.name,
+                mode.name()
+            )));
         }
         app.out.warn(format!(
             "'{}' is not in the {} cache; passing it directly to {}",
@@ -754,6 +835,11 @@ fn key_matches_name(key: &str, name: &str) -> bool {
     key.rsplit(':').next() == Some(name)
 }
 
+fn is_runtime_ref(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
+    parts.len() == 4 && parts[0] == "runtime"
+}
+
 fn flatpak_ref_parts(name: &str) -> Option<(&str, &str, &str)> {
     let parts: Vec<&str> = name.split('/').collect();
     let (application, arch, branch) = match parts.as_slice() {
@@ -772,7 +858,7 @@ fn flatpak_ref_parts(name: &str) -> Option<(&str, &str, &str)> {
 fn flatpak_ref_error(action: Action, name: &str, mode: Mode) -> AppError {
     if action == Action::Install {
         AppError::usage(format!(
-            "flatpak install accepts a bare app ID, not the full ref '{name}'; install the app, then use the full ref for update/remove"
+            "fzpm resolves flatpak installs from a bare app ID; it cannot infer the installation scope for the full ref '{name}'. Install the app, then use the full ref for update/remove"
         ))
     } else {
         AppError::usage(format!(

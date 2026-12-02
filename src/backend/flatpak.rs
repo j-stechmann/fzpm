@@ -101,30 +101,31 @@ impl Flatpak {
     /// identified by field name rather than a version-dependent column order;
     /// refuse to guess if even that cannot identify the scope.
     fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
-        let output = super::run_text(&self.cfg.flatpak_cmd, &["list", "--columns=installation"])?;
-        let scopes = single_column_scopes(&output);
-        if !scopes.is_empty() && single_column_output_is_clean(&output) {
+        // Prefer JSON: it identifies the installation by field name and is
+        // not affected by localized headers or a data-dependent text layout.
+        if let Ok(json) = super::run_text(&self.cfg.flatpak_cmd, &["list", "--json"])
+            && !json.trim().is_empty()
+            && let Ok(Some(scopes)) = installation_scopes_from_json(&json)
+        {
             return Ok(scopes);
         }
+
+        let output = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &["list", "--columns=installation"],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )?;
         if output.trim().is_empty() {
             return Ok(Vec::new());
         }
-
-        // The implementation ignored `--columns`. Flatpak's default text
-        // layout is data-dependent (it can omit installation, arch or origin),
-        // so do not infer an installation from a field position.
-        let json = super::run_text(&self.cfg.flatpak_cmd, &["list", "--json"]).map_err(|err| {
-            format!(
-                "{err} (the listing did not honor --columns=installation and --json could not be read)"
-            )
-        })?;
-        if let Some(scopes) = installation_scopes_from_json(&json)? {
+        let scopes = single_column_scopes(&output);
+        if single_column_output_is_clean(&output) {
             return Ok(scopes);
         }
 
-        // A scoped listing omits the installation field. Probing only
-        // --user/--system would silently skip named installations, so refuse
-        // to build a "full" plan from incomplete evidence.
+        // The text layout is not understood and the JSON listing did not
+        // identify the installation. Probing only --user/--system would
+        // silently skip named installations, so fail closed.
         Err(format!(
             "{} list --columns=installation was ignored and its JSON listing does not identify the installation; cannot determine every installed scope (including named installations)",
             self.cfg.flatpak_cmd
@@ -491,7 +492,11 @@ pub fn installation_scopes_from_json(
     let mut scopes = Vec::new();
     let mut missing = false;
     for row in rows {
-        match row.get("installation").and_then(serde_json::Value::as_str) {
+        match row
+            .get("installation")
+            .or_else(|| row.get("installation_id"))
+            .and_then(serde_json::Value::as_str)
+        {
             Some(scope) if !scope.trim().is_empty() => {
                 let scope = scope.trim();
                 if !scopes.iter().any(|known| known == scope) {
@@ -669,8 +674,13 @@ impl Backend for Flatpak {
             return Ok(Vec::new());
         } else {
             for pkg in packages {
+                let scope = if action == Action::Install {
+                    pkg.scope.clone()
+                } else {
+                    scope_of(pkg).to_string()
+                };
                 groups
-                    .entry(scope_of(pkg).to_string())
+                    .entry(scope)
                     .or_default()
                     .push(flatpak_target(pkg, action));
             }
@@ -681,7 +691,12 @@ impl Backend for Flatpak {
             names.sort();
             names.dedup();
             let installation = installation_id(&scope);
-            let scope_flag = if installation == "user" {
+            let scope_flag = if installation.is_empty() {
+                // An available row does not identify an installation. Let
+                // Flatpak choose its configured default rather than inventing
+                // a system scope.
+                String::new()
+            } else if installation == "user" {
                 "--user".to_string()
             } else if installation == "system" {
                 "--system".to_string()
@@ -690,13 +705,18 @@ impl Backend for Flatpak {
                 // `system (<id>)` display string from `flatpak list`.
                 format!("--installation={installation}")
             };
+            let scope_label = if scope.is_empty() {
+                "default installation".to_string()
+            } else {
+                scope.clone()
+            };
             let (label, argv) = match action {
                 Action::Install => {
                     // Preserve origins where known; flatpak accepts a remote
                     // only when it is followed by refs.
                     let origins: HashSet<&str> = packages
                         .iter()
-                        .filter(|pkg| scope_of(pkg) == scope)
+                        .filter(|pkg| pkg.scope == scope)
                         .map(|pkg| pkg.repo.as_str())
                         .collect();
                     let mut argv = vec![
@@ -715,14 +735,14 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — install {} ({scope})",
+                            "flatpak — install {} ({scope_label})",
                             count_label(names.len(), "app", "apps")
                         ),
                         argv,
                     )
                 }
                 Action::Update if all => (
-                    format!("flatpak — update all applications and runtimes ({scope})"),
+                    format!("flatpak — update all applications and runtimes ({scope_label})"),
                     vec![
                         cmd.clone(),
                         "update".into(),
@@ -742,7 +762,7 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — update {} ({scope})",
+                            "flatpak — update {} ({scope_label})",
                             count_label(names.len(), "app", "apps")
                         ),
                         argv,
@@ -759,17 +779,20 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — remove {} ({scope})",
+                            "flatpak — remove {} ({scope_label})",
                             count_label(names.len(), "app", "apps")
                         ),
                         argv,
                     )
                 }
             };
+            let mut argv = argv;
+            argv.retain(|arg| !arg.is_empty());
             let mut plan = Plan::new(BackendId::Flatpak, label, argv);
-            // Flatpak only has one user installation; every other scope,
-            // including a named non-default installation, is system-wide.
-            if scope != "user" {
+            // Flatpak only has one user installation; every known non-user
+            // scope, including a named non-default installation, is
+            // system-wide. An unknown install scope is left to Flatpak.
+            if !scope.is_empty() && scope != "user" {
                 plan = plan.requiring_root();
             }
             plans.push(plan);
