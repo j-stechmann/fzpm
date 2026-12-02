@@ -2644,6 +2644,64 @@ fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
 }
 
 #[test]
+fn full_upgrade_warns_when_a_backend_was_not_refreshed() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.script(
+        "paru",
+        r#"#!/bin/sh
+case "$1" in
+  -Sl) echo "aur slow-aur 1.0" ;;
+  -Qua) echo "slow-aur 1.0 -> 1.1" ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_installed("slow-aur", "1.0-1", "AUR package");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let no_home = env.dir.path().join("no-home");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ("HOME", no_home.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&refreshed);
+
+    // Rebuild only pacman. The AUR rows stay in the shared cache, but their
+    // statistics are gone; re-enabling AUR must warn instead of silently
+    // omitting the preserved rows.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "updates",
+            "--json",
+        ],
+        &both,
+    );
+    assert_success(&filtered);
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &both);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("foo") && text.contains("Starting a full upgrade"),
+        "the table lost the successfully refreshed backend's row:\n{text}"
+    );
+    assert!(
+        stderr(&dry).contains("incomplete"),
+        "the action must warn when a visible backend has no current statistics:\n{}",
+        stderr(&dry)
+    );
+}
+
+#[test]
 fn pinned_name_for_an_unavailable_backend_is_rejected() {
     let env = TestEnv::new();
     env.pacman_script();

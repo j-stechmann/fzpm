@@ -300,7 +300,7 @@ fn update_cache_incomplete(app: &App) -> bool {
         meta.backends
             .iter()
             .find(|stat| stat.backend == id.as_str())
-            .is_some_and(|stat| stat.error.is_some())
+            .is_none_or(|stat| stat.error.is_some())
     })
 }
 
@@ -622,7 +622,7 @@ fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool
     }
     if all && update_cache_incomplete(app) {
         app.out.warn(
-            "The cached update list is incomplete because a backend refresh failed; the full upgrade refreshes metadata itself.",
+            "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
         );
     }
     if !packages.is_empty() {
