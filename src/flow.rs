@@ -252,10 +252,6 @@ fn print_cancelled(app: &App, action: Action) {
     app.out.info(message);
 }
 
-/// The cached update rows, used for the confirmation table of a full upgrade.
-///
-/// This never refreshes: `update --all` is about to run the manager's own
-/// sysupgrade, which syncs metadata as part of the transaction.
 /// A package name the user asked for, optionally pinned to a backend
 /// (`aur:foo`).
 struct RequestedName {
