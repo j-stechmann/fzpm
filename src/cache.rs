@@ -143,14 +143,19 @@ const ACTION_PREFIX: &str = ".action-";
 /// runs cannot be treated as current, even if the process is interrupted.
 pub struct ActionGuard {
     path: PathBuf,
+    _root_lock: RootLock,
 }
 
 impl ActionGuard {
     pub fn begin() -> Result<Self> {
+        let root_lock = RootLock::acquire(false);
         mark_cache_root()?;
         let path = root().join(format!("{ACTION_PREFIX}{}", std::process::id()));
         fs::write(&path, b"action\n")?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            _root_lock: root_lock,
+        })
     }
 }
 
@@ -358,7 +363,7 @@ pub fn bump_generation() -> Result<String> {
 
 /// Whether the raw snapshot token predates the current generation.
 ///
-/// This is deliberately independent of backend coverage: a successful action
+/// This is deliberately independent of backend coverage: an action that started a command
 /// invalidates rows from every backend, while a filtered refresh that preserved
 /// some backends does not make a *failed* backend's rows predate the action.
 /// [`crate::backend::Manager::is_stale`] adds the view-aware coverage rule on
@@ -538,7 +543,7 @@ fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
 
 /// Packages from the update cache used to plan a full upgrade.
 ///
-/// Stale rows predate a successful action and may name packages that are
+/// Stale rows predate an action that started a command and may name packages that are
 /// already gone. Callers that display them must first check the manager-aware
 /// freshness rule; the planner itself only uses rows from the backends it
 /// handles.
@@ -724,7 +729,7 @@ fn shard_for(key: &str) -> u64 {
 /// manifest so readers can reject a mixed snapshot.
 ///
 /// `generation` is the token observed when the refresh started. If a
-/// successful action bumps the generation while the refresh is in flight, the
+/// action that started a command bumps the generation while the refresh is in flight, the
 /// resulting snapshot is correctly treated as stale.
 pub fn write_cache_at(
     mode: Mode,

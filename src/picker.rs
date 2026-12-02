@@ -60,7 +60,7 @@ struct RefreshWriter {
     /// Whether the filtered initial list already shows the synthetic ALL row.
     all_initial: bool,
     do_refresh: bool,
-    /// The snapshot predates a successful action. This is intentionally not
+    /// The snapshot predates an action that started a command. This is intentionally not
     /// view-aware: incomplete coverage from another backend must not discard
     /// a failed backend's otherwise current rows.
     cache_generation_stale: bool,
@@ -487,7 +487,7 @@ fn write_refresh_stream(
         let mut packages: Vec<Package> = outcome.packages.values().cloned().collect();
         // Preserve the previous snapshot for backends that failed, so a
         // transient network problem does not wipe their cached data. Do not do
-        // that for a stale update cache: its rows predate a successful action
+        // that for a stale update cache: its rows predate an action that started a command
         // and would keep showing updates that are gone.
         let failed: HashSet<String> = outcome
             .stats
@@ -528,7 +528,7 @@ fn write_refresh_stream(
         // fresh snapshot (for example packages we just updated) would stay
         // visible forever. Replace fzf's input with the authoritative snapshot
         // when that happened. Only reload data built under the current
-        // generation: a successful action may have superseded it.
+        // generation: an action that started a command may have superseded it.
         let lines = cache::snapshot_lines(&visible, context.show_all);
         let fresh: HashSet<&str> = lines.iter().map(String::as_str).collect();
         let shown: HashSet<&str> = displayed.iter().map(String::as_str).collect();

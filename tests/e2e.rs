@@ -6635,3 +6635,42 @@ exit 0
         "a missing index must fail closed instead of using pacman:\n{text}"
     );
 }
+
+#[test]
+fn flatpak_json_queries_force_a_c_locale() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-locale",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --app --json "*)
+        if [ "${LC_ALL:-}" = C ] && [ "${LANG:-}" = C ]; then
+          printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]'
+        else
+          printf '[{"anwendungskennung":"org.example.App","name":"Example","version":"1.0","ursprung":"flathub","installation":"user","zweig":"stable","architektur":"x86_64"}]'
+        fi
+        ;;
+      *" --columns=installation "*)
+        printf 'user\n'
+        ;;
+      *)
+        exit 1
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let output = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+    assert_eq!(json_array(&output)["total"], 1, "{}", stdout(&output));
+}

@@ -106,7 +106,12 @@ fn print_installed_flatpak(pkg: &Package) {
     } else {
         &pkg.scope
     };
-    crate::outln!("Name            : {}", pkg.name);
+    if let Some((name, _)) = pkg.description.split_once(" · ")
+        && !name.is_empty()
+        && name != pkg.name
+    {
+        crate::outln!("Name            : {name}");
+    }
     crate::outln!("Application ID  : {}", pkg.name);
     crate::outln!("Version         : {}", pkg.version);
     crate::outln!("Origin          : {}", pkg.repo);

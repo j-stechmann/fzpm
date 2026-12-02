@@ -510,7 +510,7 @@ struct UpdateCacheNotice {
 
 /// Cached update rows limited to the backends the current invocation allows.
 ///
-/// A generation mismatch means a successful action superseded the whole
+/// A generation mismatch means an action that started a command superseded the whole
 /// snapshot, so none of its rows are shown. A failed backend is different: its
 /// error statistic makes the view stale for retrying, but rows from the
 /// backends that did refresh successfully are still useful. The notice tells
@@ -584,20 +584,17 @@ struct RequestedName {
     name: String,
 }
 
-fn ownership_evidence_invalid(mode: Mode) -> bool {
-    let mut modes = vec![mode];
-    if mode != Mode::Installed {
-        modes.push(Mode::Installed);
-    }
-    if mode != Mode::Available {
-        modes.push(Mode::Available);
-    }
-    if mode != Mode::Updates {
-        modes.push(Mode::Updates);
-    }
+fn ownership_evidence_invalid(action: Action) -> Vec<Mode> {
+    let modes: &[Mode] = match action {
+        Action::Remove => &[Mode::Installed],
+        Action::Update => &[Mode::Updates, Mode::Installed],
+        Action::Install => &[Mode::Available, Mode::Installed],
+    };
     modes
-        .into_iter()
-        .any(|mode| cache::has_cache_data(mode) && !cache::is_coherent(mode))
+        .iter()
+        .copied()
+        .filter(|mode| cache::has_cache_data(*mode) && !cache::is_coherent(*mode))
+        .collect()
 }
 
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
@@ -668,11 +665,13 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // (available or updates) does not contain the name.
         full_index.extend(cache::load_index(Mode::Installed));
     }
-    if mode != Mode::Available {
-        // The available view also knows about installed apps, so use it as
-        // ownership evidence when the installed cache could not be rebuilt.
-        full_index.extend(cache::load_index(Mode::Available));
-    }
+    let available_evidence = if mode != Mode::Available {
+        // Available rows are ownership evidence only when they describe an
+        // installed app; otherwise they merely say the package is available.
+        cache::load_index(Mode::Available)
+    } else {
+        Vec::new()
+    };
     if mode != Mode::Updates {
         // Pending updates also prove the package is installed and carry its
         // Flatpak scope/ref.
@@ -727,9 +726,21 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         if request.backend.is_none() {
             let mut disabled = None;
             let mut unavailable = None;
-            for entry in &full_index {
+            let evidence = full_index
+                .iter()
+                .map(|entry| (entry, false))
+                .chain(available_evidence.iter().map(|entry| (entry, true)));
+            for (entry, require_installed) in evidence {
                 if !key_matches_name(&entry.key, &request.name) {
                     continue;
+                }
+                if require_installed {
+                    let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
+                        continue;
+                    };
+                    if !pkg.is_installed() {
+                        continue;
+                    }
                 }
                 let Some(id) = entry
                     .key
@@ -788,12 +799,16 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 continue;
             }
         }
-        if allowed_owner.is_none() && request.backend.is_none() && ownership_evidence_invalid(mode)
-        {
+        let invalid_modes = ownership_evidence_invalid(action);
+        if allowed_owner.is_none() && request.backend.is_none() && !invalid_modes.is_empty() {
+            let names = invalid_modes
+                .iter()
+                .map(Mode::name)
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(AppError::usage(format!(
                 "the {} cache is incomplete and cannot identify the owner of '{}'; run `fzpm cache refresh` first",
-                mode.name(),
-                request.name
+                names, request.name
             )));
         }
         if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {
@@ -1080,7 +1095,15 @@ fn run_action(
     // Invalidate before and after: a refresh overlapping the action must not be
     // treated as current, and an interrupted transaction must not leave the
     // cache claiming to be current.
-    let _action = cache::ActionGuard::begin()?;
+    let _action = match cache::ActionGuard::begin() {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            app.out.warn(format!(
+                "could not mark the cache action in progress: {err}; continuing, but concurrent refreshes may need a manual cache refresh"
+            ));
+            None
+        }
+    };
     mark_cache_stale(app);
     let result = execute_all(app, &plans);
     mark_cache_stale(app);
@@ -1244,7 +1267,7 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
     Ok((records, true, None))
 }
 
-/// Any executed plan may have changed what the package managers report. Bump
+/// Any attempted plan may have changed what the package managers report. Bump
 /// the generation so every cached mode is treated as stale; the next picker
 /// still opens instantly from it, then replaces its list with the fresh
 /// snapshot, while non-interactive commands rebuild it up front.

@@ -242,7 +242,7 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
         }
         if is_stale {
             app.out.warn(format!(
-                "the {} cache is stale because it predates a successful action or at least one backend did not refresh successfully; later list/search/picker runs will retry it",
+                "the {} cache is stale because it predates an action that started a command or at least one backend did not refresh successfully; later list/search/picker runs will retry it",
                 mode.name()
             ));
         }

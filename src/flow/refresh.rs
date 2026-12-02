@@ -44,7 +44,7 @@ pub(super) fn refresh_and_cache(
             "a cache refresh cannot run under --dry-run; remove --dry-run to rebuild the cache",
         ));
     }
-    // Record the generation this refresh observed. If a successful action
+    // Record the generation this refresh observed. If an action that started a command
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.
     let generation = cache::generation();
@@ -103,7 +103,7 @@ pub(super) fn refresh_and_cache(
         .filter(|pkg| fresh_backends.contains(pkg.backend.as_str()))
         .count();
     // Match the picker writer: keep rows from a failed backend unless the
-    // whole snapshot predates a successful action. A view that is merely
+    // whole snapshot predates an action that started a command. A view that is merely
     // incomplete because another backend was preserved is not a generation
     // change and must not erase this backend's rows.
     let keep_failed = !failed.is_empty() && !(generation_stale && mode == Mode::Updates);
