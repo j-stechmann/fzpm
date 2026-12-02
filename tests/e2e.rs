@@ -711,6 +711,17 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     assert!(stdout(&unknown).contains("Package details are not available yet."));
     assert!(stdout(&unknown).contains("Key: pacman:::does-not-exist"));
 
+    let disabled = env.run_with_env(
+        &["__preview", "pacman:::foo"],
+        &[("FZPM_BACKENDS", "flatpak")],
+    );
+    assert_success(&disabled);
+    assert!(
+        stdout(&disabled).contains("hidden because the pacman backend is disabled"),
+        "{}",
+        stdout(&disabled)
+    );
+
     // Force the AUR helper lookup to fail with an empty PATH. (The host may
     // have paru installed, so /usr/bin would still be found.)
     let empty_bin = env.dir.path().join("empty-bin");
