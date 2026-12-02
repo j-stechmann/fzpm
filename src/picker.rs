@@ -295,7 +295,7 @@ fn picker_command(
     // The preview is a new `fzpm __preview` process, so it only sees the
     // enabled backends through the environment. Forward an explicit
     // `--backend`/`FZPM_BACKENDS` filter so the ALL card cannot advertise a
-    // manager the picker and action excluded.
+    // manager the action excluded.
     if let Some(enabled) = &manager.config.enabled {
         let value = enabled
             .iter()

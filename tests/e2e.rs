@@ -666,6 +666,19 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     );
     assert!(!both_text.contains("flatpak"), "{both_text}");
 
+    let filtered = env.run_with_env(&["--backend", "pacman", "__preview", "__all__"], &both);
+    assert_success(&filtered);
+    assert!(
+        stdout(&filtered).contains("pacman -Syu --noconfirm"),
+        "{}",
+        stdout(&filtered)
+    );
+    assert!(
+        !stdout(&filtered).contains("paru"),
+        "the explicit backend filter must also apply to a direct preview:\n{}",
+        stdout(&filtered)
+    );
+
     let none = env.run_with_env(&["__preview", "__all__"], &[("FZPM_BACKENDS", "")]);
     assert_success(&none);
     assert!(
@@ -1296,8 +1309,8 @@ exit 0
     let all_card = env.run_with_env(&["__preview", "__all__"], &envs);
     assert_success(&all_card);
     assert!(
-        stdout(&all_card).contains("flatpak update -y --noninteractive"),
-        "{}",
+        stdout(&all_card).contains("flatpak update -y --noninteractive --user"),
+        "the card must show the scope the plan will use:\n{}",
         stdout(&all_card)
     );
     assert!(
@@ -1305,6 +1318,32 @@ exit 0
         "the flatpak ALL card must not advertise pacman:\n{}",
         stdout(&all_card)
     );
+
+    // A detected flatpak with no installed applications produces no plan, so
+    // the card must not advertise an update command either.
+    let empty_flatpak = env.script(
+        "flatpak-empty",
+        "#!/bin/sh\ncase \"$1\" in list|remote-ls) exit 0 ;; esac\nexit 0\n",
+    );
+    let empty_card = env.run_with_env(
+        &["__preview", "__all__"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", empty_flatpak.to_str().unwrap()),
+        ],
+    );
+    assert_success(&empty_card);
+    assert!(
+        stdout(&empty_card).contains("No upgrade commands are needed"),
+        "{}",
+        stdout(&empty_card)
+    );
+    assert!(
+        !stdout(&empty_card).contains("flatpak update"),
+        "{}",
+        stdout(&empty_card)
+    );
+
     let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &envs);
     assert_success(&list);
     let json = json_array(&list);

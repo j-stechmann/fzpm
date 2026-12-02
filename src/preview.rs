@@ -2,7 +2,7 @@
 
 use std::process::Output;
 
-use crate::backend::{Config, Manager};
+use crate::backend::{Action, Config, Manager, Plan};
 use crate::cache;
 use crate::model::{BackendId, Package};
 use crate::util::run_capture;
@@ -103,41 +103,22 @@ fn print_all_card(cfg: &Config) {
     crate::outln!("Selects every package that currently has an update available.");
     crate::outln!();
     let manager = Manager::detect(cfg.clone());
-    // Keep this in step with `Manager::plans(Action::Update, _, all)`: an
-    // available AUR helper performs the combined repository + AUR sysupgrade,
-    // so pacman is deliberately not run a second time in that case.
-    let aur_available = manager.has(&BackendId::Aur);
-    let mut commands: Vec<(String, String)> = Vec::new();
-    for id in manager.ids() {
-        if id == BackendId::Pacman && aur_available {
-            continue;
+    // The card is a rendering of the exact full-upgrade plans, so it cannot
+    // drift from what the action will run (AUR/pacman de-duplication, empty
+    // Flatpak installations and per-scope arguments included).
+    let plans = match manager.plans(Action::Update, &[], true) {
+        Ok(plans) => plans,
+        Err(err) => {
+            crate::outln!("Could not build the upgrade plan: {err}");
+            return;
         }
-        match id {
-            BackendId::Pacman => {
-                commands.push((cfg.pacman_cmd.clone(), "-Syu --noconfirm".to_string()))
-            }
-            BackendId::Aur => commands.push((
-                cfg.aur_helper_name()
-                    .unwrap_or_else(|| "aur helper".to_string()),
-                "-Syu --sudoloop --noconfirm   (repos + AUR)".to_string(),
-            )),
-            BackendId::Flatpak => commands.push((
-                cfg.flatpak_cmd.clone(),
-                "update -y --noninteractive".to_string(),
-            )),
-            BackendId::Apt => {
-                let apt = cfg.apt_get.clone();
-                commands.push((apt.clone(), format!("update && {apt} upgrade -y")));
-            }
-            BackendId::Dnf => {
-                commands.push((cfg.dnf_cmd.clone(), "-y --refresh upgrade".to_string()))
-            }
-            BackendId::Custom(name) => commands.push((name, "(custom backend)".to_string())),
-        }
-    }
-    if commands.is_empty() {
+    };
+    if manager.ids().is_empty() {
         crate::outln!("No supported package manager backend was detected.");
+    } else if plans.is_empty() {
+        crate::outln!("No upgrade commands are needed for the detected backends.");
     } else {
+        let aur_available = manager.has(&BackendId::Aur);
         if aur_available && manager.has(&BackendId::Pacman) {
             crate::outln!(
                 "The AUR helper upgrades repositories and AUR packages without further prompts:"
@@ -146,6 +127,7 @@ fn print_all_card(cfg: &Config) {
             crate::outln!("Each detected backend is asked to upgrade without further prompts:");
         }
         crate::outln!();
+        let commands: Vec<(String, String)> = plans.iter().map(plan_command).collect();
         let width = commands
             .iter()
             .map(|(program, _)| program.len())
@@ -157,4 +139,21 @@ fn print_all_card(cfg: &Config) {
     }
     crate::outln!();
     crate::outln!("The package list is updated live while caches refresh.");
+}
+
+/// Render one plan as a compact `program args` line for the ALL card.
+fn plan_command(plan: &Plan) -> (String, String) {
+    let mut argv = plan.argv.iter();
+    let program = argv
+        .next()
+        .map(|value| {
+            std::path::Path::new(value)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(value)
+                .to_string()
+        })
+        .unwrap_or_default();
+    let args = argv.cloned().collect::<Vec<_>>().join(" ");
+    (program, args)
 }

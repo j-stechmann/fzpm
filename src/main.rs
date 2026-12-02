@@ -44,10 +44,11 @@ fn report_error(err: &AppError) -> i32 {
 }
 
 fn run(cli: Cli) -> Result<i32> {
-    // The internal preview command must not be affected by global option
-    // parsing surprises; it only needs the runtime configuration.
+    // The internal preview command bypasses the normal picker setup; it only
+    // needs the runtime configuration plus any explicit backend filter.
     if let Cmd::Preview { key } = &cli.command {
-        let config = Config::from_env();
+        let mut config = Config::from_env();
+        apply_backend_filter(&cli.backend, &mut config)?;
         return match preview::render(&config, key) {
             Ok(()) => Ok(0),
             Err(err) => {
