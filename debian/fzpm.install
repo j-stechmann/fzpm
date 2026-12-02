@@ -1,0 +1,6 @@
+usr/bin/fzpm
+usr/bin/fzpm-launch
+usr/share/applications/fzpm-install.desktop
+usr/share/applications/fzpm-update.desktop
+usr/share/applications/fzpm-remove.desktop
+usr/share/icons/hicolor/512x512/apps/fzpm.png
