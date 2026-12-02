@@ -82,7 +82,7 @@ pub fn install(app: &App, names: Vec<String>) -> Result<i32> {
         }
         resolved
     };
-    run_action(app, action, packages, false)
+    run_action(app, action, packages, false, None)
 }
 
 pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
@@ -99,7 +99,8 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         }
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
-        return run_action(app, action, visible_cached_updates(app), true);
+        let UpdateCacheState { packages, notice } = update_cache_state(app);
+        return run_action(app, action, packages, true, Some(notice));
     }
 
     if names.is_empty() {
@@ -109,9 +110,10 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 if all {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
-                    return run_action(app, action, visible_cached_updates(app), true);
+                    let UpdateCacheState { packages, notice } = update_cache_state(app);
+                    return run_action(app, action, packages, true, Some(notice));
                 }
-                run_action(app, action, packages, false)
+                run_action(app, action, packages, false, None)
             }
             None => Ok(130),
         }
@@ -121,7 +123,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
             app.out.info("No matching updates found. Nothing to do.");
             return Ok(0);
         }
-        run_action(app, action, resolved, false)
+        run_action(app, action, resolved, false, None)
     }
 }
 
@@ -141,7 +143,7 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
         }
         resolved
     };
-    run_action(app, action, packages, false)
+    run_action(app, action, packages, false, None)
 }
 
 /// Whether a mode has a cache that can answer for the backends this invocation
@@ -285,51 +287,66 @@ fn print_cancelled(app: &App, action: Action) {
     app.out.info(message);
 }
 
+/// A single read of the update cache used for both the full-upgrade table and
+/// its warnings.
+///
+/// Loading the metadata once keeps the displayed rows, the "stale" warning and
+/// the "incomplete" warning describing the same snapshot even if another
+/// process refreshes the cache concurrently.
+struct UpdateCacheState {
+    packages: Vec<Package>,
+    notice: UpdateCacheNotice,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct UpdateCacheNotice {
+    /// A later action invalidated the cached rows, so they are hidden.
+    stale: bool,
+    /// An enabled backend has no current error-free statistic.
+    incomplete: bool,
+}
+
 /// Cached update rows limited to the backends the current invocation allows.
 ///
 /// A generation mismatch means a successful action superseded the whole
 /// snapshot, so none of its rows are shown. A failed backend is different: its
 /// error statistic makes the view stale for retrying, but rows from the
-/// backends that did refresh successfully are still useful. The caller warns
-/// that the list is incomplete.
-fn visible_cached_updates(app: &App) -> Vec<Package> {
+/// backends that did refresh successfully are still useful. The notice tells
+/// the caller which warning to print.
+fn update_cache_state(app: &App) -> UpdateCacheState {
     let Some(meta) = cache::load_meta(Mode::Updates) else {
-        return Vec::new();
+        return UpdateCacheState {
+            packages: Vec::new(),
+            notice: UpdateCacheNotice::default(),
+        };
     };
-    if meta.generation != cache::generation() {
-        return Vec::new();
-    }
+    // A snapshot with no rows has nothing to hide, so a generation mismatch
+    // alone does not warn.
+    let stale = meta.count > 0 && meta.generation != cache::generation();
     let fresh: HashSet<&str> = meta
         .backends
         .iter()
         .filter(|stat| stat.is_fresh())
         .map(|stat| stat.backend.as_str())
         .collect();
-    cache::cached_updates()
-        .into_iter()
-        .filter(|pkg| app.manager.allows(&pkg.backend) && fresh.contains(pkg.backend.as_str()))
-        .collect()
-}
-
-/// Whether a backend in the current update view failed its last refresh.
-fn update_cache_incomplete(app: &App) -> bool {
-    let Some(meta) = cache::load_meta(Mode::Updates) else {
-        return false;
-    };
-    app.manager.ids().iter().any(|id| {
+    let incomplete = app.manager.ids().iter().any(|id| {
         meta.backends
             .iter()
             .find(|stat| stat.backend == id.as_str())
             .is_none_or(|stat| !stat.is_fresh())
-    })
-}
-
-/// Whether the cached update rows were hidden because an action changed the
-/// system after they were written. A snapshot with no rows has nothing to
-/// hide, so it does not warn.
-fn cached_update_generation_is_stale() -> bool {
-    cache::load_meta(Mode::Updates)
-        .is_some_and(|meta| meta.count > 0 && meta.generation != cache::generation())
+    });
+    let packages = if stale {
+        Vec::new()
+    } else {
+        cache::cached_updates()
+            .into_iter()
+            .filter(|pkg| app.manager.allows(&pkg.backend) && fresh.contains(pkg.backend.as_str()))
+            .collect()
+    };
+    UpdateCacheState {
+        packages,
+        notice: UpdateCacheNotice { stale, incomplete },
+    }
 }
 
 /// Cache index rows limited to the backends the current invocation handles.
@@ -564,7 +581,13 @@ fn best_match(
     candidates.into_iter().next()
 }
 
-fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) -> Result<i32> {
+fn run_action(
+    app: &App,
+    action: Action,
+    mut packages: Vec<Package>,
+    all: bool,
+    update_notice: Option<UpdateCacheNotice>,
+) -> Result<i32> {
     if packages.is_empty() && !all {
         // The update picker reports an empty view through this path; keep the
         // message specific instead of adding a second "Nothing to do." line.
@@ -593,7 +616,7 @@ fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) 
         );
     }
     let plans = app.manager.plans(action, &packages, all)?;
-    describe_selection(app, action, &packages, all);
+    describe_selection(app, action, &packages, all, update_notice);
 
     if plans.is_empty() {
         app.out.info("No commands to run. Nothing to do.");
@@ -632,7 +655,13 @@ fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) 
 }
 
 /// Print what the user selected and which operations it implies.
-fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool) {
+fn describe_selection(
+    app: &App,
+    action: Action,
+    packages: &[Package],
+    all: bool,
+    update_notice: Option<UpdateCacheNotice>,
+) {
     if !all {
         let verb = match action {
             Action::Install => "installed",
@@ -654,12 +683,12 @@ fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool
             count_label(packages.len(), "available update", "available updates")
         ));
     }
-    if all {
-        if cached_update_generation_is_stale() {
+    if all && let Some(notice) = update_notice {
+        if notice.stale {
             app.out.warn(
                 "The cached update list is stale because a package action changed the system since it was built; the full upgrade refreshes metadata itself.",
             );
-        } else if update_cache_incomplete(app) {
+        } else if notice.incomplete {
             app.out.warn(
                 "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
             );
