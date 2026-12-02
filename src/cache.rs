@@ -150,8 +150,10 @@ impl ActionGuard {
     pub fn begin() -> Result<Self> {
         let root_lock = RootLock::acquire(false);
         mark_cache_root()?;
-        let path = root().join(format!("{ACTION_PREFIX}{}", std::process::id()));
-        fs::write(&path, b"action\n")?;
+        let pid = std::process::id();
+        let path = root().join(format!("{ACTION_PREFIX}{pid}"));
+        let start = process_start_time(pid).unwrap_or(0);
+        fs::write(&path, format!("{pid} {start}\n"))?;
         Ok(Self {
             path,
             _root_lock: root_lock,
@@ -163,6 +165,18 @@ impl Drop for ActionGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+#[cfg(unix)]
+fn process_start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(not(unix))]
+fn process_start_time(_pid: u32) -> Option<u64> {
+    None
 }
 
 fn action_in_progress() -> bool {
@@ -178,10 +192,16 @@ fn action_in_progress() -> bool {
         else {
             continue;
         };
+        let recorded_start = fs::read_to_string(entry.path()).ok().and_then(|data| {
+            let mut fields = data.split_whitespace();
+            let recorded_pid = fields.next()?.parse::<u32>().ok()?;
+            let start = fields.next()?.parse::<u64>().ok()?;
+            (recorded_pid == pid).then_some(start)
+        });
         #[cfg(unix)]
-        let alive = std::path::Path::new("/proc").join(pid.to_string()).exists();
+        let alive = recorded_start.is_some_and(|start| process_start_time(pid) == Some(start));
         #[cfg(not(unix))]
-        let alive = true;
+        let alive = recorded_start.is_some();
         if alive {
             active = true;
         } else {

@@ -343,7 +343,7 @@ impl Package {
         let marker = if self.is_installed() { "*" } else { " " };
         let name = pad(&self.name, 30);
         let source = format!("[{}]", self.source_label());
-        let source = pad(&source, 24);
+        let source = pad(&truncate(&source, 24), 24);
         let desc = truncate(&self.description, 88);
         match &self.status {
             Status::Upgrade { from } => format!(

@@ -584,17 +584,61 @@ struct RequestedName {
     name: String,
 }
 
-fn ownership_evidence_invalid(action: Action) -> Vec<Mode> {
-    let modes: &[Mode] = match action {
-        Action::Remove => &[Mode::Installed],
-        Action::Update => &[Mode::Updates, Mode::Installed],
-        Action::Install => &[Mode::Available, Mode::Installed],
-    };
-    modes
-        .iter()
-        .copied()
+fn ownership_evidence_invalid() -> Vec<Mode> {
+    // Every mode is consulted as ownership evidence for some action; an
+    // incoherent one could hide the real owner, so fail closed and name it.
+    Mode::all()
+        .into_iter()
         .filter(|mode| cache::has_cache_data(*mode) && !cache::is_coherent(*mode))
         .collect()
+}
+
+struct OwnerScan {
+    allowed: Option<BackendId>,
+    disabled: Option<BackendId>,
+    unavailable: Option<BackendId>,
+}
+
+fn scan_owners<'a>(
+    app: &App,
+    entries: impl Iterator<Item = (&'a cache::IndexEntry, bool)>,
+    name: &str,
+) -> OwnerScan {
+    let mut scan = OwnerScan {
+        allowed: None,
+        disabled: None,
+        unavailable: None,
+    };
+    for (entry, require_installed) in entries {
+        if !key_matches_name(&entry.key, name) {
+            continue;
+        }
+        if require_installed {
+            let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
+                continue;
+            };
+            if !pkg.is_installed() {
+                continue;
+            }
+        }
+        let Some(id) = entry
+            .key
+            .split_once(':')
+            .and_then(|(prefix, _)| BackendId::parse(prefix))
+        else {
+            continue;
+        };
+        if app.manager.allows(&id) {
+            scan.allowed = Some(id);
+            break;
+        }
+        if !app.manager.config.allows(&id) {
+            scan.disabled.get_or_insert(id);
+        } else if !app.manager.has(&id) {
+            scan.unavailable.get_or_insert(id);
+        }
+    }
+    scan
 }
 
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
@@ -724,45 +768,29 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // must not be rejected because another backend also knows the name.
         let mut allowed_owner: Option<BackendId> = None;
         if request.backend.is_none() {
-            let mut disabled = None;
-            let mut unavailable = None;
-            let evidence = full_index
-                .iter()
-                .map(|entry| (entry, false))
-                .chain(available_evidence.iter().map(|entry| (entry, true)));
-            for (entry, require_installed) in evidence {
-                if !key_matches_name(&entry.key, &request.name) {
-                    continue;
-                }
-                if require_installed {
-                    let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
-                        continue;
-                    };
-                    if !pkg.is_installed() {
-                        continue;
-                    }
-                }
-                let Some(id) = entry
-                    .key
-                    .split_once(':')
-                    .and_then(|(prefix, _)| BackendId::parse(prefix))
-                else {
-                    continue;
-                };
-                if app.manager.allows(&id) {
-                    // Retain the owner so a corrupt/missing record still routes
-                    // to the manager that actually owns the name.
-                    allowed_owner = Some(id);
-                    break;
-                }
-                if !app.manager.config.allows(&id) {
-                    disabled.get_or_insert(id);
-                } else if !app.manager.has(&id) {
-                    unavailable.get_or_insert(id);
-                }
-            }
+            // Installed/update evidence is authoritative; only fall back to
+            // available rows when it contains no owner at all. This prevents an
+            // available AUR row from overriding a disabled pacman owner.
+            let primary = scan_owners(
+                app,
+                full_index.iter().map(|entry| (entry, false)),
+                &request.name,
+            );
+            let scan = if primary.allowed.is_none()
+                && primary.disabled.is_none()
+                && primary.unavailable.is_none()
+            {
+                scan_owners(
+                    app,
+                    available_evidence.iter().map(|entry| (entry, true)),
+                    &request.name,
+                )
+            } else {
+                primary
+            };
+            allowed_owner = scan.allowed;
             if allowed_owner.is_none() {
-                if let Some(id) = disabled {
+                if let Some(id) = scan.disabled {
                     return Err(AppError::usage(format!(
                         "'{}' is provided by the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
                         request.name,
@@ -770,7 +798,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                         id.as_str()
                     )));
                 }
-                if let Some(id) = unavailable {
+                if let Some(id) = scan.unavailable {
                     return Err(AppError::usage(format!(
                         "'{}' belongs to the {} backend, which is enabled but not available on this system",
                         request.name,
@@ -799,7 +827,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 continue;
             }
         }
-        let invalid_modes = ownership_evidence_invalid(action);
+        let invalid_modes = ownership_evidence_invalid();
         if allowed_owner.is_none() && request.backend.is_none() && !invalid_modes.is_empty() {
             let names = invalid_modes
                 .iter()

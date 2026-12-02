@@ -6674,3 +6674,48 @@ exit 0
     assert_success(&output);
     assert_eq!(json_array(&output)["total"], 1, "{}", stdout(&output));
 }
+
+#[test]
+fn available_installed_row_does_not_override_a_disabled_native_owner() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.script(
+        "paru-mixed-owner",
+        r#"#!/bin/sh
+case "$1" in
+  -Sl) echo "aur foo 1.0" ;;
+  -Qua) exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    for mode in ["installed", "available"] {
+        let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &both);
+        assert_success(&refreshed);
+    }
+
+    let output = env.run_with_env(
+        &[
+            "--backend",
+            "aur",
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "foo",
+        ],
+        &both,
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("disabled pacman backend") && !text.contains("paru -R"),
+        "an installed pacman owner must win over an available AUR row:\n{text}"
+    );
+}

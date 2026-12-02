@@ -278,10 +278,12 @@ Pressing `ESC` cancels the picker and prints the corresponding
   backend's info command and prints the output verbatim: `pacman -Sii <name>`
   for pacman, `<helper> -Siia <name>` for the AUR, `flatpak search <app>`,
   `apt show <name>` and `dnf info <name>`. The remove picker uses the installed
-  stanza instead (`pacman -Qi` / `<helper> -Qi`). The synthetic `ALL` entry is
-  instead a short card built on demand from the same plans the action runs,
-  including the sudo wrapper when one is needed. fzpm does not colorize either
-  view.
+  stanza instead (`pacman -Qi` / `<helper> -Qi`). Installed Flatpak rows are the
+  exception: their preview is a cache summary of the application ID, version,
+  origin, installation, branch and full ref, because that is what distinguishes
+  two installed branches/installations. The synthetic `ALL` entry is instead a
+  short card built on demand from the same plans the action runs, including the
+  sudo wrapper when one is needed. fzpm does not colorize either view.
 - Cached lines are written to fzf before the network/backends are touched. New
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final
@@ -361,7 +363,7 @@ Backend details that matter for correctness:
   unknown full ref is rejected instead of defaulting to an unknown system
   scope. Flatpak does not choose a remote; an update ref must belong to the
   installed origin.
-  The preview
+  The available preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
   `flatpak install <app>` lets flatpak resolve. System, user and named system
   installations remain distinct; a named installation is addressed with
