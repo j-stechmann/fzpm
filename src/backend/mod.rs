@@ -242,8 +242,7 @@ pub struct RefreshResult {
 
 pub struct Manager {
     backends: Vec<Arc<dyn Backend>>,
-    /// Kept for backend introspection and future plugins.
-    #[allow(dead_code)]
+    /// Runtime configuration, including any explicit backend filter.
     pub config: Config,
 }
 

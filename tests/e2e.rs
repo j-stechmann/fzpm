@@ -1428,6 +1428,38 @@ fn picker_cancel_kills_background_refresh() {
 }
 
 #[test]
+fn picker_forwards_the_cli_backend_filter_to_the_preview_environment() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+
+    let fzf = fake_fzf(
+        &env,
+        r#"#!/bin/sh
+printf 'BACKENDS=%s\n' "${FZPM_BACKENDS-unset}" >> "$FZPM_TEST_LOG"
+cat >/dev/null
+exit 1
+"#,
+    );
+    let output = env.run_with_env(
+        &["--backend", "aur", "--no-refresh", "install"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(130));
+    assert!(
+        env.log_contents().contains("BACKENDS=aur"),
+        "the preview did not receive the CLI backend filter:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
 fn picker_cancellation_unknown_selection_and_missing_fzf() {
     let env = TestEnv::new();
     env.pacman_script();

@@ -157,6 +157,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     cache::prune_snapshots();
 
     let mut command = picker_command(
+        manager,
         options,
         socket_path.as_deref(),
         &snapshot_path,
@@ -258,6 +259,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
 /// Build the fzf invocation. The preview command receives the cache key from
 /// fzf's second tab-separated field.
 fn picker_command(
+    manager: &Manager,
     options: &PickerOptions,
     socket_path: Option<&Path>,
     snapshot_path: &Path,
@@ -289,6 +291,19 @@ fn picker_command(
         .env("FZPM_SESSION_INDEX", session_index)
         .env("FZPM_PICKER_MODE", options.mode.name())
         .env("FZPM_CACHE_DIR", cache_root());
+
+    // The preview is a new `fzpm __preview` process, so it only sees the
+    // enabled backends through the environment. Forward an explicit
+    // `--backend`/`FZPM_BACKENDS` filter so the ALL card cannot advertise a
+    // manager the picker and action excluded.
+    if let Some(enabled) = &manager.config.enabled {
+        let value = enabled
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        command.env("FZPM_BACKENDS", value);
+    }
 
     if let Some(socket) = socket_path {
         command
@@ -598,6 +613,46 @@ mod tests {
         let (keys, all) = parse_selection(&lines);
         assert_eq!(keys, vec!["pacman:::foo"]);
         assert!(all);
+    }
+
+    #[test]
+    fn picker_forwards_the_backend_filter_to_preview() {
+        let config = crate::backend::Config {
+            pacman_db: PathBuf::from("/tmp"),
+            pacman_cmd: "pacman".into(),
+            checkupdates_cmd: "checkupdates".into(),
+            aur_helper: None,
+            flatpak_cmd: "flatpak".into(),
+            apt_get: "apt-get".into(),
+            apt_list: "apt".into(),
+            apt_lists: PathBuf::from("/tmp"),
+            dpkg_status: PathBuf::from("/tmp/status"),
+            dnf_cmd: "dnf".into(),
+            no_sudo: false,
+            enabled: Some(vec![
+                crate::model::BackendId::Pacman,
+                crate::model::BackendId::Apt,
+            ]),
+        };
+        let manager = Manager::detect(config);
+        let options = PickerOptions {
+            mode: Mode::Updates,
+            show_all: true,
+            refresh: false,
+            refresh_timeout: 1,
+        };
+        let command = picker_command(
+            &manager,
+            &options,
+            None,
+            Path::new("/tmp/snapshot"),
+            "/tmp/session",
+        );
+        let forwarded = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("FZPM_BACKENDS"))
+            .and_then(|(_, value)| value);
+        assert_eq!(forwarded, Some(std::ffi::OsStr::new("pacman,apt")));
     }
 
     #[test]
