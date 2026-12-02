@@ -1,0 +1,4 @@
+version=4
+opts="filenamemangle=s%(?:.*?)?v?(\d[\d.]*)\.tar\.gz%fzpm-$1.tar.gz%" \
+   https://github.com/j-stechmann/fzpm/tags \
+   (?:.*/)?v?(\d[\d.]*)\.tar\.gz

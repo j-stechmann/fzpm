@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-only
+%global debug_package %{nil}
+
+Name:           fzpm
+Version:        0.2.0
+Release:        1%{?dist}
+Summary:        Instant, automation-friendly fzf frontend for package managers
+License:        GPL-2.0-only
+URL:            https://github.com/j-stechmann/fzpm
+Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+
+BuildRequires:  ca-certificates
+BuildRequires:  cargo
+BuildRequires:  gcc
+BuildRequires:  rust >= 1.88
+BuildRequires:  util-linux
+Requires:       fzf >= 0.71
+Requires:       hicolor-icon-theme
+Recommends:     flatpak
+
+%description
+fzpm is a frontend to package managers rather than a replacement for them.
+It opens fzf immediately from a cached package list and streams fresh results
+from pacman/AUR, apt, dnf and Flatpak in the background.
+
+Explicit package names skip the picker, --yes skips confirmation, --json
+produces machine-readable output, and every command has a stable exit code.
+Preview and action commands are delegated to the package managers themselves.
+
+%prep
+%autosetup
+
+%build
+cargo build --release --locked
+
+%check
+cargo test --release --locked --all-targets
+
+%install
+install -Dm755 target/release/fzpm %{buildroot}%{_bindir}/fzpm
+# Cargo's release profile strips the binary, but Fedora's Rust flags pass
+# -Cstrip=none. This package has no debuginfo subpackage, so strip the
+# installed binary explicitly instead of shipping its symbols.
+%{__strip} %{buildroot}%{_bindir}/fzpm
+install -Dm755 assets/desktop/fzpm-launch %{buildroot}%{_bindir}/fzpm-launch
+install -Dm644 assets/desktop/fzpm-install.desktop \
+    %{buildroot}%{_datadir}/applications/fzpm-install.desktop
+install -Dm644 assets/desktop/fzpm-update.desktop \
+    %{buildroot}%{_datadir}/applications/fzpm-update.desktop
+install -Dm644 assets/desktop/fzpm-remove.desktop \
+    %{buildroot}%{_datadir}/applications/fzpm-remove.desktop
+install -Dm644 assets/desktop/fzpm.png \
+    %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/fzpm.png
+
+%files
+%{_bindir}/fzpm
+%{_bindir}/fzpm-launch
+%{_datadir}/applications/fzpm-install.desktop
+%{_datadir}/applications/fzpm-update.desktop
+%{_datadir}/applications/fzpm-remove.desktop
+%{_datadir}/icons/hicolor/512x512/apps/fzpm.png
+%license LICENSE
+%doc README.md
+
+%changelog
+* Wed Dec 02 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.2.0-1
+- Release 0.2.0 with native packaging for Arch/AUR, Debian/Ubuntu, Fedora and Flatpak.
+
+* Tue Dec 01 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.1.0-1
+- Initial Fedora packaging.

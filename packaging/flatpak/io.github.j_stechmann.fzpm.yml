@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: GPL-2.0-only
+app-id: io.github.j_stechmann.fzpm
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.golang
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: fzpm
+finish-args:
+  - --talk-name=org.freedesktop.Flatpak
+  - --env=FZPM_BACKENDS=flatpak
+  - --env=FZPM_FLATPAK_CMD=/app/bin/flatpak-host
+  - --env=FZPM_FZF_CMD=/app/bin/fzf
+modules:
+  - name: fzf
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/golang/bin
+      env:
+        GOCACHE: /run/build/fzf/go-cache
+        GOFLAGS: -mod=vendor
+        GOTOOLCHAIN: local
+    build-commands:
+      - go build -trimpath -ldflags "-s -w -X main.version=0.75.0" -o fzf .
+      - install -Dm755 fzf ${FLATPAK_DEST}/bin/fzf
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/fzf/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/junegunn/fzf.git
+        tag: v0.75.0
+        commit: c7bf2b8eea25952dd257a466c0afa72faae206fb
+      - fzf-sources.json
+
+  - name: fzpm
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/fzpm/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml
+      - cargo build --offline --release --locked
+      - install -Dm755 target/release/fzpm ${FLATPAK_DEST}/bin/fzpm
+      - install -Dm755 flatpak-host ${FLATPAK_DEST}/bin/flatpak-host
+      - install -Dm755 sudo-host ${FLATPAK_DEST}/bin/sudo
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/fzpm/LICENSE
+      - install -Dm644 io.github.j_stechmann.fzpm.metainfo.xml
+        ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 assets/desktop/fzpm.png
+        ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
+    sources:
+      - type: git
+        url: https://github.com/j-stechmann/fzpm.git
+        tag: v0.2.0
+      - cargo-sources.json
+      - type: file
+        path: io.github.j_stechmann.fzpm.metainfo.xml
+      - type: inline
+        dest-filename: flatpak-host
+        contents: |
+          #!/bin/sh
+          # SPDX-License-Identifier: GPL-2.0-only
+          exec flatpak-spawn --host flatpak "$@"
+      - type: inline
+        dest-filename: sudo-host
+        contents: |
+          #!/bin/sh
+          # SPDX-License-Identifier: GPL-2.0-only
+          # fzpm prefixes system actions with `sudo --`, so this wrapper receives
+          # the sandbox path to flatpak-host. The host does not know that path,
+          # so translate it to the host's flatpak binary.
+          if [ "$#" -ge 2 ] && [ "$1" = "--" ] && [ "$2" = "/app/bin/flatpak-host" ]; then
+              shift 2
+              exec flatpak-spawn --host sudo flatpak "$@"
+          fi
+          exec flatpak-spawn --host sudo "$@"

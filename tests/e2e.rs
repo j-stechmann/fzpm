@@ -1454,20 +1454,31 @@ fn picker_keeps_failed_backend_rows_and_handles_timeout() {
     let slow = timeout_env.script(
         "paru",
         &format!(
-            "#!/bin/sh\necho $$ > '{}'\nsleep 5\nexit 0\n",
+            "#!/bin/sh\necho $$ > '{}'\nsleep 30\nexit 0\n",
             slow_pid.display()
         ),
     );
     timeout_env.add_sync("extra", "foo", "1.0-1", "foo");
     let primed = timeout_env.run_with_env(
         &["cache", "refresh", "--mode", "available", "--json"],
-        &[
-            ("FZPM_BACKENDS", "pacman,aur"),
-            ("FZPM_AUR_HELPER", slow.to_str().unwrap()),
-        ],
+        &[("FZPM_BACKENDS", "pacman")],
     );
     assert_success(&primed);
-    let immediate = fake_fzf(&timeout_env, "#!/bin/sh\nexit 0\n");
+    // Do not exit before the background refresh has started the helper: the
+    // cancellation path skips spawning a command when the token is already
+    // cancelled, so an immediate exit can leave no child pid to inspect. The
+    // bounded wait keeps a real failure from hanging the test.
+    let wait_for_helper = format!(
+        "#!/bin/sh\n\
+         i=0\n\
+         while [ ! -s '{pid}' ] && [ \"$i\" -lt 500 ]; do\n\
+           sleep 0.01\n\
+           i=$((i + 1))\n\
+         done\n\
+         exit 0\n",
+        pid = slow_pid.display()
+    );
+    let immediate = fake_fzf(&timeout_env, &wait_for_helper);
     let started = std::time::Instant::now();
     let output = timeout_env.run_with_env(
         &["--refresh-timeout", "1", "install"],
@@ -1478,7 +1489,13 @@ fn picker_keeps_failed_backend_rows_and_handles_timeout() {
         ],
     );
     let elapsed = started.elapsed();
-    assert!(elapsed.as_secs() < 4, "picker waited too long: {elapsed:?}");
+    // The helper sleeps for 30 seconds; a picker that waits for it cannot
+    // finish in 10 seconds. Keep a generous margin so an instrumented run on
+    // a loaded host still proves that the refresh was cancelled.
+    assert!(
+        elapsed.as_secs() < 10,
+        "picker waited too long: {elapsed:?}"
+    );
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(
         text.contains("still running") || text.contains("did not finish"),
