@@ -80,6 +80,30 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
     Ok(())
 }
 
+/// Deep-load the record set, rebuilding once if the cheap gate passed but the
+/// records failed validation. This keeps the common path to one full read.
+fn coherent_packages(app: &App, mode: Mode) -> Result<Vec<Package>> {
+    if let Some(snapshot) = cache::load_coherent(mode) {
+        return Ok(snapshot.packages);
+    }
+    if app.opts.no_refresh || app.opts.dry_run {
+        return Err(AppError::usage(format!(
+            "the {} cache is incomplete and cannot be refreshed under --no-refresh/--dry-run; run `fzpm cache refresh --mode {}` without those flags",
+            mode.name(),
+            mode.name()
+        )));
+    }
+    refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
+    cache::load_coherent(mode)
+        .map(|snapshot| snapshot.packages)
+        .ok_or_else(|| {
+            AppError::new(format!(
+                "the {} cache is still incomplete after rebuilding it; retry",
+                mode.name()
+            ))
+        })
+}
+
 /// An empty cache view is not a current "nothing to do" answer when the last
 /// rebuild failed or reused stale metadata.
 fn ensure_empty_view_is_current(app: &App, mode: Mode) -> Result<()> {
@@ -116,14 +140,7 @@ pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> R
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
     warn_stale_view(app, mode);
-    let Some(snapshot) = cache::load_coherent(mode) else {
-        return Err(AppError::new(format!(
-            "the {} cache changed or became incomplete while reading it; retry",
-            mode.name()
-        )));
-    };
-    let mut packages: Vec<Package> = snapshot
-        .packages
+    let mut packages: Vec<Package> = coherent_packages(app, mode)?
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
         .collect();
@@ -150,14 +167,7 @@ pub fn search(
     // Matching is intentionally name-only: descriptions and repositories are
     // display data, not search keys. This mirrors the interactive picker.
     let needle = query.to_lowercase();
-    let Some(snapshot) = cache::load_coherent(mode) else {
-        return Err(AppError::new(format!(
-            "the {} cache changed or became incomplete while reading it; retry",
-            mode.name()
-        )));
-    };
-    let mut matches: Vec<(Package, String)> = snapshot
-        .packages
+    let mut matches: Vec<(Package, String)> = coherent_packages(app, mode)?
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
         .filter_map(|pkg| {
@@ -397,11 +407,13 @@ pub fn cache_clear(app: &App) -> Result<i32> {
             struct Cleared {
                 cleared: bool,
                 dry_run: bool,
+                removed: usize,
                 path: String,
             }
             app.out.print_json(&Cleared {
                 cleared: false,
                 dry_run: true,
+                removed: 0,
                 path,
             })?;
         } else {
@@ -409,21 +421,25 @@ pub fn cache_clear(app: &App) -> Result<i32> {
         }
         return Ok(0);
     }
-    cache::clear()?;
+    let removed = cache::clear()?;
     if app.opts.json {
         #[derive(Serialize)]
         struct Cleared {
             cleared: bool,
             dry_run: bool,
+            removed: usize,
             path: String,
         }
         app.out.print_json(&Cleared {
-            cleared: true,
+            cleared: removed > 0,
             dry_run: false,
+            removed,
             path,
         })?;
-    } else {
+    } else if removed > 0 {
         app.out.info("Cache cleared.");
+    } else {
+        app.out.info("Nothing to clear.");
     }
     Ok(0)
 }

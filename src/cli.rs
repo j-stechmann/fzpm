@@ -40,7 +40,7 @@ pub struct Cli {
     #[arg(short = 'y', long, global = true)]
     pub yes: bool,
 
-    /// Show the commands that would run without executing anything.
+    /// Show the planned commands without executing a package action, cache refresh or cache deletion.
     #[arg(long, global = true)]
     pub dry_run: bool,
 

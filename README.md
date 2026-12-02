@@ -785,7 +785,9 @@ Covered end to end:
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;
 - the apt and dnf backends use their native candidate/update queries;
-- install dry-run does not execute anything;
+- install dry-run does not execute the install, refresh the cache, or delete
+  the cache; read-only manager detail queries and picker scratch files may
+  still run;
 - install executes `pacman -Sy` and then
   `pacman -S --needed --noconfirm -- <pkg>`;
 - accepting with `y` in a pty runs the install;

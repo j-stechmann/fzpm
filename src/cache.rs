@@ -44,6 +44,8 @@ impl Mode {
 pub struct ShardInfo {
     pub name: String,
     pub bytes: u64,
+    #[serde(default)]
+    pub hash: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,7 +91,9 @@ pub fn root() -> PathBuf {
 /// The marker file `fresh` is written only after a successful sync, so
 /// previews and detail lookups never trust a half-written or failed one.
 pub fn pacman_sync_dir() -> PathBuf {
-    root().join("pacman-sync")
+    let root = root();
+    let _ = mark_cache_root();
+    root.join("pacman-sync")
 }
 
 pub fn mode_dir(mode: Mode) -> PathBuf {
@@ -255,7 +259,7 @@ fn is_coherent_unlocked(mode: Mode) -> bool {
         return false;
     };
     let index = load_index_unlocked(mode);
-    if meta.count != index.len() {
+    if meta.count != index.len() || unique_key_count(&index) != index.len() {
         return false;
     }
     let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
@@ -279,13 +283,42 @@ fn line_hash(lines: impl Iterator<Item = String>) -> u64 {
     fnv1a(&lines.join("\n"))
 }
 
+fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn shard_lines_hash(lines: &[String]) -> u64 {
+    let mut bytes = Vec::new();
+    for line in lines {
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+    }
+    fnv1a_bytes(&bytes)
+}
+
+fn unique_key_count(index: &[IndexEntry]) -> usize {
+    index
+        .iter()
+        .map(|entry| entry.key.as_str())
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 fn parts_are_coherent(
     mode: Mode,
     meta: &CacheMeta,
     index: &[IndexEntry],
     packages: &[Package],
 ) -> bool {
-    if meta.count != index.len() || packages.len() != meta.count {
+    if meta.count != index.len()
+        || packages.len() != meta.count
+        || unique_key_count(index) != index.len()
+    {
         return false;
     }
     let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
@@ -297,7 +330,9 @@ fn parts_are_coherent(
     }
     let index_keys: HashSet<&str> = index.iter().map(|entry| entry.key.as_str()).collect();
     let package_keys: HashSet<&str> = packages.iter().map(|pkg| pkg.key.as_str()).collect();
-    index_keys == package_keys && shard_manifest_matches(mode, &meta.shards)
+    package_keys.len() == packages.len()
+        && index_keys == package_keys
+        && shard_manifest_matches(mode, &meta.shards)
 }
 
 /// A validated snapshot read under one shared lock.
@@ -466,7 +501,12 @@ fn prune_snapshots_in(dir: &Path) {
 }
 
 pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
-    load_index_unlocked(mode)
+    let index = load_index_unlocked(mode);
+    match load_meta(mode) {
+        Some(meta) if meta.count == index.len() && index_hash(&index) == meta.index_hash => index,
+        // A missing or mismatched index is not evidence of ownership.
+        _ => Vec::new(),
+    }
 }
 
 fn load_index_unlocked(mode: Mode) -> Vec<IndexEntry> {
@@ -504,7 +544,7 @@ pub fn parse_index_line(line: &str) -> Option<IndexEntry> {
 pub fn load_meta(mode: Mode) -> Option<CacheMeta> {
     let data = fs::read(meta_path(mode)).ok()?;
     let meta: CacheMeta = serde_json::from_slice(&data).ok()?;
-    (meta.version == CACHE_VERSION).then_some(meta)
+    (meta.version == CACHE_VERSION && meta.mode == mode.name()).then_some(meta)
 }
 
 pub fn cache_age_seconds(mode: Mode) -> Option<i64> {
@@ -541,7 +581,16 @@ fn write_cache_at_locked(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<usize> {
-    let packages = sorted_packages(packages);
+    // A package identity is one row. Drop backend duplicates before writing so
+    // the index/record digest invariant and the documented one-row contract
+    // cannot disagree.
+    let mut seen = HashSet::new();
+    let unique: Vec<Package> = packages
+        .iter()
+        .filter(|pkg| seen.insert(pkg.key.clone()))
+        .cloned()
+        .collect();
+    let packages = sorted_packages(&unique);
     let previous = load_meta(mode)
         .map(|meta| meta.backends)
         .unwrap_or_default();
@@ -652,6 +701,7 @@ fn write_records(mode: Mode, packages: &[&Package]) -> Result<Vec<ShardInfo>> {
         manifest.push(ShardInfo {
             name: name.clone(),
             bytes,
+            hash: shard_lines_hash(&shards[index].1),
         });
         written.push(name);
     }
@@ -739,6 +789,7 @@ pub fn snapshot_lines(packages: &[Package], include_all: bool) -> Vec<String> {
 
 /// Write a ready-to-`cat` snapshot atomically for fzf's `reload` action.
 pub fn write_snapshot(path: &Path, lines: &[String]) -> Result<()> {
+    mark_cache_root()?;
     let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
     write_lines_atomic(&tmp_path, path, lines)
 }
@@ -846,8 +897,7 @@ pub fn lookup(key: &str) -> Option<Package> {
         return Some(pkg);
     }
     for mode in Mode::all() {
-        let path = records_dir(mode).join(format!("{:03}.tsv", shard_for(key)));
-        if let Some(pkg) = find_in_file(&path, key) {
+        if let Some(pkg) = find_in_verified_shard(mode, key) {
             return Some(pkg);
         }
     }
@@ -860,8 +910,33 @@ pub fn lookup_in_mode(mode: Mode, key: &str) -> Option<Package> {
     {
         return Some(pkg);
     }
-    let path = records_dir(mode).join(format!("{:03}.tsv", shard_for(key)));
-    find_in_file(&path, key)
+    find_in_verified_shard(mode, key)
+}
+
+/// Look up a key in one shard only after checking that the shard still matches
+/// the hash recorded in the snapshot metadata. A same-size edited record is
+/// therefore never trusted for previews or explicit-name resolution.
+fn find_in_verified_shard(mode: Mode, key: &str) -> Option<Package> {
+    let name = format!("{:03}.tsv", shard_for(key));
+    let meta = load_meta(mode)?;
+    let shard = meta.shards.iter().find(|shard| shard.name == name)?;
+    let bytes = fs::read(records_dir(mode).join(&name)).ok()?;
+    if fnv1a_bytes(&bytes) != shard.hash {
+        return None;
+    }
+    find_in_text(&String::from_utf8_lossy(&bytes), key)
+}
+
+fn find_in_text(text: &str, key: &str) -> Option<Package> {
+    for line in text.lines() {
+        let first = line.split_once('\t').map(|(f, _)| f).unwrap_or(line);
+        if first == key
+            && let Some(pkg) = Package::from_record(line)
+        {
+            return Some(pkg);
+        }
+    }
+    None
 }
 
 fn find_in_file(path: &Path, key: &str) -> Option<Package> {
@@ -891,6 +966,7 @@ pub fn append_session(file: &mut File, pkg: &Package) -> Result<()> {
 pub fn create_session_file() -> Result<(PathBuf, File)> {
     let path = session_path();
     crate::util::ensure_parent(&path)?;
+    mark_cache_root()?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -903,16 +979,17 @@ pub fn remove_session_file(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-pub fn clear() -> Result<()> {
+pub fn clear() -> Result<usize> {
     // Remove every fzpm version directory, including snapshots left by an
     // older cache format. A version-shaped directory is only touched when it
     // carries fzpm's marker or recognizable cache contents, so pointing
     // FZPM_CACHE_DIR at a shared directory does not delete unrelated data.
     let entries = match fs::read_dir(crate::util::cache_root()) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err.into()),
     };
+    let mut removed = 0;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -932,8 +1009,9 @@ pub fn clear() -> Result<()> {
                 path.display()
             ))
         })?;
+        removed += 1;
     }
-    Ok(())
+    Ok(removed)
 }
 
 /// Whether a version-shaped directory is recognizably fzpm's.
@@ -946,10 +1024,13 @@ fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;
     }
-    Mode::all()
-        .iter()
-        .any(|mode| mode_meta_is_valid(&path.join(mode.name()).join("meta.json"), mode))
-        || root_meta_is_valid(&path.join("meta.json"))
+    if path.join("pacman-sync").is_dir() {
+        return true;
+    }
+    Mode::all().iter().any(|mode| {
+        let dir = path.join(mode.name());
+        mode_meta_is_valid(&dir.join("meta.json"), mode) || dir.join("index.tsv").is_file()
+    }) || root_meta_is_valid(&path.join("meta.json"))
 }
 
 fn mode_meta_is_valid(path: &Path, mode: &Mode) -> bool {
@@ -1043,6 +1124,20 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted, "shards are merged in deterministic order");
+    }
+
+    #[test]
+    fn duplicate_keys_are_written_once() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        let first = pkg("duplicate", "extra");
+        let second = first.clone();
+        write_cache_at(Mode::Available, &[first, second], &[], &generation()).unwrap();
+        assert_eq!(load_packages(Mode::Available).len(), 1);
+        assert!(is_coherent(Mode::Available));
     }
 
     #[test]

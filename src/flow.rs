@@ -199,10 +199,9 @@ pub(super) fn warn_unavailable_backends(app: &App) {
 /// with rows only from disabled or unavailable backends is not usable for a
 /// different view even though the file exists.
 fn cache_is_usable(app: &App, mode: Mode) -> bool {
-    // Use the deep snapshot read here: a same-size corrupt record must trigger
-    // a rebuild rather than being validated cheaply and then failing the later
-    // checked read forever.
-    cache::load_coherent(mode).is_some()
+    // Keep the picker/list startup gate cheap. The data path performs the deep
+    // checked read and rebuilds once if the records turn out to be corrupt.
+    cache::is_coherent(mode)
         && (!visible_index(app, mode).is_empty() || app.manager.cache_has_backends(mode))
 }
 
@@ -732,10 +731,12 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 /// carry the branch and architecture after the app ID:
 /// `flatpak:origin:installation:application:branch:arch`.
 fn key_matches_name(key: &str, name: &str) -> bool {
-    if key.rsplit(':').next() == Some(name) {
-        return true;
+    // Flatpak installed/update keys end in the architecture, which is not a
+    // package name. Match only the application-id field (nth(3)) for Flatpak.
+    if key.starts_with("flatpak:") {
+        return key.split(':').nth(3) == Some(name);
     }
-    key.starts_with("flatpak:") && key.split(':').nth(3) == Some(name)
+    key.rsplit(':').next() == Some(name)
 }
 
 fn best_match(

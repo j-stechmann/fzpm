@@ -320,6 +320,10 @@ fn cache_info_clear_and_refresh_modes() {
     fs::write(env.cache.join("v1/unrelated/data"), b"unrelated").unwrap();
     fs::create_dir_all(env.cache.join("v1/available")).unwrap();
     fs::write(env.cache.join("v1/available/data"), b"unrelated").unwrap();
+    fs::create_dir_all(env.cache.join("v7/pacman-sync")).unwrap();
+    fs::write(env.cache.join("v7/pacman-sync/fresh"), b"ok").unwrap();
+    fs::create_dir_all(env.cache.join("v6/available")).unwrap();
+    fs::write(env.cache.join("v6/available/index.tsv"), b"").unwrap();
     fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
 
     let dry = env.run(&["--dry-run", "--json", "cache", "clear"]);
@@ -342,6 +346,10 @@ fn cache_info_clear_and_refresh_modes() {
         "cache clear must remove older fzpm cache versions too"
     );
     assert!(
+        !env.cache.join("v7").exists() && !env.cache.join("v6").exists(),
+        "cache clear must remove recognizable interrupted caches too"
+    );
+    assert!(
         env.cache.join("v1/unrelated/data").exists(),
         "cache clear must not delete unrelated v-shaped directories"
     );
@@ -355,7 +363,8 @@ fn cache_info_clear_and_refresh_modes() {
     let cleared_json = env.run(&["--json", "cache", "clear"]);
     assert_success(&cleared_json);
     let json = json_array(&cleared_json);
-    assert_eq!(json["cleared"], true, "{json}");
+    assert_eq!(json["cleared"], false, "{json}");
+    assert_eq!(json["removed"], 0, "{json}");
     assert_eq!(
         json["path"],
         env.cache.join("v10").to_str().unwrap(),
@@ -5707,5 +5716,79 @@ fn human_dry_run_says_nothing_was_executed() {
         stdout(&output).contains("Dry run: no commands were executed."),
         "{}",
         stdout(&output)
+    );
+}
+
+#[test]
+fn flatpak_architecture_name_does_not_resolve_to_an_app() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-arch-name",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'system\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"system","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&refreshed);
+    let output = env.run_with_env(
+        &["--no-refresh", "--yes", "--dry-run", "remove", "x86_64"],
+        &envs,
+    );
+    assert_success(&output);
+    assert!(
+        !stdout(&output).contains("org.example.App"),
+        "an architecture name must not resolve to a Flatpak app:\n{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn same_size_record_corruption_cannot_redirect_an_explicit_name() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let records = env.cache.join("v10/available/records");
+    let shard = fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .expect("a record shard");
+    let text = fs::read_to_string(&shard).unwrap();
+    let mut fields: Vec<&str> = text.trim_end().split('\t').collect();
+    assert_eq!(fields[1], "foo");
+    fields[1] = "boo";
+    fs::write(&shard, format!("{}\n", fields.join("\t"))).unwrap();
+
+    let output = env.run(&["--no-refresh", "--yes", "--dry-run", "install", "foo"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(
+        text.contains("-- foo"),
+        "the requested name must still be used:\n{text}"
+    );
+    assert!(
+        !text.contains("boo"),
+        "a corrupted record must not redirect the action:\n{text}"
     );
 }

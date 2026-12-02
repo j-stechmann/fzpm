@@ -75,9 +75,12 @@ impl Flatpak {
         }
         let apps = parse_installed_apps(&output);
         if apps.len() != data_line_count(&output, INSTALLED_COLUMNS)
-            || apps
-                .iter()
-                .any(|app| !plausible_application(&app.application))
+            || apps.iter().any(|app| {
+                !plausible_application(&app.application)
+                    || app.installation.is_empty()
+                    || app.branch.is_empty()
+                    || !plausible_arch(&app.arch)
+            })
         {
             return Err(format!(
                 "{} list --app returned rows that do not match the requested columns; cannot read installed applications",
@@ -352,11 +355,7 @@ pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
             name: f[1].to_string(),
             version: f[2].to_string(),
             origin: f[3].to_string(),
-            installation: if f[4].is_empty() {
-                "system".to_string()
-            } else {
-                f[4].to_string()
-            },
+            installation: f[4].to_string(),
             branch: f[5].to_string(),
             arch: f[6].to_string(),
         });
@@ -387,9 +386,11 @@ pub fn parse_installed_apps_json(output: &str) -> std::result::Result<Vec<Instal
             );
         }
         let installation = field(row, &["installation", "installation_id"]);
-        if installation.is_empty() {
+        let branch = field(row, &["branch"]);
+        let arch = field(row, &["arch"]);
+        if installation.is_empty() || branch.is_empty() || !plausible_arch(&arch) {
             return Err(
-                "flatpak list --json did not identify the installation; cannot read installed applications"
+                "flatpak list --json did not identify the installed ref (installation/branch/arch); cannot read installed applications"
                     .to_string(),
             );
         }
@@ -399,8 +400,8 @@ pub fn parse_installed_apps_json(output: &str) -> std::result::Result<Vec<Instal
             version: field(row, &["version"]),
             origin: field(row, &["origin"]),
             installation,
-            branch: field(row, &["branch"]),
-            arch: field(row, &["arch"]),
+            branch,
+            arch,
         });
     }
     Ok(apps)
@@ -518,9 +519,9 @@ pub fn parse_available_refs(output: &str) -> Vec<AvailableRef> {
 }
 
 fn looks_like_ref(reference: &AvailableRef) -> bool {
-    let app_id = plausible_application(&reference.application);
-    let arch = plausible_arch(&reference.arch);
-    app_id && arch
+    plausible_application(&reference.application)
+        && !reference.branch.is_empty()
+        && plausible_arch(&reference.arch)
 }
 
 /// Flatpak ships on many architectures and new ones appear over time, so
@@ -528,20 +529,20 @@ fn looks_like_ref(reference: &AvailableRef) -> bool {
 /// rather than a fixed allowlist. The default text layout puts the origin in
 /// the architecture position, and origins like `flathub` fail this check.
 fn plausible_arch(arch: &str) -> bool {
-    arch.is_empty()
-        || (arch == "arm" || arch.chars().any(|ch| ch.is_ascii_digit()))
-            && !arch.chars().any(char::is_whitespace)
-            && !matches!(
-                arch.to_ascii_lowercase().as_str(),
-                "application"
-                    | "application id"
-                    | "name"
-                    | "version"
-                    | "origin"
-                    | "installation"
-                    | "branch"
-                    | "arch"
-            )
+    !arch.is_empty()
+        && (arch == "arm" || arch.chars().any(|ch| ch.is_ascii_digit()))
+        && !arch.chars().any(char::is_whitespace)
+        && !matches!(
+            arch.to_ascii_lowercase().as_str(),
+            "application"
+                | "application id"
+                | "name"
+                | "version"
+                | "origin"
+                | "installation"
+                | "branch"
+                | "arch"
+        )
 }
 
 pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<AvailableRef>, String> {
@@ -560,9 +561,11 @@ pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<Availa
     let mut refs = Vec::new();
     for row in rows {
         let application = field(row, &["application", "application_id"]);
-        if application.is_empty() {
+        let branch = field(row, &["branch"]);
+        let arch = field(row, &["arch"]);
+        if application.is_empty() || branch.is_empty() || !plausible_arch(&arch) {
             return Err(
-                "flatpak remote-ls --json did not identify an application id; cannot read available applications"
+                "flatpak remote-ls --json did not identify the ref (application/branch/arch); cannot read available applications"
                     .to_string(),
             );
         }
@@ -571,8 +574,8 @@ pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<Availa
             name: field(row, &["name"]),
             version: field(row, &["version"]),
             origin: field(row, &["origin"]),
-            branch: field(row, &["branch"]),
-            arch: field(row, &["arch"]),
+            branch,
+            arch,
         });
     }
     Ok(refs)
