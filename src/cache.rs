@@ -483,6 +483,7 @@ pub(crate) fn write_refreshed(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<RefreshedCache> {
+    mark_cache_root()?;
     let _lock = ModeLock::acquire(mode, true);
     let packages = merge_refresh_locked(mode, fresh, failed, keep_failed, keep_unrefreshed);
     let total = write_cache_at_locked(mode, &packages, stats, generation)?;
@@ -598,6 +599,7 @@ pub fn write_cache_at(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<usize> {
+    mark_cache_root()?;
     let _lock = ModeLock::acquire(mode, true);
     write_cache_at_locked(mode, packages, stats, generation)
 }
@@ -1072,12 +1074,17 @@ pub fn clear() -> Result<usize> {
 /// marker written by current versions or a `meta.json` with a numeric version
 /// and one of fzpm's modes.
 fn looks_like_cache_dir(path: &Path) -> bool {
-    if path.join(CACHE_MARKER).is_file() {
+    if path.join(CACHE_MARKER).is_file() || path.join("generation").is_file() {
+        return true;
+    }
+    let scratch = path.join("pacman-sync");
+    if scratch.join("fresh").is_file() || scratch.join("sync").is_dir() {
         return true;
     }
     Mode::all().iter().any(|mode| {
         let dir = path.join(mode.name());
         mode_meta_is_valid(&dir.join("meta.json"), mode)
+            || dir.join(".lock").is_file()
             || index_looks_like_fzpm(&dir.join("index.tsv"))
             || records_look_like_fzpm(&dir.join("records"))
     })

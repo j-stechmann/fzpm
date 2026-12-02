@@ -324,6 +324,10 @@ fn cache_info_clear_and_refresh_modes() {
     fs::write(env.cache.join("v7/pacman-sync/fresh"), b"ok").unwrap();
     fs::write(env.cache.join("v7/.fzpm-cache"), b"fzpm\n").unwrap();
     fs::create_dir_all(env.cache.join("v3/pacman-sync")).unwrap();
+    fs::create_dir_all(env.cache.join("v2/pacman-sync")).unwrap();
+    fs::write(env.cache.join("v2/pacman-sync/fresh"), b"ok").unwrap();
+    fs::create_dir_all(env.cache.join("v9/available")).unwrap();
+    fs::write(env.cache.join("v9/available/.lock"), b"").unwrap();
     fs::create_dir_all(env.cache.join("v6/available")).unwrap();
     fs::write(
         env.cache.join("v6/available/index.tsv"),
@@ -366,9 +370,11 @@ fn cache_info_clear_and_refresh_modes() {
         "cache clear must remove older fzpm cache versions too"
     );
     assert!(
-        !env.cache.join("v7").exists()
+        !env.cache.join("v9").exists()
+            && !env.cache.join("v7").exists()
             && !env.cache.join("v6").exists()
-            && !env.cache.join("v5").exists(),
+            && !env.cache.join("v5").exists()
+            && !env.cache.join("v2").exists(),
         "cache clear must remove recognizable interrupted caches too"
     );
     assert!(
@@ -6299,5 +6305,57 @@ exit 0
         !text.contains("flathub,flathub-beta")
             && text.contains("install -y --noninteractive org.example.App"),
         "multiple remotes must be left for Flatpak to resolve:\n{text}"
+    );
+}
+
+#[test]
+fn update_rejects_a_disabled_installed_flatpak_owner() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let flatpak = env.script(
+        "flatpak-disabled-owner",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'user\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &both,
+    );
+    assert_success(&installed);
+
+    let output = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "update",
+            "org.example.App",
+        ],
+        &both,
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("disabled flatpak backend"),
+        "{}",
+        stderr(&output)
     );
 }

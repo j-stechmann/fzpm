@@ -147,6 +147,9 @@ impl Pacman {
                 metadata_failed: false,
             };
         }
+        // Mark before creating the scratch directory: a crash in this window
+        // must not leave an unrecognizable version directory behind.
+        let _ = crate::cache::mark_cache_root();
         if let Err(err) = std::fs::create_dir_all(&dir) {
             let _ = std::fs::remove_file(&marker);
             return ScratchState {
@@ -158,9 +161,6 @@ impl Pacman {
                 metadata_failed: true,
             };
         }
-        // Mark the version root before the first cache write so a crash during
-        // checkupdates still leaves a directory `cache clear` recognizes.
-        let _ = crate::cache::mark_cache_root();
 
         // Several fzpm instances can share this scratch database. Hold a
         // cross-process lock so only one of them runs `checkupdates`; otherwise

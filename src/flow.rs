@@ -641,12 +641,18 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     // name belongs to a disabled backend. A stale row is still better evidence
     // than passing the name to a different manager; the refresh below replaces
     // the cache before any action runs.
-    let full_index = cache::load_index(mode);
+    let mut full_index = cache::load_index(mode);
     let mut index: Vec<cache::IndexEntry> = full_index
         .iter()
         .filter(|entry| app.manager.allows_key(&entry.key))
         .cloned()
         .collect();
+    if mode == Mode::Updates {
+        // An installed app with no pending update is absent from the update
+        // index, but it is still ownership evidence for the disabled/unavailable
+        // check below.
+        full_index.extend(cache::load_index(Mode::Installed));
+    }
     let mut already_refreshed = false;
     if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh && !app.opts.dry_run
     {
