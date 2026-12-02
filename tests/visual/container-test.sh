@@ -587,7 +587,7 @@ check_contains "update picker explains the full upgrade" "$ART/update-initial.tx
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
 check_contains "ALL preview lists the planned manager command" /tmp/fzpm-visual-all-card.txt "$ALL_PRESENT"
 for absent in $ALL_ABSENT; do
-    check_not_contains "ALL preview omits undetected backend $absent" /tmp/fzpm-visual-all-card.txt "$absent"
+    check_not_contains "ALL preview omits disabled backend $absent" /tmp/fzpm-visual-all-card.txt "$absent"
 done
 
 # Tie the captured card to the command the action plans for this same cache
