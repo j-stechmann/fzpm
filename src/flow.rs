@@ -320,9 +320,10 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             notice: UpdateCacheNotice::default(),
         };
     };
-    // A snapshot with no rows has nothing to hide, so a generation mismatch
-    // alone does not warn.
-    let stale = meta.count > 0 && meta.generation != cache::generation();
+    // A generation mismatch always hides the rows, but a snapshot with no
+    // rows has nothing to hide, so it does not warn.
+    let generation_stale = meta.generation != cache::generation();
+    let stale = generation_stale && meta.count > 0;
     let fresh: HashSet<&str> = meta
         .backends
         .iter()
@@ -335,7 +336,7 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             .find(|stat| stat.backend == id.as_str())
             .is_none_or(|stat| !stat.is_fresh())
     });
-    let packages = if stale {
+    let packages = if generation_stale {
         Vec::new()
     } else {
         cache::cached_updates()
