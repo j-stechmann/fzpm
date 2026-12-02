@@ -760,7 +760,7 @@ fn successful_action_marks_caches_stale() {
 }
 
 #[test]
-fn picker_reload_drops_entries_that_disappeared() {
+fn picker_filters_disabled_rows_and_preserves_their_cache() {
     let env = TestEnv::new();
     env.pacman_script();
     let aur = env.aur_script();
@@ -768,17 +768,19 @@ fn picker_reload_drops_entries_that_disappeared() {
     env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
 
     // Prime the cache with both backends, as an earlier run would have done.
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
     let primed = env.run_with_env(
         &["cache", "refresh", "--mode", "available", "--json"],
-        &[
-            ("FZPM_BACKENDS", "pacman,aur"),
-            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
-        ],
+        &both,
     );
     assert_success(&primed);
 
-    // Now refresh only pacman. The picker starts from a cache that still has
-    // slow-aur, but the fresh snapshot does not; fzf must be told to reload.
+    // Now run with only pacman enabled. The disabled AUR row must never reach
+    // fzf, so no reload snapshot is needed, and the background refresh must
+    // not erase the AUR rows from the shared cache.
     let input_path = env.dir.path().join("fzf-input.tsv");
     fs::write(&input_path, "").unwrap();
     let snapshot_copy = env.dir.path().join("snapshot-copy.tsv");
@@ -794,19 +796,35 @@ fn picker_reload_drops_entries_that_disappeared() {
     );
     assert_success(&output);
 
-    let contents =
-        fs::read_to_string(&snapshot_copy).expect("fake fzf captured the reload snapshot");
+    let listed = fs::read_to_string(&input_path).unwrap();
     assert!(
-        contents.contains("neovim\tpacman:::neovim"),
-        "snapshot must keep the live entry: {contents}"
+        listed.contains("neovim"),
+        "the enabled row must be listed: {listed}"
     );
     assert!(
-        !contents.contains("slow-aur"),
-        "snapshot must drop entries the refresh no longer reports: {contents}"
+        !listed.contains("slow-aur"),
+        "the picker listed a disabled row: {listed}"
+    );
+    assert!(
+        !snapshot_copy.exists(),
+        "the initial list already matched the fresh view; no reload was needed"
     );
     assert!(
         snapshot_files(&env).is_empty(),
         "the picker must remove its own snapshot after exiting"
+    );
+
+    let cached = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&cached);
+    let names: Vec<String> = json_array(&cached)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "the filtered refresh erased disabled-backend rows: {names:?}"
     );
 }
 

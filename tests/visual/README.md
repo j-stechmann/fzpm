@@ -69,11 +69,12 @@ updates), then drives `fzpm` through tmux and captures the rendered pane:
   declining prints the decline message and exits 0;
 - `ESC` cancels install, update and remove with exit 130 and the correct
   message;
-- the update picker shows `ALL`, explains the action, and lists only the
-  commands that will actually run on that distro (their dry-run text is also
-  compared with the captured card);
+- the update picker shows `ALL`, explains the action, and its complete command
+  set matches `update --all --dry-run` (including an extra command, which would
+  fail the comparison);
 - the remove picker lists installed packages and shows the manager's stanza
-  (pacman uses its installed `-Qi` form);
+  (on pacman the test requires installed-only `-Qi` fields and rejects the
+  sync-only `Repository` field);
 - at 80x24 a package row, the preview and the key-hint label are still visible.
 
 The picker runs with `--no-refresh` so captures are deterministic; the live

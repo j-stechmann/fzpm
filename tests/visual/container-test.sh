@@ -99,6 +99,9 @@ mode_dir="$(fzpm cache path)" ||
 first_name() {
     head -n 1 "$mode_dir/$1/index.tsv" | cut -f 1
 }
+first_key() {
+    head -n 1 "$mode_dir/$1/index.tsv" | cut -f 2
+}
 mode_count() {
     if [ -f "$mode_dir/$1/index.tsv" ]; then
         wc -l <"$mode_dir/$1/index.tsv" | tr -d ' '
@@ -172,7 +175,7 @@ set -g escape-time 0
 EOF
     cat >/tmp/fzpm-visual-picker.sh <<'EOF'
 #!/bin/sh
-FZF_DEFAULT_OPTS='--color=fg:#ff0000,bg:#000000,hl:#00ff00' \
+FZF_DEFAULT_OPTS='--color=fg:#12ab34,bg:#000000,hl:#00ff00' \
     fzpm --no-refresh "$@"
 code=$?
 printf '%s\n' "$code" >"$FZPM_VISUAL_ARTIFACT_DIR/code"
@@ -306,7 +309,9 @@ fi
 
 first="$(first_name available)"
 installed_first="$(first_name installed)"
-say "-- first available row: $first; first installed row: $installed_first"
+available_key="$(first_key available)"
+installed_key="$(first_key installed)"
+say "-- first available row: $first ($available_key); first installed row: $installed_first ($installed_key)"
 
 if [ "$updates_total" -eq 0 ]; then
     # A fresh container often has nothing to upgrade. Copy the real available
@@ -324,6 +329,7 @@ else
     update_source=real
 fi
 update_first="$(first_name updates)"
+update_key="$(first_key updates)"
 printf 'update source: %s (%s rows)\n' "$update_source" "$updates_total" >"$ART/update-source.txt"
 pass "update view source is $update_source with $updates_total rows"
 
@@ -348,7 +354,8 @@ sleep 0.5
 capture install-initial
 
 check_list_row "picker lists cached packages" /tmp/fzpm-visual-screen.txt "$first"
-check_not_contains "picker hides the internal package keys" /tmp/fzpm-visual-screen.txt ":::"
+check_not_contains "picker hides the first internal package key" /tmp/fzpm-visual-screen.txt "$available_key"
+check_not_contains "picker hides backend key prefixes" /tmp/fzpm-visual-screen.txt "$MANAGER:"
 check_contains "picker shows the key-hint label at the bottom" /tmp/fzpm-visual-screen.txt \
     "alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
 check_matches "picker preview shows the manager's own stanza" /tmp/fzpm-visual-screen.txt "$PREVIEW_RE"
@@ -369,12 +376,13 @@ screen_rows="$(wc -l </tmp/fzpm-visual-screen.txt | tr -d ' ')"
 pass "preview is below the list and the key hints sit on the bottom border"
 
 esc="$(printf '\033')"
-# The inherited option is fg:#ff0000. fzf emits it as 24-bit color on these
-# distros and quantizes to the 256-color palette on terminals without it.
-if ! grep -Eq "${esc}\\[([0-9;]*;)?(38;2;255;0;0|38;5;196)(;[0-9;]*)?m" "$ART/install-initial.ansi" 2>/dev/null; then
-    fail "the picker did not apply the inherited FZF_DEFAULT_OPTS red foreground"
+# The inherited option is a distinctive fg:#12ab34. fzf emits configured hex
+# colors as 24-bit SGR on these distros; accepting an unrelated default
+# red/cyan would let this check pass even if FZF_DEFAULT_OPTS was ignored.
+if ! grep -Eq "${esc}\\[([0-9;]*;)?38;2;18;171;52(;[0-9;]*)?m" "$ART/install-initial.ansi" 2>/dev/null; then
+    fail "the picker did not apply the inherited FZF_DEFAULT_OPTS foreground"
 fi
-pass "picker inherits FZF_DEFAULT_OPTS colors (red foreground applied)"
+pass "picker inherits FZF_DEFAULT_OPTS colors (distinctive foreground applied)"
 
 args="$(fzf_args || true)"
 [ -n "$args" ] || fail "could not read the running fzf command line"
@@ -433,6 +441,8 @@ fi
 if contains_list_row "$ART/install-no-match.txt" "$first"; then
     fail "a no-match query left $first visible as a stale row"
 fi
+check_not_contains "a no-match query does not leak the hidden key" \
+    "$ART/install-no-match.txt" "$MANAGER:"
 pass "a no-match query shows 0/$total without stale rows"
 tmux send-keys -t "$SESS" C-u
 sleep 0.4
@@ -567,7 +577,11 @@ sleep 0.2
 capture update-initial
 check_contains "update picker offers the ALL entry" "$ART/update-initial.txt" "ALL"
 check_list_row "update picker shows update rows" "$ART/update-initial.txt" "$update_first"
+check_not_contains "update picker hides the first internal package key" "$ART/update-initial.txt" "$update_key"
+check_not_contains "update picker hides backend key prefixes" "$ART/update-initial.txt" "$MANAGER:"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
+check_contains "update picker explains the full upgrade" "$ART/update-initial.txt" \
+    "Runs each enabled backend's full upgrade."
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
@@ -577,19 +591,33 @@ for absent in $ALL_ABSENT; do
 done
 
 # Tie the captured card to the command the action plans for this same cache
-# instead of trusting the per-distro expectation alone.
+# instead of trusting the per-distro expectation alone. Compare the complete
+# command sets, not just one direction, so an extra card command fails too.
+# The card and dry run both include the sudo wrapper; normalize it away only to
+# keep the comparison independent of the outer uid.
+normalize_command() {
+    sed -E 's/^sudo (--preserve-env=[^ ]+ )?-- //'
+}
 dry="$(fzpm update --all --yes --dry-run 2>&1)" ||
     fail "could not dry-run the ALL action"
 expected_commands="$(printf '%s\n' "$dry" |
     sed -n 's/^\$ //p' |
-    sed 's/^sudo -- //')"
+    normalize_command |
+    sort)"
+card_commands="$(sed -n '/The following commands run non-interactively/,/The package list refreshes/p' \
+    /tmp/fzpm-visual-all-card.txt |
+    sed -n 's/^.*│  \{2,\}\(.*[^ ]\) *│$/\1/p' |
+    normalize_command |
+    sort)"
 [ -n "$expected_commands" ] || fail "the ALL dry run did not print any commands"
-while IFS= read -r command; do
-    [ -n "$command" ] || continue
-    check_contains "ALL preview matches the dry-run command" /tmp/fzpm-visual-all-card.txt "$command"
-done <<EOF
-$expected_commands
-EOF
+if [ "$card_commands" != "$expected_commands" ]; then
+    say "--- expected commands ---"
+    printf '%s\n' "$expected_commands"
+    say "--- captured card commands ---"
+    printf '%s\n' "$card_commands"
+    fail "the ALL preview command set differs from the dry run"
+fi
+pass "ALL preview command set matches the dry run"
 
 # The ALL marker is the first input and therefore sits at the bottom of
 # fzf's default layout; Up moves to the first package row above it.
@@ -630,7 +658,13 @@ sleep 0.4
 capture remove-initial
 check_list_row "remove picker lists installed packages" "$ART/remove-initial.txt" "$installed_first"
 check_matches "remove preview shows the manager stanza" "$ART/remove-initial.txt" "$PREVIEW_RE"
-check_not_contains "remove picker hides the internal package keys" "$ART/remove-initial.txt" ":::"
+check_not_contains "remove picker hides the first internal package key" "$ART/remove-initial.txt" "$installed_key"
+check_not_contains "remove picker hides backend key prefixes" "$ART/remove-initial.txt" "$MANAGER:"
+if [ "$MANAGER" = pacman ]; then
+    # -Qi is the installed stanza; Repository only appears in the sync -Sii view.
+    check_contains "remove preview uses the installed pacman stanza" "$ART/remove-initial.txt" "Install Date"
+    check_not_contains "remove preview is not the sync pacman stanza" "$ART/remove-initial.txt" "Repository"
+fi
 tmux send-keys -t "$SESS" Escape
 if ! wait_for_done; then
     capture remove-cancel-timeout

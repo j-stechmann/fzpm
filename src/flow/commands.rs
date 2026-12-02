@@ -37,15 +37,16 @@ impl ListKind {
 /// `explicit` is true for `--refresh`: that may ask for sudo. An implicit
 /// refresh stays rootless.
 fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
-    let has_cache = cache::has_index(mode);
-    if !explicit && has_cache && !cache::is_stale(mode) {
+    let usable = super::cache_is_usable(app, mode);
+    if !explicit && usable && !cache::is_stale(mode) {
         return Ok(());
     }
     if app.opts.no_refresh {
-        if !has_cache {
-            return Err(AppError::usage(
-                "no cache available and --no-refresh was given",
-            ));
+        if !usable {
+            return Err(AppError::usage(format!(
+                "no cache for the enabled backends in {} mode and --no-refresh was given",
+                mode.name()
+            )));
         }
         // A stale cache is still better than failing when refreshing is off.
         return Ok(());
@@ -64,7 +65,7 @@ pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> R
     ensure_cache(app, mode, refresh)?;
     let mut packages: Vec<Package> = cache::load_packages(mode)
         .into_iter()
-        .filter(|pkg| app.manager.config.allows(&pkg.backend))
+        .filter(|pkg| app.manager.allows(&pkg.backend))
         .collect();
     packages.sort_by_key(|pkg| pkg.name.to_lowercase());
     if let Some(limit) = limit {
@@ -88,7 +89,7 @@ pub fn search(
     let needle = query.to_lowercase();
     let mut matches: Vec<(Package, String)> = cache::load_packages(mode)
         .into_iter()
-        .filter(|pkg| app.manager.config.allows(&pkg.backend))
+        .filter(|pkg| app.manager.allows(&pkg.backend))
         .filter_map(|pkg| {
             let name = pkg.name.to_lowercase();
             name.contains(&needle).then_some((pkg, name))

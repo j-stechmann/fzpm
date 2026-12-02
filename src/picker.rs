@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::backend::{Manager, RefreshMsg};
+use crate::backend::{Config, Manager, RefreshMsg};
 use crate::cache::{self, Mode};
 use crate::cancel::CancelToken;
 use crate::error::{AppError, Result};
@@ -54,6 +54,10 @@ struct RefreshWriter {
     socket_path: Option<PathBuf>,
     mode: Mode,
     show_all: bool,
+    config: Config,
+    /// Backends this picker actually queried; rows from any other backend are
+    /// preserved in the cache but never shown.
+    detected: HashSet<String>,
     /// Whether the filtered initial list already shows the synthetic ALL row.
     all_initial: bool,
     do_refresh: bool,
@@ -152,10 +156,9 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     // cached row still triggers the usual reload.
     let cached: Vec<cache::IndexEntry> = cached_all
         .iter()
-        .filter(|entry| manager.config.allows_key(&entry.key))
+        .filter(|entry| manager.allows_key(&entry.key))
         .cloned()
         .collect();
-    let all_initial = options.show_all && !cached.is_empty();
     let cache_was_stale = cache::is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
@@ -195,7 +198,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     // Send the pre-built snapshot before starting the backend refreshes. fzf
     // can ingest the full cached list without competing with package-manager
     // parsing/network work, which keeps the initial view complete and snappy.
-    let (initial, pipe_open) = write_initial_list(stdin, &cached, options.show_all);
+    let (initial, pipe_open, all_initial) = write_initial_list(stdin, &cached, options.show_all);
 
     let (tx, rx) = mpsc::channel::<RefreshMsg>();
     let cancel = CancelToken::new();
@@ -214,7 +217,15 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
             initial: Some(initial),
             pipe_open,
             cached_keys: cached_all.iter().map(|entry| entry.key.clone()).collect(),
-            cached_lines: cached_all.into_iter().map(|entry| entry.line).collect(),
+            // Only the filtered lines are actually displayed; keeping the
+            // disabled ones here would force a reload on every filtered run.
+            cached_lines: cached.iter().map(|entry| entry.line.clone()).collect(),
+            config: manager.config.clone(),
+            detected: manager
+                .ids()
+                .iter()
+                .map(|id| id.as_str().to_string())
+                .collect(),
             session_file,
             snapshot_path,
             socket_path,
@@ -328,19 +339,22 @@ fn picker_command(
     command
 }
 
-/// Write the cached rows to fzf and report whether its input pipe stayed open.
+/// Write the cached rows to fzf and report whether its input pipe stayed open
+/// and whether the synthetic ALL row was part of the initial list.
 fn write_initial_list(
     stdin: std::process::ChildStdin,
     cached: &[cache::IndexEntry],
     show_all: bool,
-) -> (BufWriter<std::process::ChildStdin>, bool) {
+) -> (BufWriter<std::process::ChildStdin>, bool, bool) {
     let mut initial = BufWriter::new(stdin);
     let mut pipe_open = true;
-    if show_all
-        && !cached.is_empty()
-        && writeln!(initial, "{}", Package::all_marker().index_line()).is_err()
-    {
-        pipe_open = false;
+    let mut all_written = false;
+    if show_all && !cached.is_empty() {
+        if writeln!(initial, "{}", Package::all_marker().index_line()).is_err() {
+            pipe_open = false;
+        } else {
+            all_written = true;
+        }
     }
     if pipe_open {
         for entry in cached {
@@ -351,7 +365,7 @@ fn write_initial_list(
         }
     }
     let _ = initial.flush();
-    (initial, pipe_open)
+    (initial, pipe_open, all_written)
 }
 
 fn read_selection_lines(stdout: std::process::ChildStdout) -> Vec<String> {
@@ -462,6 +476,22 @@ fn write_refresh_stream(
                 }
             }
         }
+        if context.config.enabled.is_some() {
+            packages = cache::merge_unrefreshed(context.mode, packages, |pkg| {
+                !context.config.allows(&pkg.backend)
+                    || !context.detected.contains(pkg.backend.as_str())
+            });
+        }
+        // Rows from disabled or unavailable backends may be kept in the cache,
+        // but they must not enter the list fzf reloads.
+        let visible: Vec<Package> = packages
+            .iter()
+            .filter(|pkg| {
+                context.config.allows(&pkg.backend)
+                    && context.detected.contains(pkg.backend.as_str())
+            })
+            .cloned()
+            .collect();
         match cache::write_cache_at(context.mode, &packages, &outcome.stats, &context.generation) {
             Ok(_) => outcome.wrote_cache = true,
             Err(err) => outcome.errors.push(format!("cache write: {err}")),
@@ -472,7 +502,7 @@ fn write_refresh_stream(
         // visible forever. Replace fzf's input with the authoritative snapshot
         // when that happened. Only reload data built under the current
         // generation: a successful action may have superseded it.
-        let lines = cache::snapshot_lines(&packages, context.show_all);
+        let lines = cache::snapshot_lines(&visible, context.show_all);
         let fresh: HashSet<&str> = lines.iter().map(String::as_str).collect();
         let shown: HashSet<&str> = displayed.iter().map(String::as_str).collect();
         if fresh != shown

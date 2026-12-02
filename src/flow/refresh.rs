@@ -58,7 +58,12 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
     for error in &result.errors {
         app.out.warn(error);
     }
-    let count = cache::write_cache_at(mode, &result.packages, &result.stats, &generation)?;
+    let mut packages = result.packages;
+    if app.manager.config.enabled.is_some() {
+        packages =
+            cache::merge_unrefreshed(mode, packages, |pkg| !app.manager.allows(&pkg.backend));
+    }
+    let count = cache::write_cache_at(mode, &packages, &result.stats, &generation)?;
     let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
     app.out.info(format!(
         "Cached {} in {}ms ({}).",
@@ -73,13 +78,14 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
 ///
 /// The empty/missing update cache is the one implicit case where we ask:
 /// without the root-requiring data the command cannot answer the question it
-/// was given. Other implicit rebuilds stay rootless.
+/// was given. "Empty" is measured against the enabled backends, so a filter
+/// that leaves no visible rows still receives the explicit refresh policy.
+/// Other implicit rebuilds stay rootless.
 pub(super) fn refresh_policy_for(app: &App, mode: Mode) -> RefreshPolicy {
     if app.opts.no_refresh {
         return RefreshPolicy::Automatic;
     }
-    let has_cache = cache::has_index(mode);
-    let empty = !has_cache || cache::load_index(mode).is_empty();
+    let empty = !cache::has_index(mode) || super::visible_index(app, mode).is_empty();
     if mode == Mode::Updates && empty {
         RefreshPolicy::Explicit
     } else {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -146,13 +146,38 @@ pub fn is_stale(mode: Mode) -> bool {
 /// Stale rows predate a successful action and may name packages that are
 /// already gone. The action callers show the generic "running a full upgrade"
 /// message instead of an outdated table; the preview caller renders plans
-/// from the same rows.
+/// from these rows, while the planner filters each package by the backends it
+/// actually handles.
 pub(crate) fn cached_updates() -> Vec<Package> {
     if is_stale(Mode::Updates) {
         return Vec::new();
     }
     let mut packages = load_packages(Mode::Updates);
     packages.sort_by(|a, b| a.name.cmp(&b.name));
+    packages
+}
+
+/// Keep rows from backends that a filtered refresh did not visit.
+///
+/// A `--backend` run only rebuilds the enabled backends, but the cache file
+/// stores one snapshot for the whole mode. Without this merge, writing the
+/// new snapshot would erase the other managers' rows. Only merge from a cache
+/// built under the current generation; stale rows must not be relabelled as
+/// fresh by the new snapshot.
+pub(crate) fn merge_unrefreshed(
+    mode: Mode,
+    mut packages: Vec<Package>,
+    keep: impl Fn(&Package) -> bool,
+) -> Vec<Package> {
+    if is_stale(mode) {
+        return packages;
+    }
+    let mut seen: HashSet<String> = packages.iter().map(|pkg| pkg.key.clone()).collect();
+    for old in load_packages(mode) {
+        if keep(&old) && seen.insert(old.key.clone()) {
+            packages.push(old);
+        }
+    }
     packages
 }
 

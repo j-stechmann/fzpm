@@ -5,7 +5,7 @@ use std::process::Output;
 use crate::backend::{Action, Config, Manager, Plan};
 use crate::cache;
 use crate::model::{BackendId, Package};
-use crate::util::run_capture;
+use crate::util::{render_argv, run_capture};
 
 /// Render the fzf preview for `key` to stdout.
 ///
@@ -29,6 +29,13 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
         crate::outln!("Key: {key}");
         return Ok(());
     };
+    if !cfg.allows(&pkg.backend) {
+        crate::outln!(
+            "Package details are hidden because the {} backend is disabled.",
+            pkg.backend.label()
+        );
+        return Ok(());
+    }
     show_stanza(cfg, &pkg, mode == Some(cache::Mode::Installed));
     Ok(())
 }
@@ -100,14 +107,12 @@ fn print_output(program: &str, args: &[String], output: &Output) {
 fn print_all_card(cfg: &Config) {
     crate::outln!("ALL — update everything");
     crate::outln!();
-    crate::outln!("Runs each detected backend's full upgrade.");
+    crate::outln!("Runs each enabled backend's full upgrade.");
     crate::outln!();
     let manager = Manager::detect(cfg.clone());
-    // The card is a rendering of the same plans the action builds, so the
-    // AUR/pacman de-duplication, Flatpak scopes and empty-cache behavior
-    // cannot drift. The action may still add sudo to these package-manager
-    // commands, so the card says so explicitly instead of implying that the
-    // displayed argv is the complete executed command line.
+    // The card renders the same plans the action builds, including the
+    // sudo/env wrapper. It is recomputed in this preview process from the same
+    // configuration and cache, so it reflects this invocation's filters.
     let packages = cache::cached_updates();
     let plans = match manager.plans(Action::Update, &packages, true) {
         Ok(plans) => plans,
@@ -117,58 +122,37 @@ fn print_all_card(cfg: &Config) {
         }
     };
     if manager.ids().is_empty() {
-        crate::outln!("No supported package manager backend was detected.");
+        crate::outln!("No supported package manager backend is enabled and available.");
     } else if plans.is_empty() {
-        crate::outln!("No upgrade commands are needed for the detected backends.");
+        crate::outln!("No upgrade commands are needed for the enabled backends.");
     } else {
-        if manager.has(&BackendId::Aur) && manager.has(&BackendId::Pacman) {
-            crate::outln!(
-                "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
-            );
+        if manager.has(&BackendId::Aur) {
+            if manager.has(&BackendId::Pacman) {
+                crate::outln!(
+                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
+                );
+            } else {
+                crate::outln!(
+                    "The AUR helper upgrades repository packages as well as AUR packages."
+                );
+            }
         }
         // Keep the wording neutral: a full upgrade can include a metadata
         // refresh (`apt-get update`) before the actual upgrade command.
         crate::outln!("The following commands run non-interactively after you confirm:");
         crate::outln!();
-        let commands: Vec<(String, String)> = plans.iter().map(plan_command).collect();
-        let width = commands
+        let commands: Vec<String> = plans
             .iter()
-            .map(|(program, _)| program.len())
-            .max()
-            .unwrap_or(0);
-        for (program, args) in commands {
-            crate::outln!("  {program:<width$} {args}", width = width);
+            .map(|plan| render_argv(&crate::flow::final_argv(cfg, plan)))
+            .collect();
+        for command in commands {
+            crate::outln!("  {command}");
         }
-        if plans.iter().any(Plan::needs_credentials) {
+        if plans.iter().any(Plan::needs_credentials) && crate::sudo::required(cfg) {
             crate::outln!();
             crate::outln!("fzpm asks for administrator credentials once when needed.");
         }
     }
     crate::outln!();
     crate::outln!("The package list refreshes in the background when refresh is enabled.");
-}
-
-/// Render one plan as a compact `program args` line for the ALL card.
-///
-/// The executable path is reduced to its basename for readability; Flatpak
-/// keeps its familiar command name even when the packaged Flatpak uses an
-/// internal wrapper as `FZPM_FLATPAK_CMD`. The arguments are shown verbatim.
-fn plan_command(plan: &Plan) -> (String, String) {
-    let mut argv = plan.argv.iter();
-    let executable = argv.next();
-    let program = if plan.backend == BackendId::Flatpak {
-        "flatpak".to_string()
-    } else {
-        executable
-            .map(|value| {
-                std::path::Path::new(value)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(value)
-                    .to_string()
-            })
-            .unwrap_or_default()
-    };
-    let args = argv.cloned().collect::<Vec<_>>().join(" ");
-    (program, args)
 }

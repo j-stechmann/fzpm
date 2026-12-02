@@ -89,20 +89,6 @@ impl Config {
         }
     }
 
-    /// Whether a cache key (`backend:repo:...`) belongs to an enabled backend.
-    ///
-    /// Keys without a recognized backend prefix (for example synthetic rows)
-    /// are left alone so this filter never hides data it cannot classify.
-    pub fn allows_key(&self, key: &str) -> bool {
-        match key
-            .split_once(':')
-            .and_then(|(prefix, _)| BackendId::parse(prefix))
-        {
-            Some(id) => self.allows(&id),
-            None => true,
-        }
-    }
-
     pub fn aur_helper_name(&self) -> Option<String> {
         self.aur_helper.as_ref().map(|helper| {
             PathBuf::from(helper)
@@ -310,6 +296,25 @@ impl Manager {
 
     pub fn has(&self, id: &BackendId) -> bool {
         self.backends.iter().any(|b| &b.id() == id)
+    }
+
+    /// Whether this manager will handle `id`: enabled by the filter and
+    /// detected on this system.
+    pub fn allows(&self, id: &BackendId) -> bool {
+        self.config.allows(id) && self.has(id)
+    }
+
+    /// Whether a cache key (`backend:repo:...`) belongs to a backend this
+    /// manager will handle. Keys without a backend prefix (the synthetic
+    /// `__all__` row) are left alone.
+    pub fn allows_key(&self, key: &str) -> bool {
+        match key
+            .split_once(':')
+            .and_then(|(prefix, _)| BackendId::parse(prefix))
+        {
+            Some(id) => self.allows(&id),
+            None => true,
+        }
     }
 
     /// Refreshes that need root before this mode's cache can be fresh.

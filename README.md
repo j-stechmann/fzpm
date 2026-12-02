@@ -177,7 +177,11 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
 `paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
 `list`/`search` output, the full-upgrade table and the `ALL` preview card to
-the selected backends.
+the selected backends. An explicit name that belongs only to a disabled or
+unavailable backend is rejected with an explanation instead of being handed to
+a different manager. The AUR helper's full sysupgrade always includes
+repository packages, so `--backend aur update --all` still updates both, as the
+`ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:
 `fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`.
 
@@ -218,8 +222,9 @@ Package names may be prefixed with a backend to disambiguate duplicates:
    first (`pacman -Sy`), so they are still a partial upgrade; `ALL` uses the
    manager's full sysupgrade and does not rebuild the update cache first,
    because the sysupgrade refreshes metadata itself. Output is shown.
-5. Without cached update data, fzpm explains that apt/dnf need administrator
-   privileges to refresh and asks for sudo once (when run interactively).
+5. Without cached update data for the enabled backends, fzpm explains that
+   apt/dnf need administrator privileges to refresh and asks for sudo once
+   (when run interactively).
 6. Declining prints `Update aborted. Nothing was changed.`
 
 ### Remove
@@ -253,11 +258,13 @@ Pressing `ESC` cancels the picker and prints the corresponding
   (`--preview-window=down:50%:wrap`) with a bottom key-hint label, and fzf
   receives **no `--color` option**, so pointer, marker, prompt and list colors
   come from `FZF_DEFAULT_OPTS`/`fzf` config and the terminal theme.
-- The preview is `fzpm __preview <key>` (field 2). It runs the backend's info
-  command and prints the output verbatim: `pacman -Sii <name>` for pacman,
-  `<helper> -Siia <name>` for the AUR, `flatpak search <app>`, `apt show <name>`
-  and `dnf info <name>`. The remove picker uses the installed stanza instead
-  (`pacman -Qi` / `<helper> -Qi`). fzpm does not build or colorize the card.
+- The preview is `fzpm __preview <key>` (field 2). For a package it runs the
+  backend's info command and prints the output verbatim: `pacman -Sii <name>`
+  for pacman, `<helper> -Siia <name>` for the AUR, `flatpak search <app>`,
+  `apt show <name>` and `dnf info <name>`. The remove picker uses the installed
+  stanza instead (`pacman -Qi` / `<helper> -Qi`). The synthetic `ALL` entry is
+  instead a short card built from the same plans the action runs, including the
+  sudo wrapper when one is needed. fzpm does not colorize either view.
 - Cached lines are written to fzf before the network/backends are touched. New
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final

@@ -64,6 +64,42 @@ impl Flatpak {
         Ok(parse_installed_apps(&output))
     }
 
+    /// Every installation that has an installed ref, including runtimes.
+    ///
+    /// A full `flatpak update` also updates runtimes, so deriving the scopes
+    /// from applications alone can skip an installation that only contains
+    /// runtimes. Fall back to the application list when the older/fake
+    /// `flatpak list` does not report an installation column.
+    fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
+        if let Ok(output) =
+            super::run_text(&self.cfg.flatpak_cmd, &["list", "--columns=installation"])
+        {
+            let mut scopes = Vec::new();
+            for line in output.lines() {
+                let scope = line.trim();
+                // Application rows in the fallback have tabs; installation
+                // names do not. Named installations are valid Flatpak scope
+                // targets too, not just system/user.
+                if !scope.is_empty()
+                    && !scope.contains('\t')
+                    && !scopes.iter().any(|known| known == scope)
+                {
+                    scopes.push(scope.to_string());
+                }
+            }
+            if !scopes.is_empty() {
+                return Ok(scopes);
+            }
+        }
+        let mut scopes = Vec::new();
+        for app in self.installed_apps()? {
+            if !scopes.iter().any(|known| known == &app.installation) {
+                scopes.push(app.installation);
+            }
+        }
+        Ok(scopes)
+    }
+
     fn available_refs(&self, updates_only: bool) -> std::result::Result<Vec<AvailableRef>, String> {
         let mut args = vec![
             "remote-ls",
@@ -312,13 +348,13 @@ impl Backend for Flatpak {
         // cached rows are still useful evidence of the scopes to try.
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if action == Action::Update && all {
-            match self.installed_apps() {
-                Ok(apps) => {
-                    for app in apps {
-                        groups.entry(app.installation).or_default();
+            match self.installed_scopes() {
+                Ok(scopes) => {
+                    for scope in scopes {
+                        groups.entry(scope).or_default();
                     }
                 }
-                Err(_) if packages.is_empty() => return Ok(Vec::new()),
+                Err(err) if packages.is_empty() => return Err(err),
                 Err(_) => {
                     for pkg in packages {
                         groups.entry(scope_of(pkg).to_string()).or_default();
@@ -341,9 +377,12 @@ impl Backend for Flatpak {
             names.sort();
             names.dedup();
             let scope_flag = if scope == "user" {
-                "--user"
+                "--user".to_string()
+            } else if scope == "system" {
+                "--system".to_string()
             } else {
-                "--system"
+                // Named Flatpak installations are addressed explicitly.
+                format!("--installation={scope}")
             };
             let (label, argv) = match action {
                 Action::Install => {
@@ -359,7 +398,7 @@ impl Backend for Flatpak {
                         "install".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ];
                     if origins.len() == 1
                         && let Some(origin) = origins.iter().next()
@@ -383,7 +422,7 @@ impl Backend for Flatpak {
                         "update".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ],
                 ),
                 Action::Update => {
@@ -392,7 +431,7 @@ impl Backend for Flatpak {
                         "update".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ];
                     argv.extend(names.clone());
                     (
@@ -409,7 +448,7 @@ impl Backend for Flatpak {
                         "uninstall".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ];
                     argv.extend(names.clone());
                     (

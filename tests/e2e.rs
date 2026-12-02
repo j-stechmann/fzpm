@@ -686,7 +686,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     let none = env.run_with_env(&["__preview", "__all__"], &[("FZPM_BACKENDS", "")]);
     assert_success(&none);
     assert!(
-        stdout(&none).contains("No supported package manager backend was detected."),
+        stdout(&none).contains("No supported package manager backend is enabled and available."),
         "{}",
         stdout(&none)
     );
@@ -703,6 +703,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     let no_helper = env.run_with_env(
         &["__preview", "aur:aur::slow-aur"],
         &[
+            ("FZPM_BACKENDS", "aur"),
             ("PATH", empty_bin.to_str().unwrap()),
             ("FZPM_AUR_HELPER", ""),
         ],
@@ -729,7 +730,10 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     fs::write(&session, pkg.record_line() + "\n").unwrap();
     let custom = env.run_with_env(
         &["__preview", &pkg.key],
-        &[("FZPM_SESSION_INDEX", session.to_str().unwrap())],
+        &[
+            ("FZPM_BACKENDS", "custom"),
+            ("FZPM_SESSION_INDEX", session.to_str().unwrap()),
+        ],
     );
     assert_success(&custom);
     assert!(
@@ -1317,7 +1321,7 @@ exit 0
     let all_card = env.run_with_env(&["__preview", "__all__"], &envs);
     assert_success(&all_card);
     assert!(
-        stdout(&all_card).contains("flatpak update -y --noninteractive --user"),
+        stdout(&all_card).contains("update -y --noninteractive --user"),
         "the card must show the scope the plan will use:\n{}",
         stdout(&all_card)
     );
@@ -1426,11 +1430,143 @@ exit 0
 }
 
 #[test]
+fn flatpak_named_installation_uses_the_installation_flag() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-named",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*) printf 'custom\n' ;;
+      *) printf 'org.example.App\tExample\t1.0\tflathub\tcustom\tstable\tx86_64\n' ;;
+    esac
+    ;;
+  remote-ls)
+    case " $* " in
+      *" --updates "*) printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n' ;;
+      *) printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n' ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("--installation=custom"),
+        "the ALL card must address the named installation:\n{card_text}"
+    );
+    assert!(
+        !card_text.contains("--system"),
+        "a named installation must not be treated as a system installation:\n{card_text}"
+    );
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_success(&dry);
+    assert!(
+        stdout(&dry).contains("--installation=custom"),
+        "the action must address the named installation:\n{}",
+        stdout(&dry)
+    );
+}
+
+#[test]
+fn flatpak_enumeration_failure_is_reported_for_a_full_upgrade() {
+    let env = TestEnv::new();
+    let broken = env.script(
+        "flatpak-broken",
+        "#!/bin/sh\necho 'flatpak listing failed' >&2\nexit 3\n",
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", broken.to_str().unwrap()),
+    ];
+
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    assert!(
+        stdout(&card).contains("Could not build the upgrade plan"),
+        "{}",
+        stdout(&card)
+    );
+    assert!(
+        !stdout(&card).contains("No upgrade commands are needed"),
+        "{}",
+        stdout(&card)
+    );
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_eq!(dry.status.code(), Some(1), "{}", stderr(&dry));
+    assert!(
+        stderr(&dry).contains("flatpak"),
+        "the action must report the failed backend:\n{}",
+        stderr(&dry)
+    );
+}
+
+#[test]
+fn full_flatpak_upgrade_includes_a_scope_with_only_runtimes() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-runtime",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*) printf 'system\nuser\n' ;;
+      *) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n' ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+
+    // The user scope has runtimes but no applications. A full update must
+    // still cover it because `flatpak update` updates runtimes too.
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    for scope in ["--system", "--user"] {
+        assert!(
+            card_text.contains(&format!("update -y --noninteractive {scope}")),
+            "the card must include the runtime-only scope ({scope}):\n{card_text}"
+        );
+    }
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_success(&dry);
+    let dry_text = stdout(&dry);
+    for scope in ["--system", "--user"] {
+        assert!(
+            dry_text.contains(&format!(
+                "flatpak-runtime update -y --noninteractive {scope}"
+            )),
+            "the action must include the runtime-only scope ({scope}):\n{dry_text}"
+        );
+    }
+}
+
+#[test]
 fn preview_all_updates_every_installed_flatpak_scope() {
     let env = TestEnv::new();
     // The packaged Flatpak uses an internal wrapper as FZPM_FLATPAK_CMD. The
-    // card must keep showing the familiar `flatpak` command, while the action
-    // continues to use the wrapper.
+    // card must show the executable the action will actually use instead of
+    // substituting a more familiar name.
     let flatpak = env.script(
         "flatpak-host",
         r#"#!/bin/sh
@@ -1461,13 +1597,13 @@ exit 0
     let card_text = stdout(&card);
     for scope in ["--user", "--system"] {
         assert!(
-            card_text.contains(&format!("flatpak update -y --noninteractive {scope}")),
+            card_text.contains(&format!("flatpak-host update -y --noninteractive {scope}")),
             "the card must update every installed scope ({scope}):\n{card_text}"
         );
     }
     assert!(
-        !card_text.contains("flatpak-host"),
-        "the card must not expose the packaged Flatpak wrapper:\n{card_text}"
+        card_text.contains("flatpak-host"),
+        "the card must show the executable the action will use:\n{card_text}"
     );
 
     let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
@@ -1634,6 +1770,53 @@ fn backend_filter_hides_rows_from_disabled_backends() {
 }
 
 #[test]
+fn filtered_refresh_preserves_rows_from_disabled_backends() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    // Refresh only one backend. The cache file is shared, so the other
+    // backend's rows must be kept even though this run did not visit them.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "available",
+            "--json",
+        ],
+        &both,
+    );
+    assert_success(&filtered);
+
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&list);
+    let names: Vec<String> = json_array(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|name| name == "foo"), "{names:?}");
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "a filtered refresh erased rows from a disabled backend: {names:?}"
+    );
+}
+
+#[test]
 fn explicit_name_from_disabled_backend_is_rejected() {
     let env = TestEnv::new();
     env.pacman_script();
@@ -1708,6 +1891,32 @@ fn disabled_backend_name_is_rejected_after_a_refresh() {
     assert!(
         !env.log_contents().contains("pacman -S "),
         "the disabled AUR package reached pacman:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn pinned_name_for_an_unavailable_backend_is_rejected() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let missing = env.dir.path().join("missing-flatpak");
+    env.clear_log();
+    let rejected = env.run_with_env(
+        &["--yes", "install", "flatpak:org.example.App"],
+        &[
+            ("FZPM_BACKENDS", "pacman,flatpak"),
+            ("FZPM_FLATPAK_CMD", missing.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(2), "{}", stderr(&rejected));
+    assert!(
+        stderr(&rejected).contains("enabled but not available"),
+        "{}",
+        stderr(&rejected)
+    );
+    assert!(
+        !env.log_contents().contains("pacman -S "),
+        "the pinned name was handed to another manager:\n{}",
         env.log_contents()
     );
 }
@@ -1805,6 +2014,167 @@ exit 0
     assert!(
         listed.contains("slow-aur"),
         "the refreshed AUR update must appear:\n{listed}"
+    );
+}
+
+#[test]
+fn filtered_empty_cache_is_reported_consistently() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&refreshed);
+
+    for args in [
+        vec![
+            "--backend",
+            "aur",
+            "--no-refresh",
+            "list",
+            "--available",
+            "--json",
+        ],
+        vec!["--backend", "aur", "--no-refresh", "install"],
+    ] {
+        let output = env.run(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}\n{}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("enabled backends"),
+            "{args:?}\n{}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn cached_rows_from_unavailable_backends_are_hidden() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.script(
+        "paru",
+        r#"#!/bin/sh
+case "$1" in
+  -Sl) echo "aur slow-aur 1.0" ;;
+  -Qua) echo "slow-aur 1.0 -> 1.1" ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    for mode in ["available", "updates"] {
+        let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &both);
+        assert_success(&refreshed);
+    }
+
+    // Keep the cache, but make the AUR helper disappear. Its rows must not be
+    // reported or selectable now that the backend cannot run.
+    let missing = env.dir.path().join("missing-paru");
+    let hidden = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", missing.to_str().unwrap()),
+    ];
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &hidden);
+    assert_success(&list);
+    let names: Vec<String> = json_array(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|name| name == "foo"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name == "slow-aur"),
+        "list showed a row from an unavailable backend: {names:?}"
+    );
+
+    let input = env.dir.path().join("fzf-input.tsv");
+    let fzf = fake_fzf(
+        &env,
+        &format!("#!/bin/sh\ncat > '{}'\nexit 1\n", input.to_string_lossy()),
+    );
+    let picker = env.run_with_env(
+        &["--no-refresh", "install"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", missing.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(picker.status.code(), Some(130));
+    let listed = fs::read_to_string(&input).unwrap();
+    assert!(listed.contains("foo"), "{listed}");
+    assert!(
+        !listed.contains("slow-aur"),
+        "the picker listed a row from an unavailable backend: {listed}"
+    );
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &hidden);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        !text.contains("slow-aur"),
+        "the full-upgrade table showed a row from an unavailable backend:\n{text}"
+    );
+    assert!(text.contains("pacman -Syu --noconfirm"), "{text}");
+}
+
+#[test]
+fn filtered_empty_update_cache_uses_the_explicit_refresh_policy() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    // Seed the update cache with a pacman row only, so the enabled apt view is
+    // empty even though the cache as a whole is not.
+    let refreshed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&refreshed);
+
+    let apt_get = env.script(
+        "apt-get",
+        "#!/bin/sh\necho \"apt-get $*\" >> \"$FZPM_TEST_LOG\"\nexit 0\n",
+    );
+    let apt = env.script(
+        "apt",
+        r#"#!/bin/sh
+echo "apt $*" >> "$FZPM_TEST_LOG"
+case "$*" in
+  *--upgradable*) printf 'bar/stable 1.1 amd64 [upgradable from: 1.0]\n' ;;
+esac
+exit 0
+"#,
+    );
+    let lists = env.dir.path().join("apt-lists");
+    fs::create_dir_all(&lists).unwrap();
+    let status = env.dir.path().join("dpkg-status");
+    fs::write(&status, "").unwrap();
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nexit 130\n");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,apt"),
+        ("FZPM_APT_GET", apt_get.to_str().unwrap()),
+        ("FZPM_APT_LIST", apt.to_str().unwrap()),
+        ("FZPM_APT_LISTS", lists.to_str().unwrap()),
+        ("FZPM_DPKG_STATUS", status.to_str().unwrap()),
+        ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+    ];
+
+    // The visible apt update view is empty, so this is the same "empty update
+    // cache" case that is allowed to explain and request a privileged refresh.
+    let output = env.run_with_env(&["--backend", "apt", "--dry-run", "update"], &both);
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("apt-get update"),
+        "an empty visible update cache must use the explicit refresh policy:\n{}",
+        stdout(&output)
     );
 }
 

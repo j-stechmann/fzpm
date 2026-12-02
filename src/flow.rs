@@ -144,24 +144,24 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
     run_action(app, action, packages, false)
 }
 
+/// Whether a mode has a cache that can answer for the backends this invocation
+/// actually handles. A cache with rows only from disabled or unavailable
+/// backends is not usable, even though the file exists.
+fn cache_is_usable(app: &App, mode: Mode) -> bool {
+    cache::has_index(mode) && !visible_index(app, mode).is_empty()
+}
+
 /// Make sure the picker has something to show, refreshing synchronously when
-/// the cache is missing or an update list would be empty.
+/// the cache is missing or the enabled/available view would be empty.
 ///
 /// Returns true when a refresh actually ran.
 fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
-    let has_cache = cache::has_index(mode);
-    let visible_len = if has_cache {
-        visible_index(app, mode).len()
-    } else {
-        0
-    };
-    let needs_refresh = !has_cache || visible_len == 0;
-    if !needs_refresh {
+    if cache_is_usable(app, mode) {
         return Ok(false);
     }
     if app.opts.no_refresh {
         return Err(AppError::usage(format!(
-            "no {} cache available for the enabled backends and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+            "no cache for the enabled backends in {} mode and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
             mode.name(),
             mode.name()
         )));
@@ -186,9 +186,11 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
                 app.out.info("No updates available.");
                 Ok(Some(Vec::new()))
             }
-            Mode::Installed => Err(AppError::new("no installed packages were found")),
+            Mode::Installed => Err(AppError::new(
+                "no installed packages were found for the enabled backends; if that is wrong, run `fzpm cache refresh --mode installed`",
+            )),
             Mode::Available => Err(AppError::new(
-                "no packages were found; check your package manager backends",
+                "no packages were found for the enabled backends; run `fzpm cache refresh --mode available` or check the package manager configuration",
             )),
         };
     }
@@ -256,15 +258,15 @@ fn print_cancelled(app: &App, action: Action) {
 fn visible_cached_updates(app: &App) -> Vec<Package> {
     cache::cached_updates()
         .into_iter()
-        .filter(|pkg| app.manager.config.allows(&pkg.backend))
+        .filter(|pkg| app.manager.allows(&pkg.backend))
         .collect()
 }
 
-/// Cache index rows limited to the backends the current invocation allows.
+/// Cache index rows limited to the backends the current invocation handles.
 fn visible_index(app: &App, mode: Mode) -> Vec<cache::IndexEntry> {
     cache::load_index(mode)
         .into_iter()
-        .filter(|entry| app.manager.config.allows_key(&entry.key))
+        .filter(|entry| app.manager.allows_key(&entry.key))
         .collect()
 }
 
@@ -299,23 +301,35 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     for name in names {
         if let Some((prefix, _)) = name.split_once(':')
             && let Some(id) = BackendId::parse(prefix).filter(|id| id.is_builtin())
-            && !app.manager.config.allows(&id)
         {
-            return Err(AppError::usage(format!(
-                "backend '{}' is disabled; enable it with --backend {}",
-                id.label(),
-                id.as_str()
-            )));
+            if !app.manager.config.allows(&id) {
+                return Err(AppError::usage(format!(
+                    "backend '{}' is disabled by --backend/FZPM_BACKENDS; remove the filter or include {}",
+                    id.label(),
+                    id.as_str()
+                )));
+            }
+            if !app.manager.has(&id) {
+                return Err(AppError::usage(format!(
+                    "backend '{}' is enabled but not available on this system",
+                    id.label()
+                )));
+            }
         }
     }
 
     // Keep the pre-refresh lookup as well: a refresh only writes the enabled
     // backends, so it would otherwise erase the evidence that an explicit
-    // name belongs to a disabled backend.
-    let full_index = cache::load_index(mode);
+    // name belongs to a disabled backend. Do not use stale rows for that
+    // decision; they may name a package that has since moved.
+    let full_index = if cache::is_stale(mode) {
+        Vec::new()
+    } else {
+        cache::load_index(mode)
+    };
     let mut index: Vec<cache::IndexEntry> = full_index
         .iter()
-        .filter(|entry| app.manager.config.allows_key(&entry.key))
+        .filter(|entry| app.manager.allows_key(&entry.key))
         .cloned()
         .collect();
     let mut already_refreshed = false;
@@ -379,10 +393,17 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 };
                 if !app.manager.config.allows(&id) {
                     return Err(AppError::usage(format!(
-                        "'{}' is available from the disabled {} backend; enable it with --backend {}",
+                        "'{}' is available from the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
                         request.name,
                         id.label(),
                         id.as_str()
+                    )));
+                }
+                if !app.manager.has(&id) {
+                    return Err(AppError::usage(format!(
+                        "'{}' belongs to the {} backend, which is enabled but not available on this system",
+                        request.name,
+                        id.label()
                     )));
                 }
             }
@@ -539,7 +560,7 @@ fn describe_selection(app: &App, action: Action, packages: &[Package], all: bool
         );
     } else {
         app.out.info(format!(
-            "All {} will be applied:",
+            "Starting a full upgrade; the table shows the {} currently cached as upgradable:",
             count_label(packages.len(), "available update", "available updates")
         ));
     }
@@ -558,7 +579,7 @@ fn finish_dry_run(
 ) -> Result<i32> {
     let mut commands = Vec::new();
     for plan in plans {
-        let argv = final_argv(app, plan);
+        let argv = final_argv(&app.config, plan);
         let rendered = render_argv(&argv);
         app.out.info(format!("==> {}\n$ {}", plan.label, rendered));
         commands.push(JsonCommand::new(
@@ -635,8 +656,8 @@ fn completion_message(action: Action, all: bool, package_count: usize) -> String
     }
 }
 
-fn final_argv(app: &App, plan: &Plan) -> Vec<String> {
-    if plan.sudo && sudo::required(&app.config) {
+pub(crate) fn final_argv(config: &Config, plan: &Plan) -> Vec<String> {
+    if plan.sudo && sudo::required(config) {
         let mut argv = vec!["sudo".to_string()];
         let env_keys: Vec<String> = plan.env.iter().map(|(k, _)| k.clone()).collect();
         if !env_keys.is_empty() {
@@ -682,7 +703,7 @@ fn confirm(app: &App, action: Action) -> Result<bool> {
 }
 
 fn execute_plan(app: &App, plan: &Plan) -> Result<JsonCommand> {
-    let argv = final_argv(app, plan);
+    let argv = final_argv(&app.config, plan);
     let rendered = render_argv(&argv);
     app.out.info(format!("==> {}\n$ {}", plan.label, rendered));
 
