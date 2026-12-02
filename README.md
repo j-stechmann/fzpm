@@ -748,12 +748,17 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 
 See [LICENSE](LICENSE) for the full text.
 
-<!-- 0rwx AI:X EXECUTE label, CC0: https://0rwx.com/ -->
+The 0rwx AI:X EXECUTE label assets under `assets/0rwx-ai-x-*.svg` are
+dedicated to the public domain under CC0-1.0 by Namtao Productions; see
+<https://0rwx.com/>.
+
+<!-- 0rwx AI:X EXECUTE label, CC0: https://0rwx.com/.
+     The #gh-*-mode-only fragments follow GitHub's selected theme. -->
 <p align="right">
-  <a href="https://0rwx.com">
-    <picture>
-      <source srcset="assets/0rwx-ai-x-dark.svg" media="(prefers-color-scheme: dark)">
-      <img src="assets/0rwx-ai-x-light.svg" alt="AI:X EXECUTE" height="48">
-    </picture>
+  <a href="https://0rwx.com#gh-light-mode-only">
+    <img src="assets/0rwx-ai-x-light.svg" alt="AI:X EXECUTE" height="48">
+  </a>
+  <a href="https://0rwx.com#gh-dark-mode-only">
+    <img src="assets/0rwx-ai-x-dark.svg" alt="AI:X EXECUTE" height="48">
   </a>
 </p>
