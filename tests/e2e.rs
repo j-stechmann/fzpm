@@ -631,7 +631,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     assert_success(&all);
     assert!(stdout(&all).contains("ALL — update everything"));
     assert!(
-        stdout(&all).contains("The following commands will run"),
+        stdout(&all).contains("The following commands run non-interactively after you confirm"),
         "{}",
         stdout(&all)
     );
@@ -661,8 +661,12 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
         "{both_text}"
     );
     assert!(
-        !both_text.contains("pacman"),
+        !both_text.contains("pacman -Syu"),
         "an available AUR helper must replace the pacman sysupgrade:\n{both_text}"
+    );
+    assert!(
+        both_text.contains("pacman is not listed separately"),
+        "the card must explain why pacman has no command of its own:\n{both_text}"
     );
     assert!(!both_text.contains("flatpak"), "{both_text}");
 
@@ -1422,10 +1426,13 @@ exit 0
 }
 
 #[test]
-fn preview_all_uses_the_cached_update_scopes() {
+fn preview_all_updates_every_installed_flatpak_scope() {
     let env = TestEnv::new();
+    // The packaged Flatpak uses an internal wrapper as FZPM_FLATPAK_CMD. The
+    // card must keep showing the familiar `flatpak` command, while the action
+    // continues to use the wrapper.
     let flatpak = env.script(
-        "flatpak",
+        "flatpak-host",
         r#"#!/bin/sh
 case "$1" in
   list) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\norg.example.User\tUser\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
@@ -1447,26 +1454,31 @@ exit 0
     let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
     assert_success(&refreshed);
 
+    // The update cache only has a user-scope row. A full upgrade must still
+    // cover every installed scope rather than inheriting that narrow view.
     let card = env.run_with_env(&["__preview", "__all__"], &envs);
     assert_success(&card);
     let card_text = stdout(&card);
+    for scope in ["--user", "--system"] {
+        assert!(
+            card_text.contains(&format!("flatpak update -y --noninteractive {scope}")),
+            "the card must update every installed scope ({scope}):\n{card_text}"
+        );
+    }
     assert!(
-        card_text.contains("flatpak update -y --noninteractive --user"),
-        "the card must use the user scope from the update cache:\n{card_text}"
-    );
-    assert!(
-        !card_text.contains("--system"),
-        "the card must not add a system scope that has no cached update:\n{card_text}"
+        !card_text.contains("flatpak-host"),
+        "the card must not expose the packaged Flatpak wrapper:\n{card_text}"
     );
 
     let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
     assert_success(&dry);
     let dry_text = stdout(&dry);
-    assert!(
-        dry_text.contains("flatpak update -y --noninteractive --user"),
-        "{dry_text}"
-    );
-    assert!(!dry_text.contains("--system"), "{dry_text}");
+    for scope in ["--user", "--system"] {
+        assert!(
+            dry_text.contains(&format!("flatpak-host update -y --noninteractive {scope}")),
+            "the action must update every installed scope ({scope}):\n{dry_text}"
+        );
+    }
 }
 
 #[test]
@@ -1549,6 +1561,112 @@ exit 1
         "the preview did not receive the CLI backend filter:\n{}",
         env.log_contents()
     );
+}
+
+#[test]
+fn backend_filter_hides_rows_from_disabled_backends() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&refreshed);
+
+    let input = env.dir.path().join("fzf-input.tsv");
+    let fzf = fake_fzf(
+        &env,
+        &format!("#!/bin/sh\ncat > '{}'\nexit 1\n", input.to_string_lossy()),
+    );
+    let output = env.run_with_env(
+        &["--backend", "pacman", "--no-refresh", "install"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(130));
+    let listed = fs::read_to_string(&input).unwrap();
+    assert!(
+        listed.contains("foo"),
+        "the pacman row disappeared:\n{listed}"
+    );
+    assert!(
+        !listed.contains("slow-aur"),
+        "the picker listed a disabled AUR row:\n{listed}"
+    );
+
+    let list = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--no-refresh",
+            "list",
+            "--available",
+            "--json",
+        ],
+        &both,
+    );
+    assert_success(&list);
+    let json = json_array(&list);
+    assert!(
+        json.as_array()
+            .unwrap()
+            .iter()
+            .all(|pkg| pkg["name"] != "slow-aur"),
+        "list showed a disabled AUR row:\n{json}"
+    );
+}
+
+#[test]
+fn full_upgrade_table_hides_disabled_backends() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.script(
+        "paru",
+        r#"#!/bin/sh
+case "$1" in
+  -Qua) echo "slow-aur 1.0 -> 1.1" ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_installed("slow-aur", "1.0-1", "AUR package");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
+    assert_success(&refreshed);
+
+    let dry = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--yes",
+            "--dry-run",
+            "update",
+            "--all",
+        ],
+        &both,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        !text.contains("slow-aur"),
+        "the ALL table showed a disabled AUR row:\n{text}"
+    );
+    assert!(text.contains("pacman -Syu --noconfirm"), "{text}");
 }
 
 #[test]

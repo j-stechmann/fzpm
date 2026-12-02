@@ -100,12 +100,14 @@ fn print_output(program: &str, args: &[String], output: &Output) {
 fn print_all_card(cfg: &Config) {
     crate::outln!("ALL — update everything");
     crate::outln!();
-    crate::outln!("Selects every package that currently has an update available.");
+    crate::outln!("Runs each detected backend's full upgrade.");
     crate::outln!();
     let manager = Manager::detect(cfg.clone());
-    // The card is a rendering of the exact full-upgrade plans, using the same
-    // cached rows as the action so it cannot drift (AUR/pacman de-duplication,
-    // empty Flatpak installations and per-scope arguments included).
+    // The card is a rendering of the same plans the action builds, so the
+    // AUR/pacman de-duplication, Flatpak scopes and empty-cache behavior
+    // cannot drift. The action may still add sudo to these package-manager
+    // commands, so the card says so explicitly instead of implying that the
+    // displayed argv is the complete executed command line.
     let packages = cache::cached_updates();
     let plans = match manager.plans(Action::Update, &packages, true) {
         Ok(plans) => plans,
@@ -119,16 +121,14 @@ fn print_all_card(cfg: &Config) {
     } else if plans.is_empty() {
         crate::outln!("No upgrade commands are needed for the detected backends.");
     } else {
-        let aur_available = manager.has(&BackendId::Aur);
-        if aur_available && manager.has(&BackendId::Pacman) {
+        if manager.has(&BackendId::Aur) && manager.has(&BackendId::Pacman) {
             crate::outln!(
-                "The AUR helper upgrades repositories and AUR packages without further prompts:"
+                "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
             );
-        } else {
-            // Keep the wording neutral: a full upgrade can include a metadata
-            // refresh (`apt-get update`) before the actual upgrade command.
-            crate::outln!("The following commands will run without further prompts:");
         }
+        // Keep the wording neutral: a full upgrade can include a metadata
+        // refresh (`apt-get update`) before the actual upgrade command.
+        crate::outln!("The following commands run non-interactively after you confirm:");
         crate::outln!();
         let commands: Vec<(String, String)> = plans.iter().map(plan_command).collect();
         let width = commands
@@ -139,27 +139,36 @@ fn print_all_card(cfg: &Config) {
         for (program, args) in commands {
             crate::outln!("  {program:<width$} {args}", width = width);
         }
+        if plans.iter().any(Plan::needs_credentials) {
+            crate::outln!();
+            crate::outln!("fzpm asks for administrator credentials once when needed.");
+        }
     }
     crate::outln!();
-    crate::outln!("The package list is updated live while caches refresh.");
+    crate::outln!("The package list refreshes in the background when refresh is enabled.");
 }
 
 /// Render one plan as a compact `program args` line for the ALL card.
 ///
-/// The executable path is reduced to its basename for readability; the
-/// arguments are shown verbatim.
+/// The executable path is reduced to its basename for readability; Flatpak
+/// keeps its familiar command name even when the packaged Flatpak uses an
+/// internal wrapper as `FZPM_FLATPAK_CMD`. The arguments are shown verbatim.
 fn plan_command(plan: &Plan) -> (String, String) {
     let mut argv = plan.argv.iter();
-    let program = argv
-        .next()
-        .map(|value| {
-            std::path::Path::new(value)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(value)
-                .to_string()
-        })
-        .unwrap_or_default();
+    let executable = argv.next();
+    let program = if plan.backend == BackendId::Flatpak {
+        "flatpak".to_string()
+    } else {
+        executable
+            .map(|value| {
+                std::path::Path::new(value)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(value)
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
     let args = argv.cloned().collect::<Vec<_>>().join(" ");
     (program, args)
 }

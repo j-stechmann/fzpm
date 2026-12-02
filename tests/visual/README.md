@@ -12,7 +12,11 @@ interactive picker inside four ephemeral Podman containers:
 
 These are the supported native distro targets from `packaging/README.md`.
 The containers use their own `fzf` and package manager; the host only supplies
-the static binary and the mounted test script.
+the static binary and the mounted test script. The runner pins
+`FZPM_BACKENDS` to each image's package manager so the per-distro absence
+checks stay deterministic; backend auto-detection is covered by the Rust e2e
+tests. The image tags are intentionally floating (`latest`/`sid`), so use
+`FZPM_VISUAL_DISTROS` with pinned tags or digests when reproducing an old run.
 
 ## Requirements
 
@@ -33,6 +37,9 @@ FZPM_VISUAL_DISTROS="archlinux:latest fedora:latest" tests/visual/run.sh
 
 # cap concurrency
 FZPM_VISUAL_JOBS=2 tests/visual/run.sh
+
+# keep the build tree somewhere else
+FZPM_VISUAL_TARGET_DIR=/tmp/fzpm-visual-build tests/visual/run.sh
 ```
 
 Per-distro logs go to `target/visual-logs/<slug>.log`; screen captures go to
@@ -54,24 +61,30 @@ updates), then drives `fzpm` through tmux and captures the rendered pane:
 - the preview sits below the list, shows the manager's own stanza
   (`pacman -Sii`, `apt show`, `dnf info`) and keeps the key-hint label on the
   bottom border;
-- `FZF_DEFAULT_OPTS` colors are inherited, the result count is present, and
-  search filters by name while a no-match query shows `0/<total>`;
+- the inherited `FZF_DEFAULT_OPTS` foreground color is applied, the result
+  count is present, and search filters by name while a no-match query shows
+  `0/<total>` without a stale row;
 - `alt-p` hides and restores the preview;
 - `TAB` + `ENTER` opens the BACKEND/PACKAGE/VERSION/SOURCE confirmation table;
   declining prints the decline message and exits 0;
 - `ESC` cancels install, update and remove with exit 130 and the correct
   message;
 - the update picker shows `ALL`, explains the action, and lists only the
-  upgrade commands that will actually run on that distro;
+  commands that will actually run on that distro (their dry-run text is also
+  compared with the captured card);
 - the remove picker lists installed packages and shows the manager's stanza
-  (pacman/AUR use their installed `-Qi` form);
-- at 80x24 the list, preview and key-hint label are still visible.
+  (pacman uses its installed `-Qi` form);
+- at 80x24 a package row, the preview and the key-hint label are still visible.
 
-The update view is synthesized from the available cache only when a fresh
-container genuinely has no updates; this keeps the `ALL` row and update preview
-layout testable. A backend error in the update refresh fails the run instead of
-being hidden behind synthesized rows. `update-source.txt` in the artifact
-directory records whether the run used real or synthetic update rows.
+The picker runs with `--no-refresh` so captures are deterministic; the live
+refresh and reload paths are covered by the Rust picker tests. The update view
+is synthesized from the available cache only when a fresh container genuinely
+has no updates; this keeps the `ALL` row and update preview layout testable. A
+backend error in the update refresh fails the run instead of being hidden
+behind synthesized rows. Synthetic rows keep the available-mode names and
+status, so this layer checks layout, not version arrows. `update-source.txt` in
+the artifact directory records whether the run used real or synthetic update
+rows.
 
 ## Relationship to the other layers
 

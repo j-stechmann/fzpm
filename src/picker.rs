@@ -142,7 +142,17 @@ impl Drop for PickerCleanup {
 }
 
 pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
-    let cached = cache::load_index(options.mode);
+    let cached_all = cache::load_index(options.mode);
+    // An explicit `--backend`/FZPM_BACKENDS filter must hide disabled rows
+    // here as well as in the preview and action; otherwise selecting one
+    // looks like a no-op action. Keep the unfiltered rows for the refresh
+    // writer's change detection so an enabled backend refresh that omits a
+    // cached row still triggers the usual reload.
+    let cached: Vec<cache::IndexEntry> = cached_all
+        .iter()
+        .filter(|entry| manager.config.allows_key(&entry.key))
+        .cloned()
+        .collect();
     let cache_was_stale = cache::is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
@@ -200,8 +210,8 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         RefreshWriter {
             initial: Some(initial),
             pipe_open,
-            cached_keys: cached.iter().map(|entry| entry.key.clone()).collect(),
-            cached_lines: cached.into_iter().map(|entry| entry.line).collect(),
+            cached_keys: cached_all.iter().map(|entry| entry.key.clone()).collect(),
+            cached_lines: cached_all.into_iter().map(|entry| entry.line).collect(),
             session_file,
             snapshot_path,
             socket_path,

@@ -62,7 +62,10 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
 pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
     let mode = kind.mode();
     ensure_cache(app, mode, refresh)?;
-    let mut packages = cache::load_packages(mode);
+    let mut packages: Vec<Package> = cache::load_packages(mode)
+        .into_iter()
+        .filter(|pkg| app.manager.config.allows(&pkg.backend))
+        .collect();
     packages.sort_by_key(|pkg| pkg.name.to_lowercase());
     if let Some(limit) = limit {
         packages.truncate(limit);
@@ -85,6 +88,7 @@ pub fn search(
     let needle = query.to_lowercase();
     let mut matches: Vec<(Package, String)> = cache::load_packages(mode)
         .into_iter()
+        .filter(|pkg| app.manager.config.allows(&pkg.backend))
         .filter_map(|pkg| {
             let name = pkg.name.to_lowercase();
             name.contains(&needle).then_some((pkg, name))

@@ -38,11 +38,13 @@ case "$DISTRO" in
         KNOWN=which
         PREVIEW_RE='Name *:'
         ALL_PRESENT='pacman -Syu --noconfirm'
-        ALL_ABSENT='apt-get dnf flatpak paru'
-        say "-- installing fzf, tmux and pacman-contrib with pacman"
-        pacman -Sy --noconfirm --needed fzf tmux pacman-contrib >/dev/null 2>&1 ||
-            fail "pacman could not install fzf, tmux and pacman-contrib"
-        pacman -Sy --noconfirm >/dev/null 2>&1 || fail "pacman -Sy"
+        ALL_ABSENT='apt-get dnf flatpak paru yay'
+        say "-- upgrading pacman and installing fzf, tmux and pacman-contrib"
+        # Upgrade before installing tools: installing from a refreshed sync
+        # database without upgrading the rest of a rolling release is not
+        # supported and can produce binaries newer than the container libc.
+        pacman -Syu --noconfirm --needed fzf tmux pacman-contrib >/dev/null 2>&1 ||
+            fail "pacman could not upgrade and install fzf, tmux and pacman-contrib"
         ;;
     *debian*|*ubuntu*)
         MANAGER=apt
@@ -71,7 +73,14 @@ case "$DISTRO" in
         ;;
 esac
 
-fzf_version="$(fzf --version | awk '{print $1}')"
+# Pin the backend so the per-distro ALL-card absence checks cannot change
+# meaning when an image starts bundling another manager. Auto-detection itself
+# is covered by the Rust e2e tests and the distro matrix.
+export FZPM_BACKENDS="$MANAGER"
+
+command -v fzf >/dev/null 2>&1 || fail "fzf is not installed"
+fzf_version="$(fzf --version)" || fail "could not read the fzf version"
+fzf_version="${fzf_version%% *}"
 lowest="$(printf '%s\n%s\n' 0.71 "$fzf_version" | sort -V | head -n 1)"
 [ "$lowest" = "0.71" ] || fail "distro fzf $fzf_version is older than the 0.71 minimum"
 pass "distro fzf $fzf_version satisfies the 0.71 minimum"
@@ -224,13 +233,32 @@ line_of() {
     grep -n "$pattern" "$file" | head -n 1 | cut -d: -f1
 }
 
-contains_word() {
+contains_list_row() {
     file="$1"
-    word="$2"
-    awk -v word="$word" '
-        { for (i = 1; i <= NF; i++) if ($i == word) found = 1 }
+    name="$2"
+    awk -v name="$name" '
+        {
+            # Preview stanzas carry a colon (Name :, Package:); list rows do
+            # not. Ignore preview/prompt lines when proving a row is visible.
+            if (index($0, ":") > 0) next
+            for (i = 1; i <= NF; i++) if ($i == name) found = 1
+        }
         END { exit(found ? 0 : 1) }
     ' "$file"
+}
+
+check_list_row() {
+    label="$1"
+    file="$2"
+    name="$3"
+    if ! contains_list_row "$file" "$name"; then
+        say "--- screen ($label) ---"
+        cat "$file"
+        say "--- expected list row ---"
+        printf '%s\n' "$name"
+        fail "$label"
+    fi
+    pass "$label"
 }
 
 fzf_args() {
@@ -319,7 +347,7 @@ fi
 sleep 0.5
 capture install-initial
 
-check_contains "picker lists cached packages" /tmp/fzpm-visual-screen.txt "$first"
+check_list_row "picker lists cached packages" /tmp/fzpm-visual-screen.txt "$first"
 check_not_contains "picker hides the internal package keys" /tmp/fzpm-visual-screen.txt ":::"
 check_contains "picker shows the key-hint label at the bottom" /tmp/fzpm-visual-screen.txt \
     "alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
@@ -343,7 +371,7 @@ pass "preview is below the list and the key hints sit on the bottom border"
 esc="$(printf '\033')"
 # The inherited option is fg:#ff0000. fzf emits it as 24-bit color on these
 # distros and quantizes to the 256-color palette on terminals without it.
-if ! grep -Eq "${esc}\\[(38;2;255;0;0|38;5;196)m" "$ART/install-initial.ansi" 2>/dev/null; then
+if ! grep -Eq "${esc}\\[([0-9;]*;)?(38;2;255;0;0|38;5;196)(;[0-9;]*)?m" "$ART/install-initial.ansi" 2>/dev/null; then
     fail "the picker did not apply the inherited FZF_DEFAULT_OPTS red foreground"
 fi
 pass "picker inherits FZF_DEFAULT_OPTS colors (red foreground applied)"
@@ -383,11 +411,14 @@ say "-- install picker: search filters by package name"
 tmux send-keys -t "$SESS" -l "$KNOWN"
 sleep 0.6
 capture install-search
-if ! grep -Fq "$KNOWN" "$ART/install-search.txt"; then
+# The query itself is echoed in the prompt, so ignore prompt lines when
+# proving that a matching row is actually visible.
+if ! sed '/^>/d' "$ART/install-search.txt" | grep -Fq -- "$KNOWN"; then
     fail "searching for $KNOWN did not leave a matching package visible"
 fi
 checked="$(sed -n 's/^ *\([0-9][0-9]*\)\/\([0-9][0-9]*\).*/\1/p' "$ART/install-search.txt" | tail -n 1)"
 [ -n "$checked" ] || fail "could not read the filtered result count"
+[ "$checked" -gt 0 ] || fail "search for $KNOWN returned no results"
 [ "$checked" -lt "$total" ] || fail "search for $KNOWN did not reduce the result count"
 pass "search for $KNOWN shows $checked/$total matches"
 
@@ -399,7 +430,7 @@ capture install-no-match
 if ! grep -Fq "0/$total" "$ART/install-no-match.txt"; then
     fail "a no-match query did not show 0/$total"
 fi
-if contains_word "$ART/install-no-match.txt" "$first"; then
+if contains_list_row "$ART/install-no-match.txt" "$first"; then
     fail "a no-match query left $first visible as a stale row"
 fi
 pass "a no-match query shows 0/$total without stale rows"
@@ -430,6 +461,9 @@ check_matches "alt-p restores the preview" "$ART/install-preview-restored.txt" "
 # Selection and confirmation table.
 # ---------------------------------------------------------------------------
 say "-- install picker: multi-select and confirmation table"
+# fzf's default layout puts the first input row at the bottom. TAB selects
+# that row and moves down (a no-op at the edge), so Up then TAB selects the
+# next row above it and the confirmation table gets two packages.
 tmux send-keys -t "$SESS" Tab
 sleep 0.3
 tmux send-keys -t "$SESS" Up
@@ -521,14 +555,18 @@ if ! wait_for "$update_rows/$update_rows" 240; then
     capture update-timeout
     fail "update picker did not show $update_rows/$update_rows"
 fi
-if ! wait_for "ALL" 100; then
+if ! wait_for "ALL — update everything" 240; then
     capture update-no-all
-    fail "update picker did not show the ALL entry"
+    fail "update picker did not render the ALL card"
 fi
-sleep 0.4
+if ! wait_for "$ALL_PRESENT" 200; then
+    capture update-no-command
+    fail "update picker did not render the planned command"
+fi
+sleep 0.2
 capture update-initial
 check_contains "update picker offers the ALL entry" "$ART/update-initial.txt" "ALL"
-check_contains "update picker shows update rows" "$ART/update-initial.txt" "$update_first"
+check_list_row "update picker shows update rows" "$ART/update-initial.txt" "$update_first"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
@@ -537,6 +575,24 @@ check_contains "ALL preview lists the planned manager command" /tmp/fzpm-visual-
 for absent in $ALL_ABSENT; do
     check_not_contains "ALL preview omits undetected backend $absent" /tmp/fzpm-visual-all-card.txt "$absent"
 done
+
+# Tie the captured card to the command the action plans for this same cache
+# instead of trusting the per-distro expectation alone.
+dry="$(fzpm update --all --yes --dry-run 2>&1)" ||
+    fail "could not dry-run the ALL action"
+expected_commands="$(printf '%s\n' "$dry" |
+    sed -n 's/^\$ //p' |
+    sed 's/^sudo -- //')"
+[ -n "$expected_commands" ] || fail "the ALL dry run did not print any commands"
+while IFS= read -r command; do
+    [ -n "$command" ] || continue
+    check_contains "ALL preview matches the dry-run command" /tmp/fzpm-visual-all-card.txt "$command"
+done <<EOF
+$expected_commands
+EOF
+
+# The ALL marker is the first input and therefore sits at the bottom of
+# fzf's default layout; Up moves to the first package row above it.
 tmux send-keys -t "$SESS" Up
 if ! wait_for_regex "$PREVIEW_RE" 150; then
     capture update-no-preview
@@ -572,7 +628,7 @@ if ! wait_for_regex "$PREVIEW_RE" 150; then
 fi
 sleep 0.4
 capture remove-initial
-check_contains "remove picker lists installed packages" "$ART/remove-initial.txt" "$installed_first"
+check_list_row "remove picker lists installed packages" "$ART/remove-initial.txt" "$installed_first"
 check_matches "remove preview shows the manager stanza" "$ART/remove-initial.txt" "$PREVIEW_RE"
 check_not_contains "remove picker hides the internal package keys" "$ART/remove-initial.txt" ":::"
 tmux send-keys -t "$SESS" Escape
@@ -606,6 +662,7 @@ if ! wait_for_regex "$PREVIEW_RE" 150; then
 fi
 sleep 0.4
 capture install-80x24
+check_list_row "80x24 keeps a package row visible" "$ART/install-80x24.txt" "$first"
 preview_line="$(line_of "$PREVIEW_RE" "$ART/install-80x24.txt")"
 label_line="$(line_of "alt-p: toggle description" "$ART/install-80x24.txt")"
 screen_rows="$(wc -l <"$ART/install-80x24.txt" | tr -d ' ')"

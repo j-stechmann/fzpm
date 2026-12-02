@@ -99,7 +99,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         }
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
-        return run_action(app, action, cache::cached_updates(), true);
+        return run_action(app, action, visible_cached_updates(app), true);
     }
 
     if names.is_empty() {
@@ -109,7 +109,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 if all {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
-                    return run_action(app, action, cache::cached_updates(), true);
+                    return run_action(app, action, visible_cached_updates(app), true);
                 }
                 run_action(app, action, packages, false)
             }
@@ -252,6 +252,22 @@ fn print_cancelled(app: &App, action: Action) {
     app.out.info(message);
 }
 
+/// Cached update rows limited to the backends the current invocation allows.
+fn visible_cached_updates(app: &App) -> Vec<Package> {
+    cache::cached_updates()
+        .into_iter()
+        .filter(|pkg| app.manager.config.allows(&pkg.backend))
+        .collect()
+}
+
+/// Cache index rows limited to the backends the current invocation allows.
+fn visible_index(app: &App, mode: Mode) -> Vec<cache::IndexEntry> {
+    cache::load_index(mode)
+        .into_iter()
+        .filter(|entry| app.manager.config.allows_key(&entry.key))
+        .collect()
+}
+
 /// A package name the user asked for, optionally pinned to a backend
 /// (`aur:foo`).
 struct RequestedName {
@@ -280,12 +296,12 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         })
         .collect();
 
-    let mut index = cache::load_index(mode);
+    let mut index = visible_index(app, mode);
     let mut already_refreshed = false;
     if (index.is_empty() || cache::is_stale(mode)) && !app.opts.no_refresh {
         let policy = refresh_policy_for(app, mode);
         refresh_and_cache(app, mode, policy)?;
-        index = cache::load_index(mode);
+        index = visible_index(app, mode);
         already_refreshed = true;
     }
 
@@ -305,7 +321,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     // since the cache was built (for example a just-published AUR entry).
     if !unresolved.is_empty() && !app.opts.no_refresh && !already_refreshed {
         refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
-        let index = cache::load_index(mode);
+        let index = visible_index(app, mode);
         unresolved = unresolved
             .into_iter()
             .filter_map(|request| {

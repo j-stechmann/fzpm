@@ -89,6 +89,20 @@ impl Config {
         }
     }
 
+    /// Whether a cache key (`backend:repo:...`) belongs to an enabled backend.
+    ///
+    /// Keys without a recognized backend prefix (for example synthetic rows)
+    /// are left alone so this filter never hides data it cannot classify.
+    pub fn allows_key(&self, key: &str) -> bool {
+        match key
+            .split_once(':')
+            .and_then(|(prefix, _)| BackendId::parse(prefix))
+        {
+            Some(id) => self.allows(&id),
+            None => true,
+        }
+    }
+
     pub fn aur_helper_name(&self) -> Option<String> {
         self.aur_helper.as_ref().map(|helper| {
             PathBuf::from(helper)

@@ -175,7 +175,9 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 
 `--backend` can be repeated or comma separated (`--backend pacman,aur`) and
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
-`paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`).
+`paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
+`list`/`search` output, the full-upgrade table and the `ALL` preview card to
+the selected backends.
 Package names may be prefixed with a backend to disambiguate duplicates:
 `fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`.
 
@@ -553,7 +555,7 @@ src/
   sudo.rs        shared sudo authentication policy
   cancel.rs      cancellable refresh scopes and killable process groups
   picker.rs      fzf launch, live streaming writer, selection table
-  preview.rs     raw package-manager stanza preview
+  preview.rs     package-manager stanza preview and update ALL plan card
   cache.rs       atomic cache index/record store, session index, lookups
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/
@@ -600,7 +602,7 @@ cargo test --locked --all-targets # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
-tests/visual/run.sh            # interactive visual UX matrix (needs cargo + podman + network)
+tests/visual/run.sh            # visual UX matrix (needs cargo + x86_64-unknown-linux-gnu target + podman + network)
 tests/packaging.sh             # build/install native packages, build/run Flatpak (needs podman + network)
 ```
 

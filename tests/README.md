@@ -31,7 +31,7 @@ run a single layer:
 tests/coverage.sh
 tests/fuzz.sh                  # needs cargo-fuzz on a nightly toolchain
 tests/podman/run.sh            # needs podman and network access
-tests/visual/run.sh            # needs cargo, podman and network access
+tests/visual/run.sh            # needs cargo + the x86_64-unknown-linux-gnu target, podman and network access
 tests/packaging.sh             # needs podman and network access
 ```
 
@@ -104,14 +104,14 @@ synthesis) is defensive and not covered by design.
 Ubuntu 26.10 and Fedora, installs each distro's own `fzf` and `tmux`, and drives
 the real picker through a pty. It checks the full-screen layout, name-only
 list, below-the-list preview with the manager's stanza, bottom key-hint label,
-inherited `FZF_DEFAULT_OPTS` colors, search and no-match states, `alt-p`
+inherited `FZF_DEFAULT_OPTS` foreground color, search and no-match states, `alt-p`
 preview toggling, the confirmation table, cancellation exit codes, the update
 `ALL` card, and an 80x24 terminal. Plain-text and ANSI screen captures are
 written to `target/visual-artifacts/<slug>/` (for example
 `target/visual-artifacts/archlinux_latest/`); see `tests/visual/README.md` for
 the matrix and the slug rule. The update view is synthesized from the
-available view only when a fresh container has no real updates, so the `ALL`
-layout is always exercised.
+available view only when a fresh container has no real updates and no backend
+error, so the `ALL` layout is always exercised without masking a failure.
 
 ## Packaging
 

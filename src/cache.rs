@@ -144,9 +144,10 @@ pub fn is_stale(mode: Mode) -> bool {
 /// Packages from the update cache used to plan a full upgrade.
 ///
 /// Stale rows predate a successful action and may name packages that are
-/// already gone. The full upgrade does not need them; callers show the generic
-/// "running a full upgrade" message instead of an outdated table.
-pub fn cached_updates() -> Vec<Package> {
+/// already gone. The action callers show the generic "running a full upgrade"
+/// message instead of an outdated table; the preview caller renders plans
+/// from the same rows.
+pub(crate) fn cached_updates() -> Vec<Package> {
     if is_stale(Mode::Updates) {
         return Vec::new();
     }
