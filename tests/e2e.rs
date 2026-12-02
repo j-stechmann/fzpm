@@ -1675,6 +1675,85 @@ fn explicit_name_from_disabled_backend_is_rejected() {
 }
 
 #[test]
+fn disabled_backend_name_is_rejected_after_a_refresh() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    let aur_only = [
+        ("FZPM_BACKENDS", "aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &aur_only,
+    );
+    assert_success(&refreshed);
+    env.clear_log();
+
+    // The visible pacman index is empty, so resolution refreshes and overwrites
+    // the cache; the pre-refresh snapshot must still identify the AUR owner.
+    let blocked = env.run_with_env(
+        &["--backend", "pacman", "--yes", "install", "slow-aur"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(blocked.status.code(), Some(2), "{}", stderr(&blocked));
+    assert!(
+        stderr(&blocked).contains("disabled") && stderr(&blocked).contains("aur"),
+        "{}",
+        stderr(&blocked)
+    );
+    assert!(
+        !env.log_contents().contains("pacman -S "),
+        "the disabled AUR package reached pacman:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn pinned_backend_name_ignores_a_disabled_same_name() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    let aur_only = [
+        ("FZPM_BACKENDS", "aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &aur_only,
+    );
+    assert_success(&refreshed);
+    env.clear_log();
+
+    // `pacman:slow-aur` is an explicit request for pacman. A same-named AUR
+    // cache row must not turn it into a disabled-backend error.
+    let installed = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--yes",
+            "--no-refresh",
+            "install",
+            "pacman:slow-aur",
+        ],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+        ],
+    );
+    assert_success(&installed);
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- slow-aur"),
+        "{}",
+        env.log_contents()
+    );
+}
+
+#[test]
 fn backend_filter_refreshes_an_empty_visible_update_cache() {
     let env = TestEnv::new();
     env.pacman_script();

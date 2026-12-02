@@ -309,7 +309,15 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         }
     }
 
-    let mut index = visible_index(app, mode);
+    // Keep the pre-refresh lookup as well: a refresh only writes the enabled
+    // backends, so it would otherwise erase the evidence that an explicit
+    // name belongs to a disabled backend.
+    let full_index = cache::load_index(mode);
+    let mut index: Vec<cache::IndexEntry> = full_index
+        .iter()
+        .filter(|entry| app.manager.config.allows_key(&entry.key))
+        .cloned()
+        .collect();
     let mut already_refreshed = false;
     if (index.is_empty() || cache::is_stale(mode)) && !app.opts.no_refresh {
         let policy = refresh_policy_for(app, mode);
@@ -351,17 +359,33 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 
     for request in unresolved {
         // The lookup index is filtered to enabled backends. If the name still
-        // exists in the full cache, it belongs to a disabled backend: do not
-        // silently hand it to a different manager as a pass-through.
-        if let Some(pkg) = best_match(mode, &cache::load_index(mode), &request.name, None)
-            && !app.manager.config.allows(&pkg.backend)
-        {
-            return Err(AppError::usage(format!(
-                "'{}' is available from the disabled {} backend; enable it with --backend {}",
-                request.name,
-                pkg.backend.label(),
-                pkg.backend.as_str()
-            )));
+        // exists in the pre-refresh index, it belongs to a disabled backend:
+        // do not silently hand it to a different manager as a pass-through.
+        // Use the index keys directly because the refresh may already have
+        // overwritten the records that `best_match` would look up.
+        // A pinned request (`pacman:foo`) deliberately targets its backend and
+        // must not be rejected because another backend also knows the name.
+        if request.backend.is_none() {
+            for entry in &full_index {
+                if !key_matches_name(&entry.key, &request.name) {
+                    continue;
+                }
+                let Some(id) = entry
+                    .key
+                    .split_once(':')
+                    .and_then(|(prefix, _)| BackendId::parse(prefix))
+                else {
+                    continue;
+                };
+                if !app.manager.config.allows(&id) {
+                    return Err(AppError::usage(format!(
+                        "'{}' is available from the disabled {} backend; enable it with --backend {}",
+                        request.name,
+                        id.label(),
+                        id.as_str()
+                    )));
+                }
+            }
         }
         let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
         let backend = match request.backend {
