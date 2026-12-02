@@ -4242,6 +4242,22 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
         "{text}"
     );
 
+    // Cancellation is still a completed result for automation: one JSON
+    // object with the exit code, not an empty stdout.
+    let cancelled_json = env.run_with_env(
+        &["--json", "update"],
+        &[("FZPM_FZF_CMD", cancel.to_str().unwrap())],
+    );
+    assert_eq!(cancelled_json.status.code(), Some(130));
+    let json = json_array(&cancelled_json);
+    assert_eq!(json["accepted"], false, "{json}");
+    assert_eq!(json["success"], false, "{json}");
+    assert_eq!(json["exit_code"], 130, "{json}");
+    assert_eq!(
+        json["message"], "Update cancelled. Nothing was changed.",
+        "{json}"
+    );
+
     let empty_available = TestEnv::new();
     empty_available.script("pacman", "#!/bin/sh\nexit 0\n");
     // Give checkupdates a real (empty) scratch database to sync so the

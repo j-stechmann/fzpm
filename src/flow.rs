@@ -304,7 +304,7 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
             .warn("the cache refresh did not finish; the previous cache will be reused");
     }
     if outcome.cancelled || (outcome.selected_keys.is_empty() && !outcome.all_selected) {
-        print_cancelled(app, action);
+        print_cancelled(app, action)?;
         return Ok(None);
     }
     if outcome.all_selected {
@@ -339,13 +339,18 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
     Ok(Some(packages))
 }
 
-fn print_cancelled(app: &App, action: Action) {
+fn print_cancelled(app: &App, action: Action) -> Result<()> {
     let message = match action {
         Action::Install => "Installation cancelled. Nothing was installed.",
         Action::Update => "Update cancelled. Nothing was changed.",
         Action::Remove => "Removal cancelled. Nothing was removed.",
     };
     app.out.info(message);
+    let mut result = JsonResult::for_action(action, &[], false);
+    result.message = Some(message.to_string());
+    result.exit_code = 130;
+    app.out.print_json(&result)?;
+    Ok(())
 }
 
 /// A single read of the update cache used for both the full-upgrade table and
