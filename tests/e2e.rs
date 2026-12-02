@@ -1800,8 +1800,15 @@ fn flatpak_full_listing_fallback_keeps_runtime_only_scopes() {
         r#"#!/bin/sh
 case "$1" in
   list)
-    printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
-    printf 'org.freedesktop.Platform\t\t1.0\tflathub\tuser\tstable\tx86_64\n'
+    case " $* " in
+      *" --app "*)
+        printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
+        ;;
+      *)
+        printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
+        printf 'org.freedesktop.Platform\t\t1.0\tflathub\tuser\tstable\tx86_64\n'
+        ;;
+    esac
     ;;
 esac
 exit 0
