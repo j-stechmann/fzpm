@@ -273,12 +273,14 @@ fn single_column_scopes(output: &str) -> Vec<String> {
     let mut scopes = Vec::new();
     for line in output.lines() {
         let scope = line.trim();
-        // A single-column response contains installation names only. Full rows
-        // from a compatibility implementation contain whitespace-separated
-        // columns; refuse to guess those and let the JSON fallback identify the
-        // scope by field name instead.
+        // A single-column response contains installation names only. Flatpak
+        // prints a non-default system installation as `system (<id>)`; that
+        // display string is valid here even though it contains a space. Any
+        // other whitespace-separated line is a full compatibility row, so let
+        // the JSON fallback identify the scope by field name instead.
+        let single_column = !scope.chars().any(char::is_whitespace) || is_system_display(scope);
         if !scope.is_empty()
-            && !scope.chars().any(char::is_whitespace)
+            && single_column
             && !scope.eq_ignore_ascii_case("installation")
             && !scopes.iter().any(|known| known == scope)
         {
@@ -286,6 +288,25 @@ fn single_column_scopes(output: &str) -> Vec<String> {
         }
     }
     scopes
+}
+
+/// Whether `scope` is Flatpak's display name for a non-default system
+/// installation (`system (<id>)`).
+fn is_system_display(scope: &str) -> bool {
+    scope
+        .strip_prefix("system (")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+/// The installation identifier accepted by `flatpak --installation=NAME`.
+fn installation_id(scope: &str) -> &str {
+    scope
+        .strip_prefix("system (")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(scope)
 }
 
 /// Installation scopes from `flatpak list --json`.
@@ -447,14 +468,15 @@ impl Backend for Flatpak {
         for (scope, mut names) in groups {
             names.sort();
             names.dedup();
-            let scope_flag = if scope == "user" {
+            let installation = installation_id(&scope);
+            let scope_flag = if installation == "user" {
                 "--user".to_string()
-            } else if scope == "system" {
+            } else if installation == "system" {
                 "--system".to_string()
             } else {
-                // `--installation=NAME` addresses a non-default system-wide
-                // Flatpak installation, so it is not a user installation.
-                format!("--installation={scope}")
+                // `--installation=NAME` takes the installation id, not the
+                // `system (<id>)` display string from `flatpak list`.
+                format!("--installation={installation}")
             };
             let (label, argv) = match action {
                 Action::Install => {
@@ -570,6 +592,13 @@ mod tests {
             single_column_scopes("custom-installation\n"),
             vec!["custom-installation".to_string()]
         );
+        assert_eq!(
+            single_column_scopes("system\nsystem (custom)\n"),
+            vec!["system".to_string(), "system (custom)".to_string()]
+        );
+        assert_eq!(installation_id("system (custom)"), "custom");
+        assert_eq!(installation_id("system"), "system");
+        assert_eq!(installation_id("custom"), "custom");
     }
 
     #[test]

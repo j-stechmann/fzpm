@@ -294,10 +294,29 @@ fn cache_info_clear_and_refresh_modes() {
             .starts_with(env.cache.to_str().unwrap())
     );
 
+    let path_json = env.run(&["--json", "cache", "path"]);
+    assert_success(&path_json);
+    let json = json_array(&path_json);
+    assert_eq!(
+        json["path"],
+        env.cache.join("v9").to_str().unwrap(),
+        "{json}"
+    );
+
     let cleared = env.run(&["cache", "clear"]);
     assert_success(&cleared);
     assert!(stdout(&cleared).contains("Cache cleared."));
     assert!(!env.cache.join("v9").exists());
+
+    let cleared_json = env.run(&["--json", "cache", "clear"]);
+    assert_success(&cleared_json);
+    let json = json_array(&cleared_json);
+    assert_eq!(json["cleared"], true, "{json}");
+    assert_eq!(
+        json["cache"],
+        env.cache.join("v9").to_str().unwrap(),
+        "{json}"
+    );
 
     let info = env.run(&["cache", "info", "--json"]);
     assert_success(&info);
@@ -540,6 +559,25 @@ fn skipped_privileged_metadata_refresh_is_not_reported_as_no_updates() {
             || stderr(&update).contains("did not refresh successfully"),
         "the error must name the skipped metadata refresh:\n{}",
         stderr(&update)
+    );
+    assert!(
+        stderr(&update).contains("FZPM_NO_SUDO"),
+        "the remedy must name the disabled-sudo blocker instead of recommending an impossible refresh:\n{}",
+        stderr(&update)
+    );
+
+    let no_refresh_update = env.run_with_env(&["--no-refresh", "update"], &envs);
+    assert_eq!(
+        no_refresh_update.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&no_refresh_update),
+        stderr(&no_refresh_update)
+    );
+    let err = stderr(&no_refresh_update);
+    assert!(
+        err.contains("--no-refresh") && err.contains("FZPM_NO_SUDO"),
+        "the no-refresh remedy must name both blockers:\n{err}"
     );
 
     // Non-interactive views must not turn the same empty cache into a normal
@@ -2086,6 +2124,50 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
 }
 
 #[test]
+fn old_cache_version_is_rebuilt_instead_of_trusted() {
+    let env = TestEnv::new();
+    env.pacman_script();
+
+    // v8 is the released cache format. Its failed-refresh evidence may exist
+    // only in notes the current model cannot always interpret, so an empty v8
+    // snapshot must not answer a current invocation.
+    let old = env.cache.join("v8/updates");
+    fs::create_dir_all(old.join("records")).unwrap();
+    fs::write(old.join("index.tsv"), "").unwrap();
+    let meta = serde_json::json!({
+        "version": 8,
+        "mode": "updates",
+        "updated_at": 1,
+        "count": 0,
+        "generation": "",
+        "backends": [{
+            "backend": "pacman",
+            "count": 0,
+            "duration_ms": 0,
+            "error": null,
+            "note": "checkupdates failed: network down; using the local sync databases",
+            "preserved": false,
+            "metadata_stale": false
+        }]
+    });
+    fs::write(old.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    let output = env.run(&["--no-refresh", "--json", "update"]);
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "an old-version cache must not become a current empty view; stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        !stdout(&output).contains("No updates available."),
+        "an old-version cache must be rebuilt instead of trusted:\n{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn flatpak_user_scope_updates_and_empty_metadata() {
     let env = TestEnv::new();
     let flatpak = env.script(
@@ -2241,8 +2323,8 @@ fn flatpak_named_installation_uses_the_installation_flag() {
 case "$1" in
   list)
     case " $* " in
-      *" --columns=installation "*) printf 'custom\n' ;;
-      *) printf 'org.example.App\tExample\t1.0\tflathub\tcustom\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'system\nsystem (custom)\n' ;;
+      *) printf 'org.example.App\tExample\t1.0\tflathub\tsystem (custom)\tstable\tx86_64\n' ;;
     esac
     ;;
   remote-ls)
@@ -2267,19 +2349,41 @@ exit 0
     let card_text = stdout(&card);
     assert!(
         card_text.contains("--installation=custom"),
-        "the ALL card must address the named installation:\n{card_text}"
+        "the ALL card must address the named installation by its id:\n{card_text}"
     );
     assert!(
-        !card_text.contains("--system"),
-        "a named installation must be addressed by name, not as the default system installation:\n{card_text}"
+        card_text.contains("--system"),
+        "the default system installation must not be skipped when a named one is present:\n{card_text}"
+    );
+    assert!(
+        !card_text.contains("--installation=system (custom)"),
+        "the Flatpak display name must not be passed as the installation id:\n{card_text}"
     );
 
     let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
     assert_success(&dry);
+    let dry_text = stdout(&dry);
     assert!(
-        stdout(&dry).contains("--installation=custom"),
-        "the action must address the named installation:\n{}",
-        stdout(&dry)
+        dry_text.contains("--installation=custom"),
+        "the action must address the named installation by its id:\n{dry_text}"
+    );
+    assert!(
+        dry_text.contains("--system"),
+        "the action must include the default system installation too:\n{dry_text}"
+    );
+
+    // Selective updates use the cached package scope, which also carries the
+    // display string rather than the installation id.
+    let selective = env.run_with_env(&["--yes", "--dry-run", "update", "org.example.App"], &envs);
+    assert_success(&selective);
+    let selective_text = stdout(&selective);
+    assert!(
+        selective_text.contains("--installation=custom"),
+        "a selective update must use the installation id:\n{selective_text}"
+    );
+    assert!(
+        !selective_text.contains("--installation=system (custom)"),
+        "a selective update must not pass the display name:\n{selective_text}"
     );
 
     // A named installation is a non-default system-wide installation, so the

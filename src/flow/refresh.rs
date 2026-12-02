@@ -59,9 +59,14 @@ pub(super) fn refresh_and_cache(
     match policy {
         RefreshPolicy::Explicit => run_root_refreshes(app, &requests, &mut root_refreshed),
         RefreshPolicy::Automatic => {
+            let remedy = if app.config.no_sudo {
+                "FZPM_NO_SUDO is set; unset it or refresh that metadata as root"
+            } else {
+                "run `fzpm cache refresh` to update it"
+            };
             for request in &requests {
                 app.out.warn(format!(
-                    "{} metadata was not refreshed (requires sudo); run `fzpm cache refresh` to update it",
+                    "{} metadata was not refreshed (requires sudo); {remedy}",
                     request.backend.label()
                 ));
             }

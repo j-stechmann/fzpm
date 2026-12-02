@@ -354,6 +354,11 @@ fn automatic_refresh_does_not_ask_for_sudo() {
     // No cache and no --refresh: this is an implicit rebuild.
     let output = env.run(&["list", "--updates", "--json"]);
     assert_success(&output);
+    let text = stderr(&output);
+    assert!(
+        text.contains("FZPM_NO_SUDO"),
+        "the automatic refresh must name the disabled-sudo blocker:\n{text}"
+    );
     let log = env.log_contents();
     assert!(!log.contains("sudo -n true"), "log:\n{log}");
     assert!(!log.contains("pacman -Sy"), "log:\n{log}");

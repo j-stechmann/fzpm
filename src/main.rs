@@ -100,10 +100,7 @@ fn run(cli: Cli) -> Result<i32> {
             }
             CacheCmd::Info => flow::cache_info(&app),
             CacheCmd::Clear => flow::cache_clear(&app),
-            CacheCmd::Path => {
-                outln!("{}", flow::cache_root_path());
-                Ok(0)
-            }
+            CacheCmd::Path => flow::cache_path(&app),
         },
         Cmd::Preview { .. } => unreachable!("the preview command is handled before backend setup"),
     }

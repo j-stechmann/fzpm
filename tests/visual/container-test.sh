@@ -356,11 +356,17 @@ fi
 if cache_reports_backend_error available; then
     fail "the available cache refresh reported a backend error"
 fi
+if cache_reports_backend_error installed; then
+    fail "the installed cache refresh reported a backend error"
+fi
 if cache_reports_metadata_fallback updates; then
     fail "the update cache fell back to local metadata; its rows are not a current update list"
 fi
 if cache_reports_metadata_fallback available; then
     fail "the available cache fell back to local metadata; its rows are not a current listing"
+fi
+if cache_reports_metadata_fallback installed; then
+    fail "the installed cache fell back to local metadata; its rows are not a current listing"
 fi
 
 first="$(first_name available)"

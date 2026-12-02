@@ -274,10 +274,32 @@ pub fn cache_info(app: &App) -> Result<i32> {
 
 pub fn cache_clear(app: &App) -> Result<i32> {
     cache::clear()?;
-    app.out.info("Cache cleared.");
+    if app.opts.json {
+        #[derive(Serialize)]
+        struct Cleared {
+            cleared: bool,
+            cache: String,
+        }
+        app.out.print_json(&Cleared {
+            cleared: true,
+            cache: cache::root().display().to_string(),
+        })?;
+    } else {
+        app.out.info("Cache cleared.");
+    }
     Ok(0)
 }
 
-pub fn cache_root_path() -> String {
-    cache::root().display().to_string()
+pub fn cache_path(app: &App) -> Result<i32> {
+    let path = cache::root().display().to_string();
+    if app.opts.json {
+        #[derive(Serialize)]
+        struct PathJson {
+            path: String,
+        }
+        app.out.print_json(&PathJson { path })?;
+    } else {
+        crate::outln!("{path}");
+    }
+    Ok(0)
 }

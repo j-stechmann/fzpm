@@ -80,17 +80,16 @@ updates), then drives `fzpm` through tmux and captures the rendered pane:
   set matches `update --all --dry-run` (including an extra command, which would
   fail the comparison);
 - the remove picker lists installed packages and shows the manager's stanza
-  (on pacman the test requires installed-only `-Qi` fields and rejects the
-  sync-only `Repository` field);
+  (on pacman the test requires the installed stanza's `Install Date` field and
+  rejects the sync-only `Repository` field);
 - at 80x24 a package row, the preview and the key-hint label are still visible.
 
 The picker runs with `--no-refresh` so captures are deterministic; the live
 refresh and reload paths are covered by the Rust picker tests. The update view
 is synthesized from the available cache only when a fresh container genuinely
 has no updates; this keeps the `ALL` row and update preview layout testable. A
-backend error or rootless metadata fallback in the update refresh, or in the
-available cache the synthetic rows are copied from, fails the run instead of
-being hidden behind synthesized rows. The copied snapshot keeps the available-mode names,
+backend error or rootless metadata fallback in any of the three caches fails
+the run instead of being hidden behind synthesized rows. The copied snapshot keeps the available-mode names,
 statuses, counts and backend statistics, so this layer checks layout, not
 version arrows. `update-source.txt` in the artifact directory records whether
 the run used real or synthetic update rows.

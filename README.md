@@ -481,9 +481,10 @@ fzpm cache info --json
 - Exit codes: `0` success (also a declined prompt or nothing to do), `1` a
   backend command failed during an action or `search` found nothing, `2` usage
   error or confirmation required without a terminal, `130` the picker was
-  cancelled. A `cache refresh` that writes a partial cache still exits 0; its
-  warning and JSON `stale`/`metadata_stale` maps identify the backends that
-  need a retry.
+  cancelled. An empty stale/incomplete view exits 1 normally, or 2 when
+  `--no-refresh` leaves no usable cache. A `cache refresh` that writes a
+  partial cache still exits 0; its warning and JSON `stale`/`metadata_stale`
+  maps identify the backends that need a retry.
 
 Example JSON result:
 

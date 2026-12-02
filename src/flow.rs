@@ -18,9 +18,7 @@ mod details;
 mod refresh;
 mod report;
 
-pub use commands::{
-    ListKind, cache_clear, cache_info, cache_refresh, cache_root_path, list, search,
-};
+pub use commands::{ListKind, cache_clear, cache_info, cache_path, cache_refresh, list, search};
 use refresh::{no_cache_error, refresh_and_cache, refresh_policy_for};
 use report::{JsonCommand, JsonResult, cap};
 
@@ -184,9 +182,22 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
         mode.name()
     };
     let details = stale_view_details(app, mode);
+    let no_sudo = no_sudo_blocks_refresh(app, mode);
     Some(if app.opts.no_refresh {
+        let remedy = if no_sudo {
+            format!(
+                "remove --no-refresh and unset FZPM_NO_SUDO (or refresh the metadata as root), then run `fzpm cache refresh --mode {}`",
+                mode.name()
+            )
+        } else {
+            format!("run `fzpm cache refresh --mode {}` first", mode.name())
+        };
         AppError::usage(format!(
-            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given{details}; run `fzpm cache refresh --mode {}` first",
+            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given{details}; {remedy}"
+        ))
+    } else if no_sudo {
+        AppError::new(format!(
+            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; FZPM_NO_SUDO is set, so a refresh cannot escalate; unset it (or refresh the metadata as root), then run `fzpm cache refresh --mode {}` and retry",
             mode.name()
         ))
     } else {
@@ -195,6 +206,13 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
             mode.name()
         ))
     })
+}
+
+/// Whether disabling sudo prevents a required privileged refresh for this
+/// empty view. Used only to avoid recommending a command that would skip the
+/// same refresh again.
+fn no_sudo_blocks_refresh(app: &App, mode: Mode) -> bool {
+    app.config.no_sudo && !app.manager.root_refreshes(mode).is_empty()
 }
 
 /// The per-backend reason for an empty view, when the cache metadata has one.
