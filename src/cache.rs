@@ -138,7 +138,12 @@ pub(crate) fn mark_cache_root() -> Result<()> {
         return Ok(());
     }
     ensure_parent(&marker)?;
-    fs::write(marker, b"fzpm\n")?;
+    if let Err(err) = fs::write(&marker, b"fzpm\n") {
+        // Remove the just-created empty version root so a failed marker write
+        // cannot leave an unrecognizable directory behind.
+        let _ = fs::remove_dir(root());
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -217,10 +222,10 @@ pub fn bump_generation() -> Result<String> {
         std::process::id(),
         GENERATION_SEQ.fetch_add(1, Ordering::Relaxed)
     );
+    mark_cache_root()?;
     let final_path = generation_path();
     let tmp_path = final_path.with_extension(format!("tmp.{}", std::process::id()));
     ensure_parent(&final_path)?;
-    mark_cache_root()?;
     write_atomic_bytes(&tmp_path, &final_path, token.as_bytes())?;
     Ok(token)
 }
@@ -1018,8 +1023,8 @@ pub fn append_session(file: &mut File, pkg: &Package) -> Result<()> {
 
 pub fn create_session_file() -> Result<(PathBuf, File)> {
     let path = session_path();
-    crate::util::ensure_parent(&path)?;
     mark_cache_root()?;
+    crate::util::ensure_parent(&path)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -1074,7 +1079,7 @@ pub fn clear() -> Result<usize> {
 /// marker written by current versions or a `meta.json` with a numeric version
 /// and one of fzpm's modes.
 fn looks_like_cache_dir(path: &Path) -> bool {
-    if path.join(CACHE_MARKER).is_file() || generation_looks_like_fzpm(&path.join("generation")) {
+    if path.join(CACHE_MARKER).is_file() {
         return true;
     }
     let scratch = path.join("pacman-sync");
@@ -1090,17 +1095,6 @@ fn looks_like_cache_dir(path: &Path) -> bool {
             || index_looks_like_fzpm(&dir.join("index.tsv"))
             || records_look_like_fzpm(&dir.join("records"))
     })
-}
-
-fn generation_looks_like_fzpm(path: &Path) -> bool {
-    let Ok(value) = fs::read_to_string(path) else {
-        return false;
-    };
-    let parts: Vec<&str> = value.trim().split('-').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
 }
 
 fn index_looks_like_fzpm(path: &Path) -> bool {

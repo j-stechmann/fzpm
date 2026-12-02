@@ -532,6 +532,7 @@ pub fn parse_available_refs(output: &str) -> Vec<AvailableRef> {
 
 fn looks_like_ref(reference: &AvailableRef) -> bool {
     plausible_application(&reference.application)
+        && !reference.origin.is_empty()
         && !reference.branch.is_empty()
         && plausible_arch(&reference.arch)
 }
@@ -573,11 +574,16 @@ pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<Availa
     let mut refs = Vec::new();
     for row in rows {
         let application = field(row, &["application", "application_id"]);
+        let origin = field(row, &["origin"]);
         let branch = field(row, &["branch"]);
         let arch = field(row, &["arch"]);
-        if application.is_empty() || branch.is_empty() || !plausible_arch(&arch) {
+        if application.is_empty()
+            || origin.is_empty()
+            || branch.is_empty()
+            || !plausible_arch(&arch)
+        {
             return Err(
-                "flatpak remote-ls --json did not identify the ref (application/branch/arch); cannot read available applications"
+                "flatpak remote-ls --json did not identify the ref (application/origin/branch/arch); cannot read available applications"
                     .to_string(),
             );
         }
@@ -585,7 +591,7 @@ pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<Availa
             application,
             name: field(row, &["name"]),
             version: field(row, &["version"]),
-            origin: field(row, &["origin"]),
+            origin,
             branch,
             arch,
         });
