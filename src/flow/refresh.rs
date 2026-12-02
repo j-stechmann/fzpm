@@ -22,7 +22,7 @@ use super::{App, RefreshPolicy};
 pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) -> Result<usize> {
     if app.manager.ids().is_empty() {
         return Err(AppError::new(
-            "no supported package manager backends were found",
+            "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
         ));
     }
     // Record the generation this refresh observed. If a successful action

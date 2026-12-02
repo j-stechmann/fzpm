@@ -344,7 +344,7 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     let none = env.run_with_env(&["list", "--available", "--json"], &[("FZPM_BACKENDS", "")]);
     assert_eq!(none.status.code(), Some(1), "stderr={}", stderr(&none));
     assert!(
-        stderr(&none).contains("no supported package manager backends"),
+        stderr(&none).contains("no enabled package manager backend"),
         "{}",
         stderr(&none)
     );
@@ -357,7 +357,7 @@ fn missing_cache_with_no_refresh_and_no_backends() {
         stderr(&none_all)
     );
     assert!(
-        stderr(&none_all).contains("no supported package manager backends"),
+        stderr(&none_all).contains("no enabled package manager backend"),
         "{}",
         stderr(&none_all)
     );

@@ -581,7 +581,7 @@ check_not_contains "update picker hides the first internal package key" "$ART/up
 check_not_contains "update picker hides backend key prefixes" "$ART/update-initial.txt" "$MANAGER:"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
 check_contains "update picker explains the full upgrade" "$ART/update-initial.txt" \
-    "Runs each enabled backend's full upgrade."
+    "Runs each enabled and available backend's full upgrade."
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt

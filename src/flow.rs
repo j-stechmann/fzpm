@@ -94,7 +94,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
     if all {
         if app.manager.ids().is_empty() {
             return Err(AppError::new(
-                "no supported package manager backends were found",
+                "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
             ));
         }
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
@@ -551,7 +551,10 @@ pub(crate) fn all_card_text(manager: &Manager) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "ALL — update everything");
     let _ = writeln!(text);
-    let _ = writeln!(text, "Runs each enabled backend's full upgrade.");
+    let _ = writeln!(
+        text,
+        "Runs each enabled and available backend's full upgrade."
+    );
     let _ = writeln!(text);
     let packages = cache::cached_updates();
     let plans = match manager.plans(Action::Update, &packages, true) {
