@@ -2049,8 +2049,9 @@ case "$1" in
         printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
         ;;
       *" --system --json "*)
-        printf '[]\n'
+        # Real Flatpak prints nothing for an installation with no refs.
         ;;
+
       *" --json "*)
         printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
         ;;
@@ -2083,6 +2084,61 @@ exit 0
     assert!(
         dry_text.contains("flatpak-scoped-json update -y --noninteractive --user"),
         "the action must use the user installation:\n{dry_text}"
+    );
+}
+
+#[test]
+fn flatpak_scoped_json_failure_does_not_silently_narrow_the_plan() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-scoped-fail",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\n'
+        ;;
+      *" --user --json "*)
+        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
+        ;;
+      *" --system --json "*)
+        echo 'system listing exploded' >&2
+        exit 4
+        ;;
+      *" --json "*)
+        printf '[{"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable"}]\n'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("Could not build the upgrade plan")
+            && card_text.contains("system listing exploded"),
+        "the scoped failure must be reported instead of narrowing the plan:\n{card_text}"
+    );
+    assert!(
+        !card_text.contains("--user"),
+        "the card must not silently fall back to only the user scope:\n{card_text}"
+    );
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_ne!(dry.status.code(), Some(0));
+    assert!(
+        !stdout(&dry).contains("--user"),
+        "the action must not silently fall back to only the user scope:\n{}",
+        stdout(&dry)
     );
 }
 

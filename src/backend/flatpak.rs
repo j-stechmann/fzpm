@@ -100,9 +100,9 @@ impl Flatpak {
         // scope actually contains rows instead of guessing.
         let mut scopes = Vec::new();
         for flag in ["--user", "--system"] {
-            if let Ok(scoped) = super::run_text(&self.cfg.flatpak_cmd, &["list", flag, "--json"])
-                && json_has_rows(&scoped)?
-            {
+            let scoped = super::run_text(&self.cfg.flatpak_cmd, &["list", flag, "--json"])
+                .map_err(|err| format!("{err} (while checking the {flag} installation)"))?;
+            if json_has_rows(&scoped)? {
                 scopes.push(flag.trim_start_matches('-').to_string());
             }
         }
@@ -319,6 +319,11 @@ pub fn installation_scopes_from_json(
 }
 
 fn json_has_rows(output: &str) -> std::result::Result<bool, String> {
+    // A scoped installation with no refs can print nothing at all while still
+    // exiting successfully; that means zero rows, not malformed JSON.
+    if output.trim().is_empty() {
+        return Ok(false);
+    }
     let value: serde_json::Value = serde_json::from_str(output)
         .map_err(|err| format!("flatpak list --json returned invalid JSON: {err}"))?;
     Ok(value.as_array().is_some_and(|rows| !rows.is_empty()))
