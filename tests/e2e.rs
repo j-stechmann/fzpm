@@ -385,12 +385,71 @@ fn failing_backend_is_reported_and_cached_without_data() {
     assert_success(&listed);
     assert_eq!(json_array(&listed).as_array().unwrap().len(), 0);
 
+    // A failed attempt produced no data, so with refreshing disabled this is
+    // not a valid empty snapshot; it must be reported as a missing cache.
+    let no_refresh = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_eq!(no_refresh.status.code(), Some(2), "{}", stderr(&no_refresh));
+    assert!(
+        stderr(&no_refresh).contains("enabled backends"),
+        "{}",
+        stderr(&no_refresh)
+    );
+
     let human = env.run(&["cache", "info"]);
     assert_success(&human);
     assert!(stdout(&human).contains("error:"), "{}", stdout(&human));
 
     let searched = env.run(&["search", "anything"]);
     assert_eq!(searched.status.code(), Some(1));
+}
+
+#[test]
+fn stale_empty_picker_views_refresh_before_erroring() {
+    // An empty snapshot that a later action made stale is not a valid "nothing
+    // installed/available" answer; the picker must rebuild it first.
+    let env = TestEnv::new();
+    env.pacman_script();
+    let primed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&primed);
+    assert_eq!(json_array(&primed)["total"], 0);
+    let bumped = env.run(&["--yes", "install", "pacman:foo"]);
+    assert_success(&bumped);
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+
+    let input = env.dir.path().join("install-input.tsv");
+    let fzf = fake_fzf(
+        &env,
+        &format!("#!/bin/sh\ncat > '{}'\nexit 130\n", input.to_string_lossy()),
+    );
+    let install = env.run_with_env(&["install"], &[("FZPM_FZF_CMD", fzf.to_str().unwrap())]);
+    assert_eq!(install.status.code(), Some(130), "{}", stderr(&install));
+    let listed = fs::read_to_string(&input).unwrap();
+    assert!(
+        listed.contains("foo"),
+        "the stale empty available cache was not rebuilt before opening the picker:\n{listed}"
+    );
+
+    let remove_env = TestEnv::new();
+    remove_env.pacman_script();
+    let primed = remove_env.run(&["cache", "refresh", "--mode", "installed", "--json"]);
+    assert_success(&primed);
+    assert_eq!(json_array(&primed)["total"], 0);
+    let bumped = remove_env.run(&["--yes", "remove", "pacman:foo"]);
+    assert_success(&bumped);
+    remove_env.add_installed("foo", "1.0-1", "foo");
+
+    let input = remove_env.dir.path().join("remove-input.tsv");
+    let fzf = fake_fzf(
+        &remove_env,
+        &format!("#!/bin/sh\ncat > '{}'\nexit 130\n", input.to_string_lossy()),
+    );
+    let remove = remove_env.run_with_env(&["remove"], &[("FZPM_FZF_CMD", fzf.to_str().unwrap())]);
+    assert_eq!(remove.status.code(), Some(130), "{}", stderr(&remove));
+    let listed = fs::read_to_string(&input).unwrap();
+    assert!(
+        listed.contains("foo"),
+        "the stale empty installed cache was not rebuilt before opening the picker:\n{listed}"
+    );
 }
 
 #[test]

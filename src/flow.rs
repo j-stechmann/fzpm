@@ -162,10 +162,12 @@ fn cache_is_usable(app: &App, mode: Mode) -> bool {
 /// Returns true when a refresh actually ran.
 fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
     let usable = cache_is_usable(app, mode);
-    // An update view with no visible rows is the one case that is rebuilt even
-    // when the snapshot is fresh: the point of the picker is to discover new
-    // updates, and that may require the explicit sudo-refresh policy.
-    let needs_refresh = !usable || (mode == Mode::Updates && visible_index(app, mode).is_empty());
+    let visible_empty = visible_index(app, mode).is_empty();
+    // An empty view is rebuilt when it is stale, and the update view is rebuilt
+    // even when its snapshot is fresh: the point of the update picker is to
+    // discover new updates, and that may require the explicit sudo policy.
+    let needs_refresh =
+        !usable || (visible_empty && (mode == Mode::Updates || app.manager.is_stale(mode)));
     if !needs_refresh {
         return Ok(false);
     }

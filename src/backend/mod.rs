@@ -323,7 +323,9 @@ impl Manager {
     /// This is deliberately weaker than freshness: a snapshot can cover a
     /// backend while still being stale. It answers "was this backend part of
     /// the snapshot at all", which keeps an empty but successfully refreshed
-    /// cache usable under `--no-refresh`.
+    /// cache usable under `--no-refresh`. A failed attempt is not coverage: an
+    /// empty index from a failed backend must be rebuilt or reported as
+    /// missing, not mistaken for a valid empty result.
     pub fn cache_has_backends(&self, mode: Mode) -> bool {
         let ids = self.ids();
         if ids.is_empty() {
@@ -332,8 +334,11 @@ impl Manager {
         let Some(meta) = crate::cache::load_meta(mode) else {
             return false;
         };
-        ids.iter()
-            .all(|id| meta.backends.iter().any(|stat| stat.backend == id.as_str()))
+        ids.iter().all(|id| {
+            meta.backends
+                .iter()
+                .any(|stat| stat.backend == id.as_str() && stat.error.is_none())
+        })
     }
 
     /// Whether cached data for this invocation's backends was refreshed under
