@@ -647,10 +647,9 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         .filter(|entry| app.manager.allows_key(&entry.key))
         .cloned()
         .collect();
-    if mode == Mode::Updates {
-        // An installed app with no pending update is absent from the update
-        // index, but it is still ownership evidence for the disabled/unavailable
-        // check below.
+    if mode != Mode::Installed {
+        // Installed rows are ownership evidence even when the current view
+        // (available or updates) does not contain the name.
         full_index.extend(cache::load_index(Mode::Installed));
     }
     let mut already_refreshed = false;
@@ -698,10 +697,10 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // `best_match` would look up.
         // A pinned request (`pacman:foo`) deliberately targets its backend and
         // must not be rejected because another backend also knows the name.
+        let mut allowed_owner: Option<BackendId> = None;
         if request.backend.is_none() {
             let mut disabled = None;
             let mut unavailable = None;
-            let mut has_allowed_owner = false;
             for entry in &full_index {
                 if !key_matches_name(&entry.key, &request.name) {
                     continue;
@@ -714,9 +713,9 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                     continue;
                 };
                 if app.manager.allows(&id) {
-                    // Another owner is usable, so the disabled/unavailable
-                    // records are not the only way to resolve this name.
-                    has_allowed_owner = true;
+                    // Retain the owner so a corrupt/missing record still routes
+                    // to the manager that actually owns the name.
+                    allowed_owner = Some(id);
                     break;
                 }
                 if !app.manager.config.allows(&id) {
@@ -725,7 +724,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                     unavailable.get_or_insert(id);
                 }
             }
-            if !has_allowed_owner {
+            if allowed_owner.is_none() {
                 if let Some(id) = disabled {
                     return Err(AppError::usage(format!(
                         "'{}' is provided by the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
@@ -743,11 +742,8 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 }
             }
         }
-        if action == Action::Update
-            && let Some(snapshot) = cache::load_coherent(Mode::Installed)
-        {
-            let installed_index: Vec<cache::IndexEntry> = snapshot
-                .index
+        if action == Action::Update {
+            let installed_index: Vec<cache::IndexEntry> = cache::load_index(Mode::Installed)
                 .into_iter()
                 .filter(|entry| app.manager.allows_key(&entry.key))
                 .collect();
@@ -784,9 +780,12 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
         let backend = match request.backend {
             Some(id) => id,
-            None => app.manager.primary_backend(&request.name).ok_or_else(|| {
-                AppError::new(format!("no backend available to handle '{}'", request.name))
-            })?,
+            None => match allowed_owner {
+                Some(id) => id,
+                None => app.manager.primary_backend(&request.name).ok_or_else(|| {
+                    AppError::new(format!("no backend available to handle '{}'", request.name))
+                })?,
+            },
         };
         if backend == BackendId::Flatpak && flatpak_ref_parts(&request.name).is_some() {
             return Err(flatpak_ref_error(action, &request.name, mode));

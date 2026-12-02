@@ -53,8 +53,11 @@ impl Flatpak {
     }
 
     fn installed_apps(&self) -> std::result::Result<Vec<InstalledApp>, String> {
-        if let Ok(json) = super::run_text(&self.cfg.flatpak_cmd, &["list", "--app", "--json"])
-            && !json.trim().is_empty()
+        if let Ok(json) = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &["list", "--app", "--json"],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) && !json.trim().is_empty()
             && let Ok(apps) = parse_installed_apps_json(&json)
         {
             return Ok(apps);
@@ -101,10 +104,14 @@ impl Flatpak {
     /// identified by field name rather than a version-dependent column order;
     /// refuse to guess if even that cannot identify the scope.
     fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
-        // Prefer JSON: it identifies the installation by field name and is
-        // not affected by localized headers or a data-dependent text layout.
-        if let Ok(json) = super::run_text(&self.cfg.flatpak_cmd, &["list", "--json"])
-            && !json.trim().is_empty()
+        // Prefer JSON: it identifies the installation by field name and is not
+        // affected by a data-dependent text layout. Force a stable locale so
+        // the field names themselves are not localized.
+        if let Ok(json) = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &["list", "--json"],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) && !json.trim().is_empty()
             && let Ok(Some(scopes)) = installation_scopes_from_json(&json)
         {
             return Ok(scopes);
@@ -145,8 +152,11 @@ impl Flatpak {
         if updates_only {
             json_args.push("--updates");
         }
-        if let Ok(json) = super::run_text(&self.cfg.flatpak_cmd, &json_args)
-            && !json.trim().is_empty()
+        if let Ok(json) = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &json_args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) && !json.trim().is_empty()
             && let Ok(refs) = parse_available_refs_json(&json)
         {
             return Ok(refs);

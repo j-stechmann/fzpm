@@ -6365,3 +6365,114 @@ exit 0
         stderr(&output)
     );
 }
+
+#[test]
+fn install_uses_an_installed_flatpak_owner_instead_of_pacman() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let flatpak = env.script(
+        "flatpak-owner",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'user\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &both,
+    );
+    assert_success(&installed);
+    let available = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[("FZPM_BACKENDS", "pacman")],
+    );
+    assert_success(&available);
+
+    let output = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "install",
+            "org.example.App",
+        ],
+        &both,
+    );
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(
+        text.contains("install -y --noninteractive org.example.App") && !text.contains("pacman -S"),
+        "the installed Flatpak owner must not be handed to pacman:\n{text}"
+    );
+}
+
+#[test]
+fn corrupt_installed_record_does_not_fall_through_to_pacman() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let flatpak = env.script(
+        "flatpak-corrupt-owner",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'user\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &both,
+    );
+    assert_success(&installed);
+    let records = env.cache.join("v11/installed/records");
+    for entry in fs::read_dir(&records).unwrap().flatten() {
+        if entry.path().extension().and_then(|ext| ext.to_str()) == Some("tsv") {
+            fs::write(entry.path(), b"").unwrap();
+        }
+    }
+
+    let output = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "org.example.App",
+        ],
+        &both,
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("not in the installed cache") && !text.contains("pacman -R"),
+        "a corrupt owner record must fail closed instead of using pacman:\n{text}"
+    );
+}

@@ -534,6 +534,7 @@ fn prune_snapshots_in(dir: &Path) {
 }
 
 pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
+    let _lock = ModeLock::acquire(mode, false);
     let index = load_index_unlocked(mode);
     match load_meta(mode) {
         Some(meta) if meta.count == index.len() && index_hash(&index) == meta.index_hash => index,
