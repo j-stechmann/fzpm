@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn fallback_listing_ignores_unknown_shapes_and_duplicate_scopes() {
-        assert!(installation_scopes_from_listing("system\n") == Vec::<String>::new());
+        assert!(installation_scopes_from_listing("system\n").is_empty());
         let repeated = concat!(
             "A\torg.example.A\t1.0\tstable\tflathub\tsystem\n",
             "B\torg.example.B\t1.0\tstable\tflathub\tsystem\n",
