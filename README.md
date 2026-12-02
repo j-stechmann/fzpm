@@ -41,11 +41,12 @@ $ fzpm remove           # pick installed packages, confirm, remove
    refreshes as part of a confirmed install/update. The cache stores one row
    per package identity per manager; exact duplicate identities are collapsed,
    but fzpm does not merge different backends/repositories, choose a
-   repository/remote, or compare versions itself. The preview runs the
+   repository/remote, or compare versions itself. Most previews run the
    manager's own info command (`pacman -Sii`, `<helper> -Siia`,
    `flatpak search`, `apt show`, `dnf info`), so the manager decides what is
-   shown, and the install command lets the manager resolve. Different package
-   managers remain separate.
+   shown; installed Flatpak removal previews use a cached ref summary. The
+   install command lets the manager resolve. Different package managers remain
+   separate.
 
 ## Requirements
 
@@ -292,7 +293,8 @@ Pressing `ESC` cancels the picker and prints the corresponding
   identities are collapsed, but fzpm does not merge different
   backends/repositories or resolve repository/version itself. Backends store
   `pacman -Slq` names, `paru -Sl` names, flatpak app IDs, `apt list` candidates
-  and dnf's latest rows. The preview asks the manager for its own details.
+  and dnf's latest rows. Most previews ask the manager for its own details;
+  installed Flatpak removal rows show a cached ref summary instead.
 
 Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 `ALT-P` toggle the preview, `ALT-K`/`ALT-J` scroll the preview,
@@ -304,7 +306,7 @@ Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 | --- | --- | --- |
 | pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
 | AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
-| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the preview | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` |
+| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for available/update previews and a cached installed-ref summary for removal | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` |
 | apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/remove/upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
 | dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` |
 

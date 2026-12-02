@@ -44,6 +44,9 @@ pub(super) fn refresh_and_cache(
             "a cache refresh cannot run under --dry-run; remove --dry-run to rebuild the cache",
         ));
     }
+    // Hold the root shared lock for the whole refresh so `cache clear` cannot
+    // delete the version directory between the backend queries and the write.
+    let _root_lock = crate::cache::RootLock::acquire(false);
     // Record the generation this refresh observed. If an action that started a command
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.

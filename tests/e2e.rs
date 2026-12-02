@@ -391,6 +391,10 @@ fn cache_info_clear_and_refresh_modes() {
         env.cache.join("keep-me.txt").exists(),
         "cache clear must not delete unrelated files in an overridden cache root"
     );
+    assert!(
+        !env.cache.join(".root.lock").exists(),
+        "cache clear must not leave a root lock artifact behind"
+    );
 
     // A regular file named like the current version is not fzpm's cache.
     fs::write(env.cache.join("v11"), b"unrelated").unwrap();

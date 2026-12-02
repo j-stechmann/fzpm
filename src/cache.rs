@@ -241,25 +241,26 @@ pub(crate) fn mark_cache_root() -> Result<()> {
 }
 
 #[cfg(unix)]
-struct RootLock {
+pub(crate) struct RootLock {
     file: Option<File>,
 }
 
 #[cfg(unix)]
 impl RootLock {
-    fn acquire(exclusive: bool) -> Self {
+    pub(crate) fn acquire(exclusive: bool) -> Self {
         use std::os::fd::AsRawFd;
 
-        let dir = crate::util::cache_root();
-        if fs::create_dir_all(&dir).is_err() {
-            return Self { file: None };
-        }
+        let cache = crate::util::cache_root();
+        let lock = std::env::temp_dir().join(format!(
+            "fzpm-root-{:x}.lock",
+            crate::util::fnv1a(&cache.to_string_lossy())
+        ));
         let Ok(file) = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(dir.join(".root.lock"))
+            .open(lock)
         else {
             return Self { file: None };
         };
@@ -288,11 +289,11 @@ impl Drop for RootLock {
 }
 
 #[cfg(not(unix))]
-struct RootLock;
+pub(crate) struct RootLock;
 
 #[cfg(not(unix))]
 impl RootLock {
-    fn acquire(_exclusive: bool) -> Self {
+    pub(crate) fn acquire(_exclusive: bool) -> Self {
         Self
     }
 }
