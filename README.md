@@ -427,8 +427,8 @@ $XDG_CACHE_HOME/fzpm/v11/
   `--listen` + `reload-sync`. An unchanged list is not reloaded, so the query
   and selections are left alone in the common case.
 - The reload snapshot and fzf's `--listen` socket are removed when the picker
-  exits. Leftover snapshot/temp files from a crash are pruned on the next
-  picker launch (there is no background service).
+  exits. Leftover snapshot/session/temp files older than an hour are pruned on
+  a later picker launch (there is no background service).
 - Rootless sources refresh on every rebuild. Root-requiring sources (apt, dnf,
   and pacman when `checkupdates` is unavailable) are left on the system's
   existing metadata; the cache records

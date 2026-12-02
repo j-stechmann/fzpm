@@ -328,6 +328,10 @@ fn cache_info_clear_and_refresh_modes() {
     fs::write(env.cache.join("v2/pacman-sync/fresh"), b"ok").unwrap();
     fs::create_dir_all(env.cache.join("v9/available")).unwrap();
     fs::write(env.cache.join("v9/available/.lock"), b"").unwrap();
+    fs::write(env.cache.join("v9/generation"), b"123-456-0").unwrap();
+    fs::create_dir_all(env.cache.join("v10/pacman-sync")).unwrap();
+    fs::write(env.cache.join("v10/pacman-sync/checkupdates.lock"), b"").unwrap();
+    fs::write(env.cache.join("v1/generation"), b"otherapp-token").unwrap();
     fs::create_dir_all(env.cache.join("v6/available")).unwrap();
     fs::write(
         env.cache.join("v6/available/index.tsv"),
@@ -374,6 +378,7 @@ fn cache_info_clear_and_refresh_modes() {
             && !env.cache.join("v7").exists()
             && !env.cache.join("v6").exists()
             && !env.cache.join("v5").exists()
+            && !env.cache.join("v10").exists()
             && !env.cache.join("v2").exists(),
         "cache clear must remove recognizable interrupted caches too"
     );
