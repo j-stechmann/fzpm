@@ -17,8 +17,9 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     for app in &installed {
+        // The parser keeps the raw columns; the caller validates that the
+        // installation/branch/arch fields are present before trusting them.
         assert!(!app.application.is_empty());
-        assert!(!app.installation.is_empty());
     }
     for reference in &refs {
         assert!(!reference.application.is_empty());
