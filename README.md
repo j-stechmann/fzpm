@@ -747,3 +747,13 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 ```
 
 See [LICENSE](LICENSE) for the full text.
+
+<!-- 0rwx AI:X EXECUTE label, CC0: https://0rwx.com/ -->
+<p align="right">
+  <a href="https://0rwx.com">
+    <picture>
+      <source srcset="assets/0rwx-ai-x-dark.svg" media="(prefers-color-scheme: dark)">
+      <img src="assets/0rwx-ai-x-light.svg" alt="AI:X EXECUTE" height="48">
+    </picture>
+  </a>
+</p>
