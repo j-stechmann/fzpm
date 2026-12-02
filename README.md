@@ -226,7 +226,11 @@ Package names may be prefixed with a backend to disambiguate duplicates:
    because the sysupgrade refreshes metadata itself. Output is shown.
 5. Without cached update data for the enabled backends, fzpm explains that
    apt/dnf need administrator privileges to refresh and asks for sudo once
-   (when run interactively).
+   (when run interactively). An empty update view is reported as
+   `No updates available.` only when every enabled backend has a current
+   statistic; if a backend failed, or the empty snapshot is stale and
+   `--no-refresh` was given, fzpm reports the incomplete cache and exits
+   non-zero instead.
 6. Declining prints `Update aborted. Nothing was changed.`
 
 ### Remove
@@ -395,13 +399,15 @@ $XDG_CACHE_HOME/fzpm/v8/
   instead of being dropped, except when an already-stale update snapshot is
   rebuilt: those outdated update rows are dropped rather than presented as
   current. The failed backend keeps its error and leaves the cache stale;
-  `cache refresh` warns about it and its JSON summary includes a per-mode
-  `stale` map, while later `list`/`search`/picker runs retry the backend. A
-  filtered refresh only rebuilds the selected backends; rows from the others
-  are kept and only the refreshed backends get fresh statistics. Re-enabling
-  one of the preserved backends makes the cache stale, so its old rows are
-  rebuilt before they are trusted again. A full-upgrade table still shows known
-  rows from backends that refreshed successfully and warns when the list is
+  `cache refresh` warns about it and its JSON summary includes per-mode
+  `stale` and `fresh` maps, while later `list`/`search`/picker runs retry the
+  backend. A filtered refresh only rebuilds the selected backends; rows from
+  the others are kept and only the refreshed backends get fresh statistics.
+  Preserved rows have their own statistic marked `preserved`, so the mode's
+  package count still equals the sum of its backend counts. Re-enabling one of
+  the preserved backends makes the cache stale, so its old rows are rebuilt
+  before they are trusted again. A full-upgrade table still shows known rows
+  from backends that refreshed successfully and warns when the list is
   incomplete.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.

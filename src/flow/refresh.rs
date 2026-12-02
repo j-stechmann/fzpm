@@ -15,11 +15,25 @@ use crate::util::{is_root, render_argv};
 
 use super::{App, RefreshPolicy};
 
+/// Counts from one cache rebuild.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RefreshSummary {
+    /// Rows produced by the backends that actually ran.
+    pub fresh: usize,
+    /// Rows written to the cache, including preserved rows from backends that
+    /// were not part of this refresh.
+    pub total: usize,
+}
+
 /// Rebuild `mode` from every enabled backend and persist it atomically.
 ///
 /// `policy` decides whether root-requiring metadata refreshes may prompt for
 /// sudo (`Explicit`) or must be skipped with an explanation (`Automatic`).
-pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) -> Result<usize> {
+pub(super) fn refresh_and_cache(
+    app: &App,
+    mode: Mode,
+    policy: RefreshPolicy,
+) -> Result<RefreshSummary> {
     if app.manager.ids().is_empty() {
         return Err(AppError::new(
             "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
@@ -65,29 +79,60 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
         .filter(|stat| stat.error.is_some())
         .map(|stat| stat.backend.clone())
         .collect();
+    let fresh_backends: HashSet<&str> = result
+        .stats
+        .iter()
+        .filter(|stat| stat.is_fresh())
+        .map(|stat| stat.backend.as_str())
+        .collect();
+    let fresh = result
+        .packages
+        .iter()
+        .filter(|pkg| fresh_backends.contains(pkg.backend.as_str()))
+        .count();
     // Match the picker writer: keep rows from a failed backend unless this is
     // a stale update snapshot, whose rows may name packages that are gone.
     let keep_failed = !failed.is_empty() && !(was_stale && mode == Mode::Updates);
     let packages = cache::merge_refresh(mode, result.packages, &failed, keep_failed, |pkg| {
         !app.manager.allows(&pkg.backend)
     });
-    // Failed and unvisited backends keep error or missing statistics, which
-    // makes the cache stale for a view that includes them. The generation here
-    // only guards against an action that completed while the refresh was in
-    // flight.
-    let count = cache::write_cache_at(mode, &packages, &result.stats, &generation)?;
+    // Failed backends keep their error and unvisited backends get a preserved
+    // statistic, so neither is fresh for a view that includes it. The
+    // generation here only guards against an action that completed while the
+    // refresh was in flight.
+    let total = cache::write_cache_at(mode, &packages, &result.stats, &generation)?;
     let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
-    app.out.info(format!(
-        "Cached {} in {}ms ({}).",
-        crate::util::count_label(count, "package", "packages"),
-        total_ms,
-        mode.name()
-    ));
-    Ok(count)
+    let preserved = total.saturating_sub(fresh);
+    if preserved == 0 {
+        app.out.info(format!(
+            "Cached {} in {}ms ({}).",
+            crate::util::count_label(total, "package", "packages"),
+            total_ms,
+            mode.name()
+        ));
+    } else {
+        app.out.info(format!(
+            "Cached {} refreshed in {}ms ({}; {} preserved from other backends).",
+            crate::util::count_label(fresh, "package", "packages"),
+            total_ms,
+            mode.name(),
+            crate::util::count_label(preserved, "row", "rows")
+        ));
+    }
+    Ok(RefreshSummary { fresh, total })
 }
 
 /// The shared `--no-refresh` error when a mode has no cache for this view.
-pub(super) fn no_cache_error(mode: Mode) -> AppError {
+///
+/// When no backend is available at all, suggesting a cache refresh would send
+/// the user to a command that fails for the same reason. Name the real cause
+/// instead.
+pub(super) fn no_cache_error(app: &App, mode: Mode) -> AppError {
+    if app.manager.ids().is_empty() {
+        return AppError::new(
+            "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
+        );
+    }
     AppError::usage(format!(
         "no cache for the enabled backends in {} mode and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
         mode.name(),

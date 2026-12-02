@@ -13,6 +13,8 @@ pub const LIST_SEP: char = '\u{1f}';
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackendStat {
     pub backend: String,
+    /// Rows currently cached for this backend, including preserved rows from
+    /// a previous snapshot when `preserved` is true.
     pub count: usize,
     #[serde(default)]
     pub duration_ms: u64,
@@ -22,6 +24,19 @@ pub struct BackendStat {
     /// "metadata not refreshed (needs sudo)".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The rows were carried over from a previous snapshot because the
+    /// backend was not part of this refresh. Preserved statistics never count
+    /// as fresh coverage.
+    #[serde(default)]
+    pub preserved: bool,
+}
+
+impl BackendStat {
+    /// Whether this statistic proves that the backend was refreshed in the
+    /// current snapshot. Preserved and failed statistics do not.
+    pub fn is_fresh(&self) -> bool {
+        !self.preserved && self.error.is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -43,7 +43,7 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
     }
     if app.opts.no_refresh {
         if !usable {
-            return Err(no_cache_error(mode));
+            return Err(no_cache_error(app, mode));
         }
         // A stale cache is still better than failing when refreshing is off.
         return Ok(());
@@ -129,31 +129,35 @@ fn print_packages(app: &App, packages: &[Package], noun: &str, plural: &str) -> 
 
 pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
+    let mut fresh: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();
     let mut total = 0usize;
     for mode in modes {
-        let count = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
+        let counts = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
         let is_stale = app.manager.is_stale(*mode);
         if is_stale {
             app.out.warn(format!(
-                "the {} cache is stale because one or more backend refreshes failed; later list/search/picker runs will retry them",
+                "the {} cache is stale because at least one backend did not refresh successfully; later list/search/picker runs will retry it",
                 mode.name()
             ));
         }
-        summary.insert(mode.name().to_string(), count);
+        summary.insert(mode.name().to_string(), counts.total);
+        fresh.insert(mode.name().to_string(), counts.fresh);
         stale.insert(mode.name().to_string(), is_stale);
-        total += count;
+        total += counts.total;
     }
     if app.opts.json {
         #[derive(Serialize)]
         struct CacheSummary {
             modes: BTreeMap<String, usize>,
             total: usize,
+            fresh: BTreeMap<String, usize>,
             stale: BTreeMap<String, bool>,
         }
         app.out.print_json(&CacheSummary {
             modes: summary,
             total,
+            fresh,
             stale,
         })?;
     }

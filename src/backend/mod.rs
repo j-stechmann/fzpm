@@ -337,7 +337,7 @@ impl Manager {
         ids.iter().all(|id| {
             meta.backends
                 .iter()
-                .any(|stat| stat.backend == id.as_str() && stat.error.is_none())
+                .any(|stat| stat.backend == id.as_str() && stat.is_fresh())
         })
     }
 
@@ -345,10 +345,11 @@ impl Manager {
     /// the current generation.
     ///
     /// A snapshot can contain rows for disabled or unavailable backends. Those
-    /// are ignored here; re-enabling such a backend leaves its old rows without
-    /// a current stat, so the cache becomes stale and is rebuilt before the
-    /// rows are trusted again. A backend that failed its last refresh does not
-    /// count as fresh either, so another invocation retries it.
+    /// are ignored here; re-enabling such a backend leaves its old rows with
+    /// only a preserved statistic, so the cache becomes stale and is rebuilt
+    /// before the rows are trusted again. A backend that failed its last
+    /// refresh does not count as fresh either, so another invocation retries
+    /// it.
     pub fn is_stale(&self, mode: Mode) -> bool {
         if !crate::cache::has_index(mode) {
             return false;
@@ -362,7 +363,7 @@ impl Manager {
         let present: std::collections::HashSet<&str> = meta
             .backends
             .iter()
-            .filter(|stat| stat.error.is_none())
+            .filter(|stat| stat.is_fresh())
             .map(|stat| stat.backend.as_str())
             .collect();
         self.ids().iter().any(|id| !present.contains(id.as_str()))
@@ -428,6 +429,7 @@ impl Manager {
                         duration_ms,
                         error,
                         note: None,
+                        preserved: false,
                     });
                 }
                 RefreshMsg::AllDone => break,

@@ -173,7 +173,7 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
     }
     if app.opts.no_refresh {
         if !usable {
-            return Err(no_cache_error(mode));
+            return Err(no_cache_error(app, mode));
         }
         return Ok(false);
     }
@@ -194,7 +194,21 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
     if visible_index(app, mode).is_empty() {
         return match mode {
             Mode::Updates => {
-                app.out.info("No updates available.");
+                // An empty update view is only trustworthy when every enabled
+                // backend has a current statistic. A failed or skipped refresh
+                // leaves the cache stale, and claiming "no updates" would hide
+                // the backends that could not be checked.
+                if app.manager.is_stale(mode) {
+                    return Err(if app.opts.no_refresh {
+                        AppError::usage(
+                            "the update cache is empty but stale and --no-refresh was given; run `fzpm cache refresh --mode updates` first",
+                        )
+                    } else {
+                        AppError::new(
+                            "the update cache is incomplete because at least one backend did not refresh successfully; see the warnings above and retry",
+                        )
+                    });
+                }
                 Ok(Some(Vec::new()))
             }
             Mode::Installed => Err(AppError::new(
@@ -282,7 +296,7 @@ fn visible_cached_updates(app: &App) -> Vec<Package> {
     let fresh: HashSet<&str> = meta
         .backends
         .iter()
-        .filter(|stat| stat.error.is_none())
+        .filter(|stat| stat.is_fresh())
         .map(|stat| stat.backend.as_str())
         .collect();
     cache::cached_updates()
@@ -300,7 +314,7 @@ fn update_cache_incomplete(app: &App) -> bool {
         meta.backends
             .iter()
             .find(|stat| stat.backend == id.as_str())
-            .is_none_or(|stat| stat.error.is_some())
+            .is_none_or(|stat| !stat.is_fresh())
     })
 }
 
@@ -538,7 +552,13 @@ fn best_match(
 
 fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) -> Result<i32> {
     if packages.is_empty() && !all {
-        app.out.info("Nothing to do.");
+        // The update picker reports an empty view through this path; keep the
+        // message specific instead of adding a second "Nothing to do." line.
+        let message = match action {
+            Action::Update => "No updates available.",
+            _ => "Nothing to do.",
+        };
+        app.out.info(message);
         return Ok(0);
     }
     // Update rows already carry the manager's old/new versions and source.

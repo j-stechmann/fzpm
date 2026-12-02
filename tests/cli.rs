@@ -1022,6 +1022,11 @@ fn no_updates_exits_cleanly_without_a_picker() {
         "{}",
         stdout(&output)
     );
+    assert!(
+        !stdout(&output).contains("Nothing to do."),
+        "the empty update flow printed a second, redundant completion message:\n{}",
+        stdout(&output)
+    );
     let log = env.log_contents();
     assert!(
         !log.contains("pacman -S ") && !log.contains("pacman -Sy") && !log.contains("pacman -Syu"),

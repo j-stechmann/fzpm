@@ -440,6 +440,7 @@ fn write_refresh_stream(
                     duration_ms,
                     error,
                     note: None,
+                    preserved: false,
                 });
             }
             RefreshMsg::AllDone => break,

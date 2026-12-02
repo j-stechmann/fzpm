@@ -139,6 +139,9 @@ fn cli_help_version_and_conflicting_options() {
 #[test]
 fn json_errors_stay_machine_readable() {
     let env = TestEnv::new();
+    // Keep a backend available so the missing-cache cases exercise the usage
+    // error; the no-backend case has its own regression.
+    env.pacman_script();
     let cases: &[(&[&str], i32)] = &[
         (&["--json", "--no-refresh", "list"], 2),
         (&["--json", "search", "x", "--no-refresh"], 2),
@@ -257,6 +260,9 @@ fn cache_info_clear_and_refresh_modes() {
     assert_eq!(summary["modes"]["available"], 1, "{summary}");
     assert_eq!(summary["modes"]["installed"], 1, "{summary}");
     assert_eq!(summary["modes"]["updates"], 1, "{summary}");
+    assert_eq!(summary["fresh"]["available"], 1, "{summary}");
+    assert_eq!(summary["fresh"]["installed"], 1, "{summary}");
+    assert_eq!(summary["fresh"]["updates"], 1, "{summary}");
     assert_eq!(summary["total"], 3, "{summary}");
 
     let aliases = env.run(&[
@@ -360,6 +366,32 @@ fn missing_cache_with_no_refresh_and_no_backends() {
         stderr(&none_all).contains("no enabled package manager backend"),
         "{}",
         stderr(&none_all)
+    );
+
+    // A missing backend is not a missing cache: suggesting `cache refresh`
+    // would only send the user to a command that fails for the same reason.
+    let missing = env.dir.path().join("missing-flatpak");
+    let no_backend = env.run_with_env(
+        &["--no-refresh", "list", "--available"],
+        &[
+            ("FZPM_BACKENDS", "flatpak"),
+            ("FZPM_FLATPAK_CMD", missing.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(
+        no_backend.status.code(),
+        Some(1),
+        "stderr={}",
+        stderr(&no_backend)
+    );
+    let err = stderr(&no_backend);
+    assert!(
+        err.contains("no enabled package manager backend"),
+        "the error must name the missing backend, not the cache:\n{err}"
+    );
+    assert!(
+        !err.contains("cache refresh --mode"),
+        "the error must not suggest a refresh that also fails:\n{err}"
     );
 }
 
@@ -2831,8 +2863,13 @@ fn filtered_empty_cache_is_reported_consistently() {
     let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
     assert_success(&refreshed);
 
-    for args in [
-        vec![
+    // Pin a helper so the AUR backend is available even on a CI host without
+    // paru/yay; this test is about the filtered empty view, not a missing
+    // backend (which has its own regression).
+    let aur = env.aur_script();
+    let helper = [("FZPM_AUR_HELPER", aur.to_str().unwrap())];
+    let cases: &[&[&str]] = &[
+        &[
             "--backend",
             "aur",
             "--no-refresh",
@@ -2840,9 +2877,10 @@ fn filtered_empty_cache_is_reported_consistently() {
             "--available",
             "--json",
         ],
-        vec!["--backend", "aur", "--no-refresh", "install"],
-    ] {
-        let output = env.run(&args);
+        &["--backend", "aur", "--no-refresh", "install"],
+    ];
+    for args in cases {
+        let output = env.run_with_env(args, &helper);
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -3524,4 +3562,133 @@ exit 0
     let text = stdout(&dry);
     assert!(text.contains("1.5"), "{text}");
     assert!(text.contains("flatpak/flathub"), "{text}");
+}
+
+#[test]
+fn failed_update_refresh_is_not_reported_as_no_updates() {
+    let env = TestEnv::new();
+    let dnf = env.script("dnf", "#!/bin/sh\necho 'dnf exploded' >&2\nexit 7\n");
+    let output = env.run_with_env(
+        &["update"],
+        &[
+            ("FZPM_BACKENDS", "dnf"),
+            ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+        ],
+    );
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "a failed update refresh must not exit successfully; stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        !stdout(&output).contains("No updates available."),
+        "a failed update refresh must not claim that no updates exist:\n{}",
+        stdout(&output)
+    );
+    assert!(
+        stderr(&output).contains("dnf"),
+        "the failed backend must be reported:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn stale_empty_update_cache_without_refresh_is_not_a_no_updates_answer() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("2");
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+
+    let refreshed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&refreshed);
+    assert_eq!(json_array(&refreshed)["total"], 0);
+
+    // A successful action bumps the generation, so the empty snapshot is no
+    // longer a valid "nothing to upgrade" answer.
+    let bumped = env.run(&["--yes", "install", "pacman:foo"]);
+    assert_success(&bumped);
+
+    let output = env.run(&["--no-refresh", "update"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("stale"),
+        "the stale empty cache must explain why it cannot answer:\n{}",
+        stderr(&output)
+    );
+    assert!(
+        !stdout(&output).contains("No updates available."),
+        "a stale empty cache must not be reported as no updates:\n{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn filtered_refresh_reports_fresh_and_preserved_counts_consistently() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    // Rebuild only pacman. The AUR rows stay in the cache, but they were not
+    // refreshed, so the summary must separate the fresh rows from the total.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "available",
+            "--json",
+        ],
+        &both,
+    );
+    assert_success(&filtered);
+    let summary = json_array(&filtered);
+    assert_eq!(summary["modes"]["available"], 2, "{summary}");
+    assert_eq!(summary["fresh"]["available"], 1, "{summary}");
+    assert_eq!(summary["total"], 2, "{summary}");
+
+    // The metadata must reconcile: the mode count equals the sum of the
+    // per-backend row counts, and the preserved backend is identifiable.
+    let info = env.run_with_env(&["cache", "info", "--json"], &both);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(available["count"], 2, "{available}");
+    let stats = available["backends"].as_array().unwrap();
+    let sum: u64 = stats
+        .iter()
+        .map(|stat| stat["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(sum, 2, "backend counts do not add up: {available}");
+    let aur_stat = stats
+        .iter()
+        .find(|stat| stat["backend"] == "aur")
+        .expect("preserved AUR statistic");
+    assert_eq!(aur_stat["count"], 1, "{aur_stat}");
+    assert_eq!(aur_stat["preserved"], true, "{aur_stat}");
 }

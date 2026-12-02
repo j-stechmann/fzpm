@@ -136,7 +136,8 @@ pub fn bump_generation() -> Result<String> {
 /// snapshot, which lets rows from disabled backends be preserved without
 /// keeping the visible cache stale forever. An absent cache is not "stale";
 /// callers check [`has_index`] for that.
-pub fn is_stale(mode: Mode) -> bool {
+#[cfg(test)]
+fn is_stale(mode: Mode) -> bool {
     if !has_index(mode) {
         return false;
     }
@@ -165,9 +166,10 @@ pub(crate) fn cached_updates() -> Vec<Package> {
 /// mode. Without this merge, writing the new snapshot would erase the other
 /// managers' rows. `keep_failed` controls whether rows from backends that were
 /// visited but failed are retained; `keep_unrefreshed` selects rows from
-/// backends the refresh did not visit at all. Failed and unvisited backends
-/// have error or missing statistics, which the manager treats as stale when
-/// that backend is in the current view.
+/// backends the refresh did not visit at all. The cache records failed
+/// backends with their error and unvisited backends with a preserved
+/// statistic, so neither counts as fresh when that backend is in the current
+/// view.
 pub(crate) fn merge_refresh(
     mode: Mode,
     fresh: Vec<Package>,
@@ -291,10 +293,42 @@ pub fn write_cache_at(
     generation: &str,
 ) -> Result<usize> {
     let packages = sorted_packages(packages);
+    let mut stats = stats.to_vec();
+    normalize_stats(&packages, &mut stats);
     write_records(mode, &packages)?;
     write_index(mode, &packages)?;
-    write_meta(mode, packages.len(), stats, generation)?;
+    write_meta(mode, packages.len(), &stats, generation)?;
     Ok(packages.len())
+}
+
+/// Keep `CacheMeta.count` reconcilable with the per-backend statistics.
+///
+/// A refresh can preserve rows from backends it did not visit. Those rows are
+/// still in the index and records, so they need a statistic of their own;
+/// otherwise the total package count and the sum of the backend counts would
+/// disagree. Preserved statistics are marked so they never count as fresh
+/// coverage.
+fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>) {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for pkg in packages {
+        *counts.entry(pkg.backend.as_str()).or_default() += 1;
+    }
+    let known: HashSet<String> = stats.iter().map(|stat| stat.backend.clone()).collect();
+    for stat in stats.iter_mut() {
+        stat.count = counts.get(stat.backend.as_str()).copied().unwrap_or(0);
+    }
+    for (backend, count) in counts {
+        if !known.contains(backend) {
+            stats.push(BackendStat {
+                backend: backend.to_string(),
+                count,
+                duration_ms: 0,
+                error: None,
+                note: Some("preserved from the previous snapshot; not refreshed".to_string()),
+                preserved: true,
+            });
+        }
+    }
 }
 
 /// Persist package records sharded by key. The cache stores exactly what the
