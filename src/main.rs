@@ -13,7 +13,31 @@ use fzpm::outln;
 use fzpm::{flow, preview};
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            // Help/version are not failures and keep clap's usual output.
+            if matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                err.exit();
+            }
+            if std::env::args().any(|arg| arg == "--json") {
+                let code = if err.exit_code() == 0 {
+                    2
+                } else {
+                    err.exit_code()
+                };
+                let error = AppError {
+                    message: err.to_string(),
+                    code,
+                };
+                std::process::exit(report_error(&error));
+            }
+            err.exit();
+        }
+    };
     let code = match run(cli) {
         Ok(code) => code,
         Err(err) => report_error(&err),

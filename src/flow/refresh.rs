@@ -139,9 +139,16 @@ pub(super) fn no_cache_error(app: &App, mode: Mode) -> AppError {
             "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
         );
     }
+    let remedy = if super::no_sudo_blocks_refresh(app, mode) {
+        format!(
+            "unset FZPM_NO_SUDO (or refresh the metadata as root), then run `fzpm cache refresh --mode {}` first",
+            mode.name()
+        )
+    } else {
+        format!("run `fzpm cache refresh --mode {}` first", mode.name())
+    };
     AppError::usage(format!(
-        "the {} cache has no usable data for the enabled backends and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
-        mode.name(),
+        "the {} cache has no usable data for the enabled backends and --no-refresh was given; {remedy}",
         mode.name()
     ))
 }

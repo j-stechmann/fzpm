@@ -594,8 +594,10 @@ pub fn remove_session_file(path: &Path) {
 pub fn clear() -> Result<()> {
     // Remove every version directory, including snapshots left by an older
     // cache format, but never unrelated files in an overridden cache root.
-    let Ok(entries) = fs::read_dir(crate::util::cache_root()) else {
-        return Ok(());
+    let entries = match fs::read_dir(crate::util::cache_root()) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();

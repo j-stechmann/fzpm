@@ -148,6 +148,8 @@ fn json_errors_stay_machine_readable() {
         (&["--json", "--backend", "nope", "list"], 2),
         (&["--json", "cache", "refresh", "--mode", "nope"], 2),
         (&["--json", "update", "--all", "foo"], 2),
+        (&["--json", "search"], 2),
+        (&["--json", "definitely-not-a-command"], 2),
     ];
     for (args, code) in cases {
         let output = env.run(args);
@@ -334,6 +336,36 @@ fn cache_info_clear_and_refresh_modes() {
 }
 
 #[test]
+fn cache_clear_reports_an_unreadable_cache_root() {
+    let env = TestEnv::new();
+    let blocker = env.dir.path().join("cache-root-file");
+    fs::write(&blocker, b"not a directory").unwrap();
+    let output = env.run_with_env(
+        &["--json", "cache", "clear"],
+        &[("FZPM_CACHE_DIR", blocker.to_str().unwrap())],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let json = json_array(&output);
+    assert_eq!(json["success"], false, "{json}");
+    assert_eq!(json["exit_code"], 1, "{json}");
+    assert!(
+        !json["error"].as_str().unwrap_or_default().is_empty(),
+        "{json}"
+    );
+    assert!(
+        stderr(&output).contains("fzpm:"),
+        "the failure must also be visible to humans:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn missing_cache_with_no_refresh_and_no_backends() {
     let env = TestEnv::new();
     env.pacman_script();
@@ -359,6 +391,21 @@ fn missing_cache_with_no_refresh_and_no_backends() {
             "{args:?}: {}",
             stderr(&output)
         );
+        // Installed listings do not need a privileged metadata refresh, so
+        // only the available/update views should name the sudo blocker.
+        if args.contains(&"remove") {
+            assert!(
+                !stderr(&output).contains("FZPM_NO_SUDO"),
+                "{args:?} must not blame disabled sudo for an unprivileged view:\n{}",
+                stderr(&output)
+            );
+        } else {
+            assert!(
+                stderr(&output).contains("FZPM_NO_SUDO"),
+                "{args:?} must name the disabled-sudo blocker:\n{}",
+                stderr(&output)
+            );
+        }
     }
 
     // A full upgrade does not need an update cache: the sysupgrade refreshes

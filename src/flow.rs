@@ -11,7 +11,7 @@ use crate::model::{BackendId, Package};
 use crate::output::Out;
 use crate::picker::{self, PickerOptions};
 use crate::sudo;
-use crate::util::{count_label, render_argv, truncate};
+use crate::util::{count_label, is_root, render_argv, truncate};
 
 mod commands;
 mod details;
@@ -212,7 +212,7 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
 /// empty view. Used only to avoid recommending a command that would skip the
 /// same refresh again.
 fn no_sudo_blocks_refresh(app: &App, mode: Mode) -> bool {
-    app.config.no_sudo && !app.manager.root_refreshes(mode).is_empty()
+    !is_root() && app.config.no_sudo && !app.manager.root_refreshes(mode).is_empty()
 }
 
 /// The per-backend reason for an empty view, when the cache metadata has one.

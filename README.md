@@ -297,7 +297,7 @@ Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 | --- | --- | --- |
 | pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
 | AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
-| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the preview | `flatpak install -y --noninteractive [--system|--user]`, `update`, `uninstall` |
+| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the preview | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` |
 | apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/remove/upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
 | dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` |
 
@@ -344,8 +344,10 @@ Backend details that matter for correctness:
   updates pass `--refresh` so paru's repository databases are current too.
 - Flatpak stores one row per app ID; it does not choose a remote. The preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
-  `flatpak install <app>` lets flatpak resolve. System and user installations
-  remain distinct for removal.
+  `flatpak install <app>` lets flatpak resolve. System, user and named system
+  installations remain distinct; a named installation is addressed with
+  `--installation=<id>` using the id from Flatpak's `system (<id>)` display
+  string, not the display string itself.
 - apt uses `apt list` to obtain the candidate version, so pinning and suite
   priorities are left to apt; the package metadata comes from the parsed
   `Packages` files. Its preview is `apt show <name>`. dnf uses
