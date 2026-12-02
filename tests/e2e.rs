@@ -1443,6 +1443,7 @@ cat >/dev/null
 exit 1
 "#,
     );
+    env.clear_log();
     let output = env.run_with_env(
         &["--backend", "aur", "--no-refresh", "install"],
         &[

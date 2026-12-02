@@ -513,9 +513,12 @@ capture update-initial
 check_contains "update picker offers the ALL entry" "$ART/update-initial.txt" "ALL"
 check_contains "update picker shows update rows" "$ART/update-initial.txt" "$update_first"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
-check_contains "ALL preview lists this distro's manager" "$ART/update-initial.txt" "$ALL_PRESENT"
+# Inspect only the preview card: package rows are not backend commands and a
+# package name must not make an absence check fail by accident.
+sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
+check_contains "ALL preview lists this distro's manager" /tmp/fzpm-visual-all-card.txt "$ALL_PRESENT"
 for absent in $ALL_ABSENT; do
-    check_not_contains "ALL preview omits undetected backend $absent" "$ART/update-initial.txt" "$absent"
+    check_not_contains "ALL preview omits undetected backend $absent" /tmp/fzpm-visual-all-card.txt "$absent"
 done
 tmux send-keys -t "$SESS" Up
 if ! wait_for_regex "$PREVIEW_RE" 150; then
