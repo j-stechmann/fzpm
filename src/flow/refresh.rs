@@ -112,7 +112,7 @@ pub(super) fn refresh_and_cache(
         ));
     } else {
         app.out.info(format!(
-            "Cached {} refreshed in {}ms ({}; {} carried over from the previous snapshot).",
+            "Cached {} refreshed in {}ms ({}; {} preserved from an earlier or incomplete refresh).",
             crate::util::count_label(fresh, "package", "packages"),
             total_ms,
             mode.name(),
