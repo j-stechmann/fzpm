@@ -2,7 +2,7 @@
 # Maintainer: Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>
 
 pkgname=fzpm-git
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='An instant, automation-friendly fzf frontend for any package manager (VCS)'
 arch=('x86_64' 'aarch64')

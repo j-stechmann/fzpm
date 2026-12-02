@@ -1,6 +1,6 @@
 pkgbase = fzpm
 	pkgdesc = An instant, automation-friendly fzf frontend for any package manager
-	pkgver = 0.1.0
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://github.com/j-stechmann/fzpm
 	arch = x86_64
@@ -20,7 +20,7 @@ pkgbase = fzpm
 	options = !lto
 	options = !debug
 	options = docs
-	source = fzpm-0.1.0.tar.gz::https://github.com/j-stechmann/fzpm/archive/refs/tags/v0.1.0.tar.gz
+	source = fzpm-0.2.0.tar.gz::https://github.com/j-stechmann/fzpm/archive/refs/tags/v0.2.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = fzpm

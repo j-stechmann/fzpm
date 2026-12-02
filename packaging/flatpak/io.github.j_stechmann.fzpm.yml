@@ -53,7 +53,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/j-stechmann/fzpm.git
-        tag: v0.1.0
+        tag: v0.2.0
       - cargo-sources.json
       - type: file
         path: io.github.j_stechmann.fzpm.metainfo.xml
