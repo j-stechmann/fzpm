@@ -180,7 +180,7 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
 
 /// Warn when a multi-backend request explicitly includes something that is not
 /// installed, since detection would otherwise silently narrow the action.
-fn warn_unavailable_backends(app: &App) {
+pub(super) fn warn_unavailable_backends(app: &App) {
     for id in app.manager.unavailable_enabled() {
         app.out.warn(format!(
             "the {} backend was requested but is not available on this system; skipping it",

@@ -44,7 +44,6 @@ impl Mode {
 pub struct ShardInfo {
     pub name: String,
     pub bytes: u64,
-    pub records: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -570,7 +569,6 @@ fn write_records(mode: Mode, packages: &[&Package]) -> Result<Vec<ShardInfo>> {
         manifest.push(ShardInfo {
             name: name.clone(),
             bytes,
-            records: shards[index].1.len(),
         });
         written.push(name);
     }

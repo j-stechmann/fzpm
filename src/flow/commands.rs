@@ -101,6 +101,7 @@ fn warn_metadata_stale(app: &App, mode: Mode) {
 
 pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
     let mode = kind.mode();
+    super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
     warn_metadata_stale(app, mode);
@@ -124,6 +125,7 @@ pub fn search(
     limit: Option<usize>,
 ) -> Result<i32> {
     let mode = kind.mode();
+    super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
     warn_metadata_stale(app, mode);
@@ -184,6 +186,7 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             "`fzpm cache refresh` cannot be combined with --dry-run; remove --dry-run to rebuild the cache",
         ));
     }
+    super::warn_unavailable_backends(app);
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     let mut refreshed: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();
