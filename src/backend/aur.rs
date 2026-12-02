@@ -93,9 +93,9 @@ impl Aur {
         let installed = self.installed();
         let owned: Vec<String> = vec!["-Qua".to_string()];
         let raw = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
-        // paru/yay exit specifically with status 1 and no output when there is
-        // nothing to update. A non-empty stderr means the helper reported a
-        // problem, so it must not become a fresh "no updates" statistic.
+        // paru/yay exit specifically with status 1 and no stdout when there is
+        // nothing to update. Warnings are benign, but an explicit `error:` line
+        // must not become a fresh "no updates" statistic.
         if raw.status.code() == Some(1)
             && raw.stdout.is_empty()
             && !super::stderr_reports_error(&raw.stderr)

@@ -328,6 +328,20 @@ fn cache_info_clear_and_refresh_modes() {
         b"foo\tpacman:::foo\n",
     )
     .unwrap();
+    fs::create_dir_all(env.cache.join("v4/available")).unwrap();
+    fs::write(
+        env.cache.join("v4/available/index.tsv"),
+        b"unrelated\tnotfzpm:::thing\n",
+    )
+    .unwrap();
+    fs::create_dir_all(env.cache.join("v5/available/records")).unwrap();
+    let record =
+        fzpm::model::Package::new(fzpm::model::BackendId::Pacman, "extra", "", "foo", "1.0-1");
+    fs::write(
+        env.cache.join("v5/available/records/001.tsv"),
+        format!("{}\n", record.record_line()),
+    )
+    .unwrap();
     fs::write(env.cache.join("keep-me.txt"), b"unrelated").unwrap();
 
     let dry = env.run(&["--dry-run", "--json", "cache", "clear"]);
@@ -350,11 +364,13 @@ fn cache_info_clear_and_refresh_modes() {
         "cache clear must remove older fzpm cache versions too"
     );
     assert!(
-        !env.cache.join("v7").exists() && !env.cache.join("v6").exists(),
+        !env.cache.join("v7").exists()
+            && !env.cache.join("v6").exists()
+            && !env.cache.join("v5").exists(),
         "cache clear must remove recognizable interrupted caches too"
     );
     assert!(
-        env.cache.join("v1/unrelated/data").exists(),
+        env.cache.join("v1/unrelated/data").exists() && env.cache.join("v4").exists(),
         "cache clear must not delete unrelated v-shaped directories"
     );
     assert!(

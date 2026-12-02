@@ -694,6 +694,16 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 }
             }
         }
+        if request.backend.is_none()
+            && flatpak_ref_parts(&request.name).is_some()
+            && app.manager.allows(&BackendId::Flatpak)
+        {
+            return Err(AppError::usage(format!(
+                "'{}' looks like a Flatpak ref but is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
+                request.name,
+                mode.name()
+            )));
+        }
         let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
         let backend = match request.backend {
             Some(id) => id,
@@ -769,12 +779,36 @@ fn best_match(
     name: &str,
     backend_filter: Option<BackendId>,
 ) -> Result<Option<Package>> {
+    let matching: Vec<&cache::IndexEntry> = index
+        .iter()
+        .filter(|entry| key_matches_name(&entry.key, name))
+        .collect();
+    let flatpak_keys: Vec<&str> = matching
+        .iter()
+        .filter(|entry| entry.key.starts_with("flatpak:"))
+        .map(|entry| entry.key.as_str())
+        .collect();
+    let flatpak_view = backend_filter
+        .as_ref()
+        .is_none_or(|backend| backend == &BackendId::Flatpak);
+    if matching.len() > 1 && flatpak_keys.len() == matching.len() && flatpak_view {
+        let refs = flatpak_keys.join(", ");
+        return Err(AppError::usage(if flatpak_keys_share_ref(&flatpak_keys) {
+            format!(
+                "'{name}' matches multiple cached flatpak installations ({refs}); remove the duplicate installation or select it in the picker"
+            )
+        } else {
+            format!(
+                "'{name}' matches multiple cached flatpak refs ({refs}); use a full app/arch/branch ref"
+            )
+        }));
+    }
     let mut candidates: Vec<Package> = Vec::new();
-    for entry in index {
-        if !key_matches_name(&entry.key, name) {
-            continue;
-        }
+    for entry in matching {
         let Some(pkg) = cache::lookup_in_mode(mode, &entry.key) else {
+            // The per-shard hash rejected this record. Ambiguous Flatpak keys
+            // were already rejected above; for everything else fall back to the
+            // requested name instead of trusting a corrupt row.
             continue;
         };
         if let Some(filter) = &backend_filter
@@ -813,6 +847,19 @@ fn best_match(
             .then_with(|| a.repo.cmp(&b.repo))
     });
     Ok(candidates.into_iter().next())
+}
+
+fn flatpak_keys_share_ref(keys: &[&str]) -> bool {
+    let mut fields = keys.iter().map(|key| key.split(':').collect::<Vec<_>>());
+    let Some(first) = fields.next() else {
+        return false;
+    };
+    if first.len() < 6 {
+        return false;
+    }
+    fields.all(|fields| {
+        fields.len() >= 6 && fields[3] == first[3] && fields[4] == first[4] && fields[5] == first[5]
+    })
 }
 
 /// Finish a command that had nothing to change, including in `--json` mode.

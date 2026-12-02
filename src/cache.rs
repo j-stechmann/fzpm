@@ -78,7 +78,7 @@ pub struct CacheMeta {
 
 #[derive(Clone, Debug)]
 pub struct IndexEntry {
-    /// The complete fzf input line: `name<TAB>rest<TAB>key`.
+    /// The complete fzf input line: `name<TAB>key`.
     pub line: String,
     pub key: String,
 }
@@ -692,9 +692,9 @@ fn preserved_stat(backend: &str, count: usize, previous: Option<&BackendStat>) -
     }
 }
 
-/// Persist package records sharded by key. The cache stores exactly what the
-/// backends (and therefore the package managers) reported; no deduplication
-/// happens here.
+/// Persist package records sharded by key. The caller has already
+/// deduplicated package identities; this function only writes the bytes and
+/// their manifest.
 fn write_records(mode: Mode, packages: &[&Package]) -> Result<Vec<ShardInfo>> {
     let records_dir = records_dir(mode);
     fs::create_dir_all(&records_dir)?;
@@ -1077,6 +1077,7 @@ fn looks_like_cache_dir(path: &Path) -> bool {
             let dir = path.join(mode.name());
             mode_meta_is_valid(&dir.join("meta.json"), mode)
                 || index_looks_like_fzpm(&dir.join("index.tsv"))
+                || records_look_like_fzpm(&dir.join("records"))
         })
         || root_meta_is_valid(&path.join("meta.json"))
 }
@@ -1096,12 +1097,35 @@ fn index_looks_like_fzpm(path: &Path) -> bool {
         let Some((prefix, _)) = entry.key.split_once(':') else {
             return false;
         };
-        if crate::model::BackendId::parse(prefix).is_none() {
+        if crate::model::BackendId::parse(prefix)
+            .filter(crate::model::BackendId::is_builtin)
+            .is_none()
+        {
             return false;
         }
         saw_line = true;
     }
     saw_line
+}
+
+fn records_look_like_fzpm(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("tsv") {
+            return false;
+        }
+        let Ok(text) = fs::read_to_string(path) else {
+            return false;
+        };
+        text.lines()
+            .find(|line| !line.trim().is_empty())
+            .is_some_and(|line| {
+                Package::from_record(line).is_some_and(|pkg| pkg.backend.is_builtin())
+            })
+    })
 }
 
 fn mode_meta_is_valid(path: &Path, mode: &Mode) -> bool {
