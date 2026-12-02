@@ -5714,6 +5714,10 @@ exit 0
             && text.contains("org.example.App/x86_64/beta"),
         "two explicitly requested refs must not collapse into one:\n{text}"
     );
+    assert!(
+        text.contains("(system, stable)") && text.contains("(system, beta)"),
+        "the confirmation table must distinguish installed refs:\n{text}"
+    );
 
     let missing_ref = env.run_with_env(
         &[
@@ -6525,5 +6529,109 @@ exit 0
     assert!(
         text.contains("cannot identify the owner") && !text.contains("pacman -R"),
         "missing metadata must fail closed instead of using pacman:\n{text}"
+    );
+}
+
+#[test]
+fn available_flatpak_ownership_prevents_a_failed_installed_pass_through() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let flatpak = env.script(
+        "flatpak-available-owner",
+        r#"#!/bin/sh
+case "$1" in
+  remote-ls)
+    printf 'org.example.App\tExample\t1.0\tflathub\tstable\tx86_64\n'
+    ;;
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'user\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let available = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&available);
+
+    let output = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "org.example.App",
+        ],
+        &both,
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        !text.contains("pacman -R"),
+        "available ownership evidence must not fall through to pacman:\n{text}"
+    );
+}
+
+#[test]
+fn missing_installed_index_does_not_fall_through_to_pacman() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let flatpak = env.script(
+        "flatpak-missing-index",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*)
+        printf 'user\n'
+        ;;
+      *" --app --json "*)
+        printf '[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]'
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &both,
+    );
+    assert_success(&installed);
+    fs::remove_file(env.cache.join("v11/installed/index.tsv")).unwrap();
+
+    let output = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "org.example.App",
+        ],
+        &both,
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("cannot identify the owner") && !text.contains("pacman -R"),
+        "a missing index must fail closed instead of using pacman:\n{text}"
     );
 }

@@ -298,10 +298,25 @@ impl Package {
             }
             BackendId::Aur => "AUR".to_string(),
             BackendId::Flatpak => {
-                if self.repo.is_empty() {
+                let base = if self.repo.is_empty() {
                     "flatpak".to_string()
                 } else {
                     format!("flatpak/{}", self.repo)
+                };
+                if self.scope.is_empty() {
+                    base
+                } else {
+                    let branch = self
+                        .extra
+                        .iter()
+                        .find(|(key, _)| key == "Branch")
+                        .map(|(_, value)| value.as_str())
+                        .unwrap_or("");
+                    if branch.is_empty() {
+                        format!("{base} ({})", self.scope)
+                    } else {
+                        format!("{base} ({}, {branch})", self.scope)
+                    }
                 }
             }
             BackendId::Apt => {

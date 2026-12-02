@@ -54,6 +54,10 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
 /// Like omarchy, install/update previews use the sync stanza (`-Sii`) while
 /// the remove picker shows what is installed (`-Qi`).
 fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
+    if pkg.backend == BackendId::Flatpak && installed {
+        print_installed_flatpak(pkg);
+        return;
+    }
     let name = pkg.name.clone();
     let (program, args) = match pkg.backend {
         BackendId::Pacman => {
@@ -87,6 +91,29 @@ fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
     match run_capture(&program, &args) {
         Ok(output) => print_output(&program, &args, &output),
         Err(err) => crate::outln!("{err}"),
+    }
+}
+
+fn print_installed_flatpak(pkg: &Package) {
+    let branch = pkg
+        .extra
+        .iter()
+        .find(|(key, _)| key == "Branch")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("");
+    let installation = if pkg.scope.is_empty() {
+        "system"
+    } else {
+        &pkg.scope
+    };
+    crate::outln!("Name            : {}", pkg.name);
+    crate::outln!("Application ID  : {}", pkg.name);
+    crate::outln!("Version         : {}", pkg.version);
+    crate::outln!("Origin          : {}", pkg.repo);
+    crate::outln!("Installation    : {installation}");
+    if !branch.is_empty() {
+        crate::outln!("Branch          : {branch}");
+        crate::outln!("Ref             : {}/{}/{}", pkg.name, pkg.arch, branch);
     }
 }
 

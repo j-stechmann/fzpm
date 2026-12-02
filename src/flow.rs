@@ -589,9 +589,12 @@ fn ownership_evidence_invalid(mode: Mode) -> bool {
     if mode != Mode::Installed {
         modes.push(Mode::Installed);
     }
+    if mode != Mode::Available {
+        modes.push(Mode::Available);
+    }
     modes
         .into_iter()
-        .any(|mode| cache::has_index(mode) && !cache::is_coherent(mode))
+        .any(|mode| cache::has_cache_data(mode) && !cache::is_coherent(mode))
 }
 
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
@@ -661,6 +664,11 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // Installed rows are ownership evidence even when the current view
         // (available or updates) does not contain the name.
         full_index.extend(cache::load_index(Mode::Installed));
+    }
+    if mode != Mode::Available {
+        // The available view also knows about installed apps, so use it as
+        // ownership evidence when the installed cache could not be rebuilt.
+        full_index.extend(cache::load_index(Mode::Available));
     }
     let mut already_refreshed = false;
     if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh && !app.opts.dry_run

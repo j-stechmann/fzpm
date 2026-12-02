@@ -118,6 +118,25 @@ pub fn has_index(mode: Mode) -> bool {
     index_path(mode).is_file()
 }
 
+/// Whether the mode directory contains any fzpm cache data at all, even if it
+/// is incomplete. Used to distinguish "no cache" from "present but invalid".
+pub fn has_cache_data(mode: Mode) -> bool {
+    if index_path(mode).is_file() || meta_path(mode).is_file() {
+        return true;
+    }
+    fs::read_dir(records_dir(mode))
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    == Some("tsv")
+            })
+        })
+        .unwrap_or(false)
+}
+
 pub fn generation_path() -> PathBuf {
     root().join("generation")
 }
