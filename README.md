@@ -502,8 +502,9 @@ fzpm cache info --json
 
 - Without `--yes`, a non-interactive session refuses to make changes and exits
   with code 2 instead of hanging on a prompt.
-- `--json` writes exactly one JSON object (or array for `list`/`search`) to
-  stdout; all human output, including package-manager output, goes to stderr.
+- `--json` writes exactly one JSON object (or array for `list`/`search`/
+  `cache info`) to stdout; all human output, including package-manager output,
+  goes to stderr.
   `--help` remains human text; `--version --json` emits `{"version": ...}`.
   A `--json` token after the `--` separator is a positional argument, not the
   flag. Clap-level errors emit one clean JSON object without the usage dump or
