@@ -417,7 +417,8 @@ pub fn cache_clear(app: &App) -> Result<i32> {
                 path,
             })?;
         } else {
-            app.out.info("Cache would be cleared. Nothing was deleted.");
+            app.out
+                .essential("Cache would be cleared. Nothing was deleted.");
         }
         return Ok(0);
     }
@@ -439,7 +440,7 @@ pub fn cache_clear(app: &App) -> Result<i32> {
     } else {
         // Human output stays idempotent; the JSON `cleared`/`removed` fields
         // tell automation whether anything was actually deleted.
-        app.out.info("Cache cleared.");
+        app.out.essential("Cache cleared.");
     }
     Ok(0)
 }

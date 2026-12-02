@@ -5682,6 +5682,50 @@ exit 0
         stderr(&missing_ref)
     );
 
+    let canonical_unknown = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "app/org.example.App/x86_64/nightly",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        canonical_unknown.status.code(),
+        Some(2),
+        "{}",
+        stderr(&canonical_unknown)
+    );
+    assert!(
+        stderr(&canonical_unknown).contains("is not in the installed cache"),
+        "{}",
+        stderr(&canonical_unknown)
+    );
+
+    let install_ref = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "install",
+            "org.example.App/x86_64/stable",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        install_ref.status.code(),
+        Some(2),
+        "{}",
+        stderr(&install_ref)
+    );
+    assert!(
+        stderr(&install_ref).contains("flatpak install accepts a bare app ID"),
+        "{}",
+        stderr(&install_ref)
+    );
+
     let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
     assert_success(&updates);
     let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
@@ -5703,14 +5747,14 @@ fn pacman_status_one_with_stderr_is_not_no_updates() {
     let env = TestEnv::new();
     env.script(
         "pacman",
-        "#!/bin/sh\ncase \"$1\" in\n  -Slq) exit 0 ;;\n  -Qu) echo 'error: could not read local database' >&2; exit 1 ;;\nesac\nexit 0\n",
+        "#!/bin/sh\ncase \"$1\" in\n  -Slq) exit 0 ;;\n  -Qu) echo 'failed to connect to mirror' >&2; exit 1 ;;\nesac\nexit 0\n",
     );
     env.checkupdates_script("0");
     let output = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let err = stderr(&output);
     assert!(
-        err.contains("-Qu failed") && err.contains("could not read local database"),
+        err.contains("-Qu failed") && err.contains("failed to connect to mirror"),
         "a status-1 pacman failure must not become an empty update answer:\n{err}"
     );
 }
@@ -5789,6 +5833,16 @@ fn cache_subcommand_error_is_stable_when_the_flag_comes_after_it() {
             .as_str()
             .is_some_and(|error| error.contains("requires a subcommand")),
         "{json}"
+    );
+
+    let value = env.run(&["--json", "--backend", "cache"]);
+    assert_eq!(value.status.code(), Some(2), "{}", stderr(&value));
+    let json = json_array(&value);
+    assert!(
+        !json["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("`fzpm cache`")),
+        "a backend value named cache is not the cache subcommand: {json}"
     );
 }
 
@@ -5945,6 +5999,13 @@ fn quiet_dry_run_still_shows_the_planned_commands() {
     assert!(
         text.contains("pacman -S --needed --noconfirm -- foo"),
         "quiet must not hide the dry-run command:\n{text}"
+    );
+    let clear = env.run(&["--quiet", "--dry-run", "cache", "clear"]);
+    assert_success(&clear);
+    assert!(
+        stdout(&clear).contains("would be cleared"),
+        "quiet must not hide the cache-clear result:\n{}",
+        stdout(&clear)
     );
 }
 

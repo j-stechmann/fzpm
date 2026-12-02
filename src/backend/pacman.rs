@@ -383,7 +383,7 @@ impl Pacman {
         if !output.status.success() {
             if output.status.code() == Some(1)
                 && output.stdout.is_empty()
-                && !super::stderr_reports_error(&output.stderr)
+                && super::stderr_is_benign(&output.stderr)
             {
                 return Ok(0);
             }

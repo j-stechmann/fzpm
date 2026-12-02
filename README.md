@@ -39,7 +39,8 @@ $ fzpm remove           # pick installed packages, confirm, remove
    apt and dnf need root to refresh, so fzpm uses their existing metadata
    automatically, explains and asks for sudo on an explicit refresh, and
    refreshes as part of a confirmed install/update. The cache stores one row
-   per package identity per manager; fzpm does not deduplicate, choose a
+   per package identity per manager; exact duplicate identities are collapsed,
+   but fzpm does not merge different backends/repositories, choose a
    repository/remote, or compare versions itself. The preview runs the
    manager's own info command (`pacman -Sii`, `<helper> -Siia`,
    `flatpak search`, `apt show`, `dnf info`), so the manager decides what is
@@ -285,8 +286,9 @@ Pressing `ESC` cancels the picker and prints the corresponding
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final
   merged snapshot is written atomically to the cache.
-- The cache is a copy of the backends' package identities and applies no
-  deduplication or repository/version resolution itself. Backends store
+- The cache is a copy of the backends' package identities. Exact duplicate
+  identities are collapsed, but fzpm does not merge different
+  backends/repositories or resolve repository/version itself. Backends store
   `pacman -Slq` names, `paru -Sl` names, flatpak app IDs, `apt list` candidates
   and dnf's latest rows. The preview asks the manager for its own details.
 

@@ -624,13 +624,19 @@ pub(crate) fn run_text(program: &str, args: &[&str]) -> std::result::Result<Stri
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Whether stderr contains an explicit error line. Warnings alone are not a
-/// failure: pacman can exit 1 with only a configuration warning when there are
-/// no updates.
-pub(crate) fn stderr_reports_error(stderr: &[u8]) -> bool {
+/// Whether status-1 stderr contains only benign warnings.
+///
+/// pacman can exit 1 with a configuration warning when there are no updates.
+/// Anything that is not clearly a `warning:` line (`error:`, `failed:`,
+/// `fatal:`, arbitrary text) is a real failure.
+pub(crate) fn stderr_is_benign(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr)
         .lines()
-        .any(|line| line.trim_start().to_ascii_lowercase().starts_with("error"))
+        .filter(|line| !line.trim().is_empty())
+        .all(|line| {
+            let line = line.trim_start().to_ascii_lowercase();
+            line.starts_with("warning:") || line.starts_with("warning ")
+        })
 }
 
 /// A failure message that always names the command and its status, even when

@@ -698,11 +698,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             && flatpak_ref_parts(&request.name).is_some()
             && app.manager.allows(&BackendId::Flatpak)
         {
-            return Err(AppError::usage(format!(
-                "'{}' looks like a Flatpak ref but is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
-                request.name,
-                mode.name()
-            )));
+            return Err(flatpak_ref_error(action, &request.name, mode));
         }
         let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
         let backend = match request.backend {
@@ -712,11 +708,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             })?,
         };
         if backend == BackendId::Flatpak && flatpak_ref_parts(&request.name).is_some() {
-            return Err(AppError::usage(format!(
-                "flatpak ref '{}' is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
-                request.name,
-                mode.name()
-            )));
+            return Err(flatpak_ref_error(action, &request.name, mode));
         }
         app.out.warn(format!(
             "'{}' is not in the {} cache; passing it directly to {}",
@@ -763,14 +755,31 @@ fn key_matches_name(key: &str, name: &str) -> bool {
 }
 
 fn flatpak_ref_parts(name: &str) -> Option<(&str, &str, &str)> {
-    let mut parts = name.split('/');
-    let application = parts.next()?;
-    let arch = parts.next()?;
-    let branch = parts.next()?;
-    if parts.next().is_some() || application.is_empty() || arch.is_empty() || branch.is_empty() {
+    let parts: Vec<&str> = name.split('/').collect();
+    let (application, arch, branch) = match parts.as_slice() {
+        [application, arch, branch] => (*application, *arch, *branch),
+        [kind, application, arch, branch] if *kind == "app" || *kind == "runtime" => {
+            (*application, *arch, *branch)
+        }
+        _ => return None,
+    };
+    if application.is_empty() || arch.is_empty() || branch.is_empty() {
         return None;
     }
     Some((application, arch, branch))
+}
+
+fn flatpak_ref_error(action: Action, name: &str, mode: Mode) -> AppError {
+    if action == Action::Install {
+        AppError::usage(format!(
+            "flatpak install accepts a bare app ID, not the full ref '{name}'; install the app, then use the full ref for update/remove"
+        ))
+    } else {
+        AppError::usage(format!(
+            "flatpak ref '{name}' is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
+            mode.name()
+        ))
+    }
 }
 
 fn best_match(
@@ -873,7 +882,7 @@ fn finish_without_action(
     all: bool,
     message: &str,
 ) -> Result<i32> {
-    app.out.info(message);
+    app.out.essential(message);
     let mut result = JsonResult::for_action(action, packages, all);
     result.accepted = true;
     result.success = true;
@@ -1049,7 +1058,7 @@ fn finish_declined(app: &App, action: Action, packages: &[Package], all: bool) -
         Action::Update => "Update declined. Nothing was changed.",
         Action::Remove => "Removal declined. Nothing was removed.",
     };
-    app.out.info(message);
+    app.out.essential(message);
     let mut result = JsonResult::for_action(action, packages, all);
     // A completed decline is a successful no-op for automation; `accepted`
     // carries the fact that the user said no.

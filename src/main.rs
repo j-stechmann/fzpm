@@ -69,6 +69,25 @@ fn json_requested() -> bool {
     false
 }
 
+fn first_positional_is_cache() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let value = arg.to_string_lossy();
+        if value == "--" {
+            return false;
+        }
+        if value == "--backend" || value == "--refresh-timeout" {
+            args.next();
+            continue;
+        }
+        if value.starts_with('-') {
+            continue;
+        }
+        return value == "cache";
+    }
+    false
+}
+
 /// The first line of a clap error without its `error:` prefix. The full usage
 /// text (which can mention the hidden preview command) is left to the human
 /// path and is not placed in the machine-readable field.
@@ -78,9 +97,7 @@ fn clap_error_message(err: &clap::Error) -> String {
         clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
             | clap::error::ErrorKind::MissingSubcommand
     ) {
-        let cache = std::env::args_os()
-            .skip(1)
-            .any(|arg| arg == std::ffi::OsStr::new("cache"));
+        let cache = first_positional_is_cache();
         return if cache {
             "`fzpm cache` requires a subcommand: refresh, info, clear or path".to_string()
         } else {
