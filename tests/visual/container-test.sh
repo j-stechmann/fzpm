@@ -224,6 +224,15 @@ line_of() {
     grep -n "$pattern" "$file" | head -n 1 | cut -d: -f1
 }
 
+contains_word() {
+    file="$1"
+    word="$2"
+    awk -v word="$word" '
+        { for (i = 1; i <= NF; i++) if ($i == word) found = 1 }
+        END { exit(found ? 0 : 1) }
+    ' "$file"
+}
+
 fzf_args() {
     for proc in /proc/[0-9]*/cmdline; do
         [ -r "$proc" ] || continue
@@ -258,6 +267,14 @@ installed_total="$(mode_count installed)"
 [ "${installed_total:-0}" -gt 0 ] || fail "installed cache is empty"
 updates_total="$(mode_count updates)"
 pass "caches built: $total available, $installed_total installed, $updates_total updates"
+
+# An empty updates cache can mean either "nothing to upgrade" or "a backend
+# failed to refresh". Only the former may be replaced with synthesized rows;
+# otherwise a broken manager would still produce a green visual run.
+if [ -f "$mode_dir/updates/meta.json" ] &&
+    grep -Eq '"error"[[:space:]]*:[[:space:]]*"[^"]' "$mode_dir/updates/meta.json"; then
+    fail "the update cache refresh reported a backend error; not synthesizing update rows"
+fi
 
 first="$(first_name available)"
 installed_first="$(first_name installed)"
@@ -382,7 +399,7 @@ capture install-no-match
 if ! grep -Fq "0/$total" "$ART/install-no-match.txt"; then
     fail "a no-match query did not show 0/$total"
 fi
-if grep -Fq "$first" "$ART/install-no-match.txt"; then
+if contains_word "$ART/install-no-match.txt" "$first"; then
     fail "a no-match query left $first visible as a stale row"
 fi
 pass "a no-match query shows 0/$total without stale rows"

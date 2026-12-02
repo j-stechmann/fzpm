@@ -145,7 +145,14 @@ for image in $distros; do
     log="$logs/$slug.log"
     if [ "$(cat "$status_dir/$slug" 2>/dev/null || echo 1)" -eq 0 ]; then
         checks="$(grep -c '^ok ' "$log" || true)"
-        summaries+=("PASS $image ($checks checks)")
+        if [ "${checks:-0}" -eq 0 ]; then
+            # Exiting zero without a single assertion would otherwise look
+            # like a green run with no evidence behind it.
+            summaries+=("FAIL $image (no checks ran)")
+            failed=1
+        else
+            summaries+=("PASS $image ($checks checks)")
+        fi
     else
         summaries+=("FAIL $image")
         failed=1

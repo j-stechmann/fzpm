@@ -125,7 +125,9 @@ fn print_all_card(cfg: &Config) {
                 "The AUR helper upgrades repositories and AUR packages without further prompts:"
             );
         } else {
-            crate::outln!("The following upgrade commands will run without further prompts:");
+            // Keep the wording neutral: a full upgrade can include a metadata
+            // refresh (`apt-get update`) before the actual upgrade command.
+            crate::outln!("The following commands will run without further prompts:");
         }
         crate::outln!();
         let commands: Vec<(String, String)> = plans.iter().map(plan_command).collect();

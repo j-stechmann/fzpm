@@ -69,8 +69,9 @@ updates), then drives `fzpm` through tmux and captures the rendered pane:
 
 The update view is synthesized from the available cache only when a fresh
 container genuinely has no updates; this keeps the `ALL` row and update preview
-layout testable. `update-source.txt` in the artifact directory records whether
-the run used real or synthetic update rows.
+layout testable. A backend error in the update refresh fails the run instead of
+being hidden behind synthesized rows. `update-source.txt` in the artifact
+directory records whether the run used real or synthetic update rows.
 
 ## Relationship to the other layers
 

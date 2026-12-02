@@ -631,7 +631,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     assert_success(&all);
     assert!(stdout(&all).contains("ALL — update everything"));
     assert!(
-        stdout(&all).contains("The following upgrade commands will run"),
+        stdout(&all).contains("The following commands will run"),
         "{}",
         stdout(&all)
     );
