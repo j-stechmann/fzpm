@@ -2,7 +2,7 @@
 
 use std::process::Output;
 
-use crate::backend::Config;
+use crate::backend::{Config, Manager};
 use crate::cache;
 use crate::model::{BackendId, Package};
 use crate::util::run_capture;
@@ -15,7 +15,7 @@ use crate::util::run_capture;
 /// show and colors are left to fzf and the terminal theme.
 pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     if key == "__all__" {
-        print_all_card();
+        print_all_card(cfg);
         return Ok(());
     }
     let mode = std::env::var("FZPM_PICKER_MODE")
@@ -97,15 +97,51 @@ fn print_output(program: &str, args: &[String], output: &Output) {
     }
 }
 
-fn print_all_card() {
+fn print_all_card(cfg: &Config) {
     crate::outln!("ALL — update everything");
     crate::outln!();
     crate::outln!("Selects every package that currently has an update available.");
-    crate::outln!("Each backend is asked to upgrade without further prompts:");
     crate::outln!();
-    crate::outln!("  pacman   -Syu --noconfirm");
-    crate::outln!("  paru/yay -Syu --noconfirm   (repos + AUR)");
-    crate::outln!("  flatpak  update -y --noninteractive");
+    let manager = Manager::detect(cfg.clone());
+    let mut commands: Vec<(String, String)> = Vec::new();
+    for id in manager.ids() {
+        match id {
+            BackendId::Pacman => {
+                commands.push((cfg.pacman_cmd.clone(), "-Syu --noconfirm".to_string()))
+            }
+            BackendId::Aur => commands.push((
+                cfg.aur_helper_name()
+                    .unwrap_or_else(|| "aur helper".to_string()),
+                "-Syu --sudoloop --noconfirm   (repos + AUR)".to_string(),
+            )),
+            BackendId::Flatpak => commands.push((
+                cfg.flatpak_cmd.clone(),
+                "update -y --noninteractive".to_string(),
+            )),
+            BackendId::Apt => {
+                let apt = cfg.apt_get.clone();
+                commands.push((apt.clone(), format!("update && {apt} upgrade -y")));
+            }
+            BackendId::Dnf => {
+                commands.push((cfg.dnf_cmd.clone(), "--refresh upgrade -y".to_string()))
+            }
+            BackendId::Custom(name) => commands.push((name, "(custom backend)".to_string())),
+        }
+    }
+    if commands.is_empty() {
+        crate::outln!("No supported package manager backend was detected.");
+    } else {
+        crate::outln!("Each detected backend is asked to upgrade without further prompts:");
+        crate::outln!();
+        let width = commands
+            .iter()
+            .map(|(program, _)| program.len())
+            .max()
+            .unwrap_or(0);
+        for (program, args) in commands {
+            crate::outln!("  {program:<width$} {args}", width = width);
+        }
+    }
     crate::outln!();
     crate::outln!("The package list is updated live while caches refresh.");
 }

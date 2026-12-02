@@ -630,6 +630,17 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     let all = env.run(&["__preview", "__all__"]);
     assert_success(&all);
     assert!(stdout(&all).contains("ALL — update everything"));
+    assert!(
+        stdout(&all).contains("Each detected backend"),
+        "{}",
+        stdout(&all)
+    );
+    assert!(stdout(&all).contains("pacman"), "{}", stdout(&all));
+    assert!(
+        !stdout(&all).contains("flatpak"),
+        "the ALL card must not advertise an undetected backend:\n{}",
+        stdout(&all)
+    );
 
     let unknown = env.run(&["__preview", "pacman:::does-not-exist"]);
     assert_success(&unknown);
@@ -786,6 +797,16 @@ exit 0
     let preview = env.run_with_env(&["__preview", foo["key"].as_str().unwrap()], &extra);
     assert_success(&preview);
     assert!(stdout(&preview).contains("Package: foo"));
+
+    let all = env.run_with_env(&["__preview", "__all__"], &extra);
+    assert_success(&all);
+    assert!(stdout(&all).contains("apt-get"), "{}", stdout(&all));
+    assert!(stdout(&all).contains("upgrade -y"), "{}", stdout(&all));
+    assert!(
+        !stdout(&all).contains("pacman"),
+        "the apt ALL card must not advertise pacman:\n{}",
+        stdout(&all)
+    );
 
     let installed = env.run_with_env(
         &["cache", "refresh", "--mode", "installed", "--json"],
