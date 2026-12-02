@@ -81,6 +81,7 @@ impl Flatpak {
                 // names do not. Named installations are valid Flatpak scope
                 // targets too, not just system/user.
                 if !scope.is_empty()
+                    && scope != "installation"
                     && !scope.contains('\t')
                     && !scopes.iter().any(|known| known == scope)
                 {
@@ -416,7 +417,7 @@ impl Backend for Flatpak {
                     )
                 }
                 Action::Update if all => (
-                    format!("flatpak — update all applications ({scope})"),
+                    format!("flatpak — update all applications and runtimes ({scope})"),
                     vec![
                         cmd.clone(),
                         "update".into(),
