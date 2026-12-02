@@ -103,10 +103,11 @@ fn print_all_card(cfg: &Config) {
     crate::outln!("Selects every package that currently has an update available.");
     crate::outln!();
     let manager = Manager::detect(cfg.clone());
-    // The card is a rendering of the exact full-upgrade plans, so it cannot
-    // drift from what the action will run (AUR/pacman de-duplication, empty
-    // Flatpak installations and per-scope arguments included).
-    let plans = match manager.plans(Action::Update, &[], true) {
+    // The card is a rendering of the exact full-upgrade plans, using the same
+    // cached rows as the action so it cannot drift (AUR/pacman de-duplication,
+    // empty Flatpak installations and per-scope arguments included).
+    let packages = cache::cached_updates();
+    let plans = match manager.plans(Action::Update, &packages, true) {
         Ok(plans) => plans,
         Err(err) => {
             crate::outln!("Could not build the upgrade plan: {err}");
@@ -124,7 +125,7 @@ fn print_all_card(cfg: &Config) {
                 "The AUR helper upgrades repositories and AUR packages without further prompts:"
             );
         } else {
-            crate::outln!("Each detected backend is asked to upgrade without further prompts:");
+            crate::outln!("The following upgrade commands will run without further prompts:");
         }
         crate::outln!();
         let commands: Vec<(String, String)> = plans.iter().map(plan_command).collect();
@@ -142,6 +143,9 @@ fn print_all_card(cfg: &Config) {
 }
 
 /// Render one plan as a compact `program args` line for the ALL card.
+///
+/// The executable path is reduced to its basename for readability; the
+/// arguments are shown verbatim.
 fn plan_command(plan: &Plan) -> (String, String) {
     let mut argv = plan.argv.iter();
     let program = argv

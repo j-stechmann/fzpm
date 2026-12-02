@@ -631,7 +631,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     assert_success(&all);
     assert!(stdout(&all).contains("ALL — update everything"));
     assert!(
-        stdout(&all).contains("Each detected backend"),
+        stdout(&all).contains("The following upgrade commands will run"),
         "{}",
         stdout(&all)
     );
@@ -845,8 +845,12 @@ exit 0
 
     let all = env.run_with_env(&["__preview", "__all__"], &extra);
     assert_success(&all);
-    assert!(stdout(&all).contains("apt-get"), "{}", stdout(&all));
-    assert!(stdout(&all).contains("upgrade -y"), "{}", stdout(&all));
+    assert!(stdout(&all).contains("apt-get update"), "{}", stdout(&all));
+    assert!(
+        stdout(&all).contains("apt-get upgrade -y"),
+        "{}",
+        stdout(&all)
+    );
     for absent in ["pacman", "paru", "flatpak", "dnf"] {
         assert!(
             !stdout(&all).contains(absent),
@@ -1415,6 +1419,54 @@ exit 0
         "full upgrade skipped flatpak without a cache:\n{}",
         env.log_contents()
     );
+}
+
+#[test]
+fn preview_all_uses_the_cached_update_scopes() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak",
+        r#"#!/bin/sh
+case "$1" in
+  list) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\norg.example.User\tUser\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
+  remote-ls)
+    case " $* " in
+      *" --updates "*) printf 'org.example.User\tUser\t2.0\tflathub\tstable\tx86_64\n' ;;
+      *) printf 'org.example.User\tUser\t2.0\tflathub\tstable\tx86_64\n' ;;
+    esac
+    ;;
+  info) printf 'Name : Example\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("flatpak update -y --noninteractive --user"),
+        "the card must use the user scope from the update cache:\n{card_text}"
+    );
+    assert!(
+        !card_text.contains("--system"),
+        "the card must not add a system scope that has no cached update:\n{card_text}"
+    );
+
+    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &envs);
+    assert_success(&dry);
+    let dry_text = stdout(&dry);
+    assert!(
+        dry_text.contains("flatpak update -y --noninteractive --user"),
+        "{dry_text}"
+    );
+    assert!(!dry_text.contains("--system"), "{dry_text}");
 }
 
 #[test]

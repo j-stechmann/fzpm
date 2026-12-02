@@ -99,7 +99,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         }
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
-        return run_action(app, action, cached_updates(), true);
+        return run_action(app, action, cache::cached_updates(), true);
     }
 
     if names.is_empty() {
@@ -109,7 +109,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 if all {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
-                    return run_action(app, action, cached_updates(), true);
+                    return run_action(app, action, cache::cached_updates(), true);
                 }
                 run_action(app, action, packages, false)
             }
@@ -256,18 +256,6 @@ fn print_cancelled(app: &App, action: Action) {
 ///
 /// This never refreshes: `update --all` is about to run the manager's own
 /// sysupgrade, which syncs metadata as part of the transaction.
-fn cached_updates() -> Vec<Package> {
-    // Stale rows predate a successful action and may name packages that are
-    // already gone. The full upgrade does not need them; show the generic
-    // "running a full upgrade" message instead of an outdated table.
-    if cache::is_stale(Mode::Updates) {
-        return Vec::new();
-    }
-    let mut packages = cache::load_packages(Mode::Updates);
-    packages.sort_by(|a, b| a.name.cmp(&b.name));
-    packages
-}
-
 /// A package name the user asked for, optionally pinned to a backend
 /// (`aur:foo`).
 struct RequestedName {
