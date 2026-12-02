@@ -185,7 +185,10 @@ remaining manager. The AUR helper's
 full sysupgrade always includes repository packages, so an AUR-filtered
 `update --all` still updates both, as the `ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:
-`fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`.
+`fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`. Package
+prefixes use the canonical names (`pacman`, `aur`, `flatpak`, `apt`, `dnf`);
+the aliases above are only for `--backend` and `FZPM_BACKENDS`. This keeps apt
+architecture qualifiers such as `rpm:amd64` from being mistaken for a dnf pin.
 
 ## User flows
 
