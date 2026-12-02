@@ -1932,6 +1932,83 @@ fn disabled_backend_name_is_rejected_after_a_refresh() {
 }
 
 #[test]
+fn filtered_refresh_on_a_stale_cache_keeps_ownership_evidence() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    // Bump the generation so the cache is stale before the filtered refresh.
+    let bumped = env.run_with_env(
+        &["--backend", "pacman", "--yes", "install", "pacman:foo"],
+        &both,
+    );
+    assert_success(&bumped);
+
+    // This refresh cannot rebuild the AUR rows, so the written cache must
+    // remain stale rather than relabelling the preserved rows as fresh.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--no-refresh",
+            "cache",
+            "refresh",
+            "--mode",
+            "available",
+            "--json",
+        ],
+        &both,
+    );
+    assert_success(&filtered);
+
+    let blocked = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "install",
+            "slow-aur",
+        ],
+        &both,
+    );
+    assert_eq!(blocked.status.code(), Some(2), "{}", stderr(&blocked));
+    assert!(
+        stderr(&blocked).contains("disabled") && stderr(&blocked).contains("aur"),
+        "{}",
+        stderr(&blocked)
+    );
+    assert!(
+        !stdout(&blocked).contains("pacman -S "),
+        "the disabled AUR package was handed to pacman:\n{}",
+        stdout(&blocked)
+    );
+
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&list);
+    let names: Vec<String> = json_array(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "the filtered stale refresh erased the AUR row: {names:?}"
+    );
+}
+
+#[test]
 fn pinned_name_for_an_unavailable_backend_is_rejected() {
     let env = TestEnv::new();
     env.pacman_script();

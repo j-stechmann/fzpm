@@ -481,9 +481,16 @@ fn write_refresh_stream(
                 }
             }
         }
+        let before_merge = packages.len();
         packages = cache::merge_unrefreshed(context.mode, packages, |pkg| {
             !context.config.allows(&pkg.backend) || !context.detected.contains(pkg.backend.as_str())
         });
+        let preserved = packages.len() != before_merge;
+        let write_generation = if context.cache_was_stale && preserved {
+            cache::stale_generation(context.mode)
+        } else {
+            context.generation.clone()
+        };
         // Rows from disabled or unavailable backends may be kept in the cache,
         // but they must not enter the list fzf reloads.
         let visible: Vec<Package> = packages
@@ -494,7 +501,7 @@ fn write_refresh_stream(
             })
             .cloned()
             .collect();
-        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &context.generation) {
+        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &write_generation) {
             Ok(_) => outcome.wrote_cache = true,
             Err(err) => outcome.errors.push(format!("cache write: {err}")),
         }

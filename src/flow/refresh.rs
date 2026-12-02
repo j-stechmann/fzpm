@@ -29,6 +29,7 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.
     let generation = cache::generation();
+    let was_stale = cache::is_stale(mode);
     app.out.info(format!(
         "Building {} cache from {}…",
         mode.name(),
@@ -59,8 +60,15 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
         app.out.warn(error);
     }
     let mut packages = result.packages;
+    let before_merge = packages.len();
     packages = cache::merge_unrefreshed(mode, packages, |pkg| !app.manager.allows(&pkg.backend));
-    let count = cache::write_cache_at(mode, &packages, &result.stats, &generation)?;
+    let preserved = packages.len() != before_merge;
+    let write_generation = if was_stale && preserved {
+        cache::stale_generation(mode)
+    } else {
+        generation
+    };
+    let count = cache::write_cache_at(mode, &packages, &result.stats, &write_generation)?;
     let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
     app.out.info(format!(
         "Cached {} in {}ms ({}).",

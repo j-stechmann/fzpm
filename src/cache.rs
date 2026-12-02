@@ -161,17 +161,14 @@ pub(crate) fn cached_updates() -> Vec<Package> {
 ///
 /// A `--backend` run only rebuilds the enabled backends, but the cache file
 /// stores one snapshot for the whole mode. Without this merge, writing the
-/// new snapshot would erase the other managers' rows. Only merge from a cache
-/// built under the current generation; stale rows must not be relabelled as
-/// fresh by the new snapshot.
+/// new snapshot would erase the other managers' rows. The caller must keep the
+/// written cache stale when it preserves rows from an already-stale snapshot;
+/// see [`stale_generation`].
 pub(crate) fn merge_unrefreshed(
     mode: Mode,
     mut packages: Vec<Package>,
     keep: impl Fn(&Package) -> bool,
 ) -> Vec<Package> {
-    if is_stale(mode) {
-        return packages;
-    }
     let mut seen: HashSet<String> = packages.iter().map(|pkg| pkg.key.clone()).collect();
     for old in load_packages(mode) {
         if keep(&old) && seen.insert(old.key.clone()) {
@@ -179,6 +176,24 @@ pub(crate) fn merge_unrefreshed(
         }
     }
     packages
+}
+
+/// A generation token for a cache that preserved rows from an older snapshot.
+///
+/// The next invocation must still treat the cache as stale, otherwise rows
+/// that were not refreshed would be relabelled as fresh. Reuse the previous
+/// token when it differs from the current one, or synthesize a distinct token
+/// when there is no usable previous metadata.
+pub(crate) fn stale_generation(mode: Mode) -> String {
+    let current = generation();
+    let previous = load_meta(mode)
+        .map(|meta| meta.generation)
+        .unwrap_or_default();
+    if previous != current {
+        previous
+    } else {
+        format!("partial-{current}")
+    }
 }
 
 /// The file used by fzf's `reload` action for this process.
