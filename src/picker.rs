@@ -22,6 +22,8 @@ pub struct PickerOptions {
     pub show_all: bool,
     pub refresh: bool,
     pub refresh_timeout: u64,
+    /// Pre-rendered `ALL` card, produced by the same manager the action uses.
+    pub all_card: Option<String>,
 }
 
 pub struct PickOutcome {
@@ -328,6 +330,9 @@ fn picker_command(
             .collect::<Vec<_>>()
             .join(",");
         command.env("FZPM_BACKENDS", value);
+    }
+    if let Some(card) = &options.all_card {
+        command.env("FZPM_ALL_CARD", card);
     }
 
     if let Some(socket) = socket_path {
@@ -683,6 +688,7 @@ mod tests {
             show_all: true,
             refresh: false,
             refresh_timeout: 1,
+            all_card: Some("ALL card".into()),
         };
         let command = picker_command(
             &manager,
@@ -696,6 +702,11 @@ mod tests {
             .find(|(key, _)| *key == std::ffi::OsStr::new("FZPM_BACKENDS"))
             .and_then(|(_, value)| value);
         assert_eq!(forwarded, Some(std::ffi::OsStr::new("pacman,apt")));
+        let card = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("FZPM_ALL_CARD"))
+            .and_then(|(_, value)| value);
+        assert_eq!(card, Some(std::ffi::OsStr::new("ALL card")));
     }
 
     #[test]

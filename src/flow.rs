@@ -200,6 +200,7 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         show_all: mode == Mode::Updates,
         refresh: !refreshed && !app.opts.no_refresh,
         refresh_timeout: app.opts.refresh_timeout,
+        all_card: (mode == Mode::Updates).then(|| all_card_text(&app.manager)),
     };
     let outcome = picker::pick(&app.manager, &options)?;
     for error in &outcome.errors {
@@ -536,6 +537,77 @@ fn run_action(app: &App, action: Action, mut packages: Vec<Package>, all: bool) 
     result.exit_code = exit_code;
     app.out.print_json(&result)?;
     Ok(exit_code)
+}
+
+/// Build the `ALL` preview card from the manager's full-upgrade plans.
+///
+/// The picker computes this once with the same `Manager` the action uses and
+/// passes it to the preview process, so the card cannot disagree about which
+/// backends are enabled or detected. Direct `__preview` calls fall back to
+/// building it in the preview process.
+pub(crate) fn all_card_text(manager: &Manager) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    let _ = writeln!(text, "ALL — update everything");
+    let _ = writeln!(text);
+    let _ = writeln!(text, "Runs each enabled backend's full upgrade.");
+    let _ = writeln!(text);
+    let packages = cache::cached_updates();
+    let plans = match manager.plans(Action::Update, &packages, true) {
+        Ok(plans) => plans,
+        Err(err) => {
+            let _ = writeln!(text, "Could not build the upgrade plan: {err}");
+            return text;
+        }
+    };
+    if manager.ids().is_empty() {
+        let _ = writeln!(
+            text,
+            "No supported package manager backend is enabled and available."
+        );
+    } else if plans.is_empty() {
+        let _ = writeln!(
+            text,
+            "No upgrade commands are needed for the enabled backends."
+        );
+    } else {
+        if manager.has(&BackendId::Aur) {
+            if manager.has(&BackendId::Pacman) {
+                let _ = writeln!(
+                    text,
+                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
+                );
+            } else {
+                let _ = writeln!(
+                    text,
+                    "The AUR helper upgrades repository packages as well as AUR packages."
+                );
+            }
+        }
+        let _ = writeln!(
+            text,
+            "The following commands run non-interactively after you confirm:"
+        );
+        let _ = writeln!(text);
+        for plan in &plans {
+            let command = render_argv(&final_argv(&manager.config, plan));
+            let _ = writeln!(text, "  {command}");
+        }
+        if plans.iter().any(Plan::needs_credentials) && sudo::required(&manager.config) {
+            let _ = writeln!(text);
+            let _ = writeln!(
+                text,
+                "fzpm asks for administrator credentials once when needed."
+            );
+        }
+    }
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "The package list refreshes in the background when refresh is enabled."
+    );
+    text
 }
 
 /// Print what the user selected and which operations it implies.

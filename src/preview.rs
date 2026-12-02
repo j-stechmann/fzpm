@@ -2,10 +2,10 @@
 
 use std::process::Output;
 
-use crate::backend::{Action, Config, Manager, Plan};
+use crate::backend::{Config, Manager};
 use crate::cache;
 use crate::model::{BackendId, Package};
-use crate::util::{render_argv, run_capture};
+use crate::util::run_capture;
 
 /// Render the fzf preview for `key` to stdout.
 ///
@@ -105,54 +105,14 @@ fn print_output(program: &str, args: &[String], output: &Output) {
 }
 
 fn print_all_card(cfg: &Config) {
-    crate::outln!("ALL — update everything");
-    crate::outln!();
-    crate::outln!("Runs each enabled backend's full upgrade.");
-    crate::outln!();
-    let manager = Manager::detect(cfg.clone());
-    // The card renders the same plans the action builds, including the
-    // sudo/env wrapper. It is recomputed in this preview process from the same
-    // configuration and cache, so it reflects this invocation's filters.
-    let packages = cache::cached_updates();
-    let plans = match manager.plans(Action::Update, &packages, true) {
-        Ok(plans) => plans,
-        Err(err) => {
-            crate::outln!("Could not build the upgrade plan: {err}");
-            return;
-        }
-    };
-    if manager.ids().is_empty() {
-        crate::outln!("No supported package manager backend is enabled and available.");
-    } else if plans.is_empty() {
-        crate::outln!("No upgrade commands are needed for the enabled backends.");
-    } else {
-        if manager.has(&BackendId::Aur) {
-            if manager.has(&BackendId::Pacman) {
-                crate::outln!(
-                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
-                );
-            } else {
-                crate::outln!(
-                    "The AUR helper upgrades repository packages as well as AUR packages."
-                );
-            }
-        }
-        // Keep the wording neutral: a full upgrade can include a metadata
-        // refresh (`apt-get update`) before the actual upgrade command.
-        crate::outln!("The following commands run non-interactively after you confirm:");
-        crate::outln!();
-        let commands: Vec<String> = plans
-            .iter()
-            .map(|plan| render_argv(&crate::flow::final_argv(cfg, plan)))
-            .collect();
-        for command in commands {
-            crate::outln!("  {command}");
-        }
-        if plans.iter().any(Plan::needs_credentials) && crate::sudo::required(cfg) {
-            crate::outln!();
-            crate::outln!("fzpm asks for administrator credentials once when needed.");
-        }
+    // The picker computes the card once with the same manager it will use for
+    // the action, so this process does not re-detect backends or run package
+    // managers just to render a preview. Direct `__preview` calls fall back to
+    // building the same text here.
+    if let Ok(text) = std::env::var("FZPM_ALL_CARD") {
+        crate::util::safe_print(&text);
+        return;
     }
-    crate::outln!();
-    crate::outln!("The package list refreshes in the background when refresh is enabled.");
+    let manager = Manager::detect(cfg.clone());
+    crate::util::safe_print(&crate::flow::all_card_text(&manager));
 }
