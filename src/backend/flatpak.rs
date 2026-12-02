@@ -62,13 +62,14 @@ impl Flatpak {
         {
             return Ok(apps);
         }
-        let output = super::run_text(
+        let output = super::run_text_env(
             &self.cfg.flatpak_cmd,
             &[
                 "list",
                 "--app",
                 "--columns=application,name,version,origin,installation,branch,arch",
             ],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
         )?;
         if unexpected_header(&output, INSTALLED_COLUMNS) {
             return Err(format!(
@@ -161,7 +162,11 @@ impl Flatpak {
         {
             return Ok(refs);
         }
-        let output = super::run_text(&self.cfg.flatpak_cmd, &args)?;
+        let output = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )?;
         let columns = "application,name,version,origin,branch,arch";
         if unexpected_header(&output, columns) {
             return Err(format!(

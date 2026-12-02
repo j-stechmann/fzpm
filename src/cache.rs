@@ -976,6 +976,7 @@ pub fn lookup_in_mode(mode: Mode, key: &str) -> Option<Package> {
 /// the hash recorded in the snapshot metadata. A same-size edited record is
 /// therefore never trusted for previews or explicit-name resolution.
 fn find_in_verified_shard(mode: Mode, key: &str) -> Option<Package> {
+    let _lock = ModeLock::acquire(mode, false);
     let name = format!("{:03}.tsv", shard_for(key));
     let meta = load_meta(mode)?;
     let shard = meta.shards.iter().find(|shard| shard.name == name)?;

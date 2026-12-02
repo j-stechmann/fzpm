@@ -584,6 +584,16 @@ struct RequestedName {
     name: String,
 }
 
+fn ownership_evidence_invalid(mode: Mode) -> bool {
+    let mut modes = vec![mode];
+    if mode != Mode::Installed {
+        modes.push(Mode::Installed);
+    }
+    modes
+        .into_iter()
+        .any(|mode| cache::has_index(mode) && !cache::is_coherent(mode))
+}
+
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
     let requested: Vec<RequestedName> = names
         .iter()
@@ -761,6 +771,14 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 resolved.push(pkg);
                 continue;
             }
+        }
+        if allowed_owner.is_none() && request.backend.is_none() && ownership_evidence_invalid(mode)
+        {
+            return Err(AppError::usage(format!(
+                "the {} cache is incomplete and cannot identify the owner of '{}'; run `fzpm cache refresh` first",
+                mode.name(),
+                request.name
+            )));
         }
         if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {
             if !app.manager.config.allows(&BackendId::Flatpak) {
@@ -1043,9 +1061,11 @@ fn run_action(
         sudo::ensure_authenticated(&app.out, &app.config, "run these package manager commands")?;
     }
 
+    // Invalidate before starting: an interrupted transaction must not leave the
+    // cache claiming to be current.
+    mark_cache_stale(app);
     let (records, success, failure_message) = execute_all(app, &plans)?;
 
-    mark_cache_stale(app, &records);
     if success {
         app.out
             .info(completion_message(action, all, packages.len()));
@@ -1208,10 +1228,7 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
 /// the generation so every cached mode is treated as stale; the next picker
 /// still opens instantly from it, then replaces its list with the fresh
 /// snapshot, while non-interactive commands rebuild it up front.
-fn mark_cache_stale(app: &App, records: &[JsonCommand]) {
-    if records.is_empty() {
-        return;
-    }
+fn mark_cache_stale(app: &App) {
     if let Err(err) = cache::bump_generation() {
         app.out.warn(format!(
             "could not mark the package cache stale; the next run may show old data: {err}"
