@@ -241,6 +241,10 @@ pub fn generation_is_stale(mode: Mode) -> bool {
 /// being trusted as a complete (or genuinely empty) answer.
 pub fn is_coherent(mode: Mode) -> bool {
     let _lock = ModeLock::acquire(mode, false);
+    is_coherent_unlocked(mode)
+}
+
+fn is_coherent_unlocked(mode: Mode) -> bool {
     let Some(meta) = load_meta(mode) else {
         return false;
     };
@@ -729,6 +733,9 @@ pub struct UpdateSnapshot {
 /// lock so the table and its warnings describe the same snapshot.
 pub fn load_update_snapshot() -> Option<UpdateSnapshot> {
     let _lock = ModeLock::acquire(Mode::Updates, false);
+    if !is_coherent_unlocked(Mode::Updates) {
+        return None;
+    }
     let meta = load_meta(Mode::Updates)?;
     let generation = generation();
     let mut packages = load_packages_unlocked(Mode::Updates);
