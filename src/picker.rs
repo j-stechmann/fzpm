@@ -397,10 +397,21 @@ fn write_refresh_stream(
     // A picker refresh never runs privileged metadata refreshes, so it must
     // not clear a flag recorded by an earlier explicit refresh. Keep the flag
     // for backends that were already known to be using unrefreshed metadata.
-    let metadata_stale: HashSet<String> = cache::load_meta(context.mode)
+    let old_meta = cache::load_meta(context.mode);
+    let old_backends: HashSet<String> = old_meta
+        .as_ref()
         .map(|meta| {
             meta.backends
-                .into_iter()
+                .iter()
+                .map(|stat| stat.backend.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut metadata_stale: HashSet<String> = old_meta
+        .as_ref()
+        .map(|meta| {
+            meta.backends
+                .iter()
                 .filter(|stat| {
                     stat.metadata_stale
                         || stat
@@ -408,10 +419,19 @@ fn write_refresh_stream(
                             .as_deref()
                             .is_some_and(|note| note.contains("metadata not refreshed"))
                 })
-                .map(|stat| stat.backend)
+                .map(|stat| stat.backend.clone())
                 .collect()
         })
         .unwrap_or_default();
+    // A backend that was never in the previous snapshot still cannot have its
+    // privileged metadata refreshed by this picker. Mark it stale rather than
+    // letting the rootless listing make it look current.
+    for request in context.manager.root_refreshes(context.mode) {
+        let backend = request.backend.as_str().to_string();
+        if !old_backends.contains(&backend) {
+            metadata_stale.insert(backend);
+        }
+    }
 
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -452,14 +472,16 @@ fn write_refresh_stream(
                 if let Some(err) = &error {
                     outcome.errors.push(format!("{}: {}", backend.label(), err));
                 }
+                let metadata_was_stale = metadata_stale.contains(backend.as_str());
                 outcome.stats.push(BackendStat {
                     backend: backend.as_str().to_string(),
                     count,
                     duration_ms,
                     error,
-                    note: None,
+                    note: metadata_was_stale
+                        .then(|| "metadata not refreshed (needs sudo or failed)".to_string()),
                     preserved: false,
-                    metadata_stale: metadata_stale.contains(backend.as_str()),
+                    metadata_stale: metadata_was_stale,
                 });
             }
             RefreshMsg::AllDone => break,

@@ -57,9 +57,21 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
     Ok(())
 }
 
+/// An empty cache view is not a current "nothing to do" answer when the last
+/// rebuild failed or reused stale metadata.
+fn ensure_empty_view_is_current(app: &App, mode: Mode) -> Result<()> {
+    if super::visible_index(app, mode).is_empty()
+        && let Some(err) = super::stale_empty_view_error(app, mode)
+    {
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
     let mode = kind.mode();
     ensure_cache(app, mode, refresh)?;
+    ensure_empty_view_is_current(app, mode)?;
     let mut packages: Vec<Package> = cache::load_packages(mode)
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
@@ -81,6 +93,7 @@ pub fn search(
 ) -> Result<i32> {
     let mode = kind.mode();
     ensure_cache(app, mode, refresh)?;
+    ensure_empty_view_is_current(app, mode)?;
     // Matching is intentionally name-only: descriptions and repositories are
     // display data, not search keys. This mirrors the interactive picker.
     let needle = query.to_lowercase();
@@ -149,8 +162,13 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
             ));
         }
         if metadata_was_stale {
+            let rows = if *mode == Mode::Updates {
+                "updates"
+            } else {
+                "packages or updates"
+            };
             app.out.warn(format!(
-                "the {} cache used metadata that was not refreshed because a privileged refresh was skipped or failed; its rows may miss updates",
+                "the {} cache used metadata that was not refreshed because a privileged refresh was skipped or failed; its rows may miss {rows}",
                 mode.name()
             ));
         }

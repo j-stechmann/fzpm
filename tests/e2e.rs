@@ -419,9 +419,15 @@ fn failing_backend_is_reported_and_cached_without_data() {
         stderr(&refreshed)
     );
 
+    // A failed attempt produced no data, so an empty list is not a current
+    // "nothing to install" answer.
     let listed = env.run(&["list", "--available", "--json"]);
-    assert_success(&listed);
-    assert_eq!(json_array(&listed).as_array().unwrap().len(), 0);
+    assert_eq!(listed.status.code(), Some(1), "{}", stderr(&listed));
+    assert!(
+        stderr(&listed).contains("empty and incomplete"),
+        "an empty failed refresh must be reported as incomplete:\n{}",
+        stderr(&listed)
+    );
 
     // A failed attempt produced no data, so with refreshing disabled this is
     // not a valid empty snapshot; it must be reported as a missing cache.
@@ -508,6 +514,157 @@ fn skipped_privileged_metadata_refresh_is_not_reported_as_no_updates() {
             || stderr(&update).contains("did not refresh successfully"),
         "the error must name the skipped metadata refresh:\n{}",
         stderr(&update)
+    );
+
+    // Non-interactive views must not turn the same empty cache into a normal
+    // "no updates" answer.
+    for args in [
+        &["--no-refresh", "list", "--updates", "--json"][..],
+        &["--no-refresh", "search", "anything", "--updates", "--json"][..],
+    ] {
+        let output = env.run_with_env(args, &envs);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "args {args:?} must reject an empty metadata-stale view; stdout:\n{}\nstderr:\n{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("metadata"),
+            "args {args:?} must explain the skipped metadata refresh:\n{}",
+            stderr(&output)
+        );
+    }
+
+    let available = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &envs,
+    );
+    assert_success(&available);
+    assert_eq!(
+        json_array(&available)["metadata_stale"]["available"],
+        true,
+        "{}",
+        stdout(&available)
+    );
+    let install = env.run_with_env(&["install"], &envs);
+    assert_ne!(
+        install.status.code(),
+        Some(0),
+        "an empty available picker must not hide the skipped metadata refresh; stdout:\n{}\nstderr:\n{}",
+        stdout(&install),
+        stderr(&install)
+    );
+    assert!(
+        !stdout(&install).contains("no packages were found"),
+        "the empty available view must not be reported as a genuine empty result:\n{}",
+        stdout(&install)
+    );
+}
+
+#[test]
+fn filtered_refresh_and_picker_preserve_metadata_staleness() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("2");
+    let dnf = env.script(
+        "dnf-meta-preserve",
+        r#"#!/bin/sh
+case " $* " in
+  *" makecache "*) exit 7 ;;
+  *" check-update "*) printf 'foo.x86_64 1.1-1 updates\n' ;;
+  *" repoquery --installed "*) printf 'foo\t1.0-1\n' ;;
+  *" repoquery --available "*) printf 'foo\t2.0-1\tfoo\tupdates\t100\t100\thttps://example.com\tMIT\tx86_64\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "pacman,dnf"),
+        ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+    assert_eq!(
+        json_array(&refreshed)["metadata_stale"]["updates"],
+        true,
+        "{}",
+        stdout(&refreshed)
+    );
+
+    // A filtered refresh cannot rebuild dnf, so the preserved statistic must
+    // keep saying that dnf's privileged metadata refresh is still missing.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "updates",
+            "--json",
+        ],
+        &envs,
+    );
+    assert_success(&filtered);
+    let info = env.run_with_env(&["cache", "info", "--json"], &envs);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info");
+    let dnf_stat = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "dnf")
+        .expect("preserved dnf statistic");
+    assert_eq!(
+        dnf_stat["metadata_stale"], true,
+        "a filtered refresh lost the dnf metadata flag: {updates}"
+    );
+
+    // A rootless picker background refresh must preserve the same signal.
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
+    let picker = env.run_with_env(
+        &["update"],
+        &[
+            ("FZPM_BACKENDS", "pacman,dnf"),
+            ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+            ("FZPM_NO_SUDO", "1"),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(picker.status.code(), Some(130), "{}", stderr(&picker));
+    let info = env.run_with_env(&["cache", "info", "--json"], &envs);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info after picker");
+    let dnf_stat = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "dnf")
+        .expect("dnf statistic after picker");
+    assert_eq!(
+        dnf_stat["metadata_stale"], true,
+        "the picker refresh lost the dnf metadata flag: {updates}"
+    );
+    assert!(
+        dnf_stat["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("metadata not refreshed")),
+        "the picker refresh lost the human-visible metadata note: {updates}"
     );
 }
 
@@ -3719,6 +3876,9 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
 
     let empty_available = TestEnv::new();
     empty_available.script("pacman", "#!/bin/sh\nexit 0\n");
+    // Provide a rootless fresh-metadata path so the empty cache is genuinely
+    // current rather than a skipped-sudo result.
+    empty_available.checkupdates_script("2");
     let output = empty_available.run(&["install"]);
     assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
     assert!(

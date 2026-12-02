@@ -169,6 +169,9 @@ exit 0
 fn updates_come_from_pacman_qu() {
     let env = TestEnv::new();
     env.pacman_script();
+    // Provide the rootless fresh-metadata path so an empty update snapshot is
+    // genuinely current rather than a skipped-sudo result.
+    env.checkupdates_script("2");
     env.add_installed("foo", "1.0-1", "Installed foo");
     env.add_sync("extra", "foo", "2.0-1", "Foo from extra");
 

@@ -293,8 +293,11 @@ pub fn write_cache_at(
     generation: &str,
 ) -> Result<usize> {
     let packages = sorted_packages(packages);
+    let previous = load_meta(mode)
+        .map(|meta| meta.backends)
+        .unwrap_or_default();
     let mut stats = stats.to_vec();
-    normalize_stats(&packages, &mut stats);
+    normalize_stats(&packages, &mut stats, &previous);
     write_records(mode, &packages)?;
     write_index(mode, &packages)?;
     write_meta(mode, packages.len(), &stats, generation)?;
@@ -307,8 +310,9 @@ pub fn write_cache_at(
 /// still in the index and records, so they need a statistic of their own;
 /// otherwise the total package count and the sum of the backend counts would
 /// disagree. Preserved statistics are marked so they never count as fresh
-/// coverage.
-fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>) {
+/// coverage, and they keep the previous metadata flag so a filtered refresh
+/// cannot make a skipped privileged refresh look current.
+fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>, previous: &[BackendStat]) {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for pkg in packages {
         *counts.entry(pkg.backend.as_str()).or_default() += 1;
@@ -317,18 +321,38 @@ fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>) {
     for stat in stats.iter_mut() {
         stat.count = counts.get(stat.backend.as_str()).copied().unwrap_or(0);
     }
-    for (backend, count) in counts {
-        if !known.contains(backend) {
-            stats.push(BackendStat {
-                backend: backend.to_string(),
-                count,
-                duration_ms: 0,
-                error: None,
-                note: Some("preserved from the previous snapshot; not refreshed".to_string()),
-                preserved: true,
-                metadata_stale: false,
-            });
+    for (backend, count) in &counts {
+        if !known.contains(*backend) {
+            let old = previous.iter().find(|stat| stat.backend == *backend);
+            stats.push(preserved_stat(backend, *count, old));
         }
+    }
+    // Keep a zero-row statistic too: a filtered refresh must not lose the
+    // knowledge that an unvisited backend's metadata was skipped or failed.
+    for old in previous {
+        if !known.contains(&old.backend) && !counts.contains_key(old.backend.as_str()) {
+            stats.push(preserved_stat(&old.backend, 0, Some(old)));
+        }
+    }
+}
+
+fn preserved_stat(backend: &str, count: usize, previous: Option<&BackendStat>) -> BackendStat {
+    let metadata_stale = previous.is_some_and(|stat| stat.metadata_stale);
+    let note = if metadata_stale {
+        previous
+            .and_then(|stat| stat.note.clone())
+            .or_else(|| Some("metadata not refreshed (needs sudo or failed)".to_string()))
+    } else {
+        Some("preserved from the previous snapshot; not refreshed".to_string())
+    };
+    BackendStat {
+        backend: backend.to_string(),
+        count,
+        duration_ms: 0,
+        error: None,
+        note,
+        preserved: true,
+        metadata_stale,
     }
 }
 

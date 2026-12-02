@@ -158,6 +158,28 @@ fn cache_is_usable(app: &App, mode: Mode) -> bool {
         && (!visible_index(app, mode).is_empty() || app.manager.cache_has_backends(mode))
 }
 
+/// Explain why an empty view cannot be presented as a current result.
+pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> {
+    if !app.manager.is_stale(mode) && !app.manager.metadata_is_stale(mode) {
+        return None;
+    }
+    let cache = if mode == Mode::Updates {
+        "update"
+    } else {
+        mode.name()
+    };
+    Some(if app.opts.no_refresh {
+        AppError::usage(format!(
+            "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+            mode.name()
+        ))
+    } else {
+        AppError::new(format!(
+            "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped; see the warnings above and retry"
+        ))
+    })
+}
+
 /// Make sure the picker has something to show, refreshing synchronously when
 /// the cache is missing or the enabled/available view would be empty.
 ///
@@ -198,24 +220,8 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         // current statistic. A failed or skipped refresh leaves the cache
         // stale, and claiming there is nothing to do would hide the backends
         // that could not be checked.
-        if app.manager.is_stale(mode)
-            || (mode == Mode::Updates && app.manager.metadata_is_stale(mode))
-        {
-            let cache = if mode == Mode::Updates {
-                "update"
-            } else {
-                mode.name()
-            };
-            return Err(if app.opts.no_refresh {
-                AppError::usage(format!(
-                    "the {cache} cache is empty but stale or its metadata was not refreshed and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
-                    mode.name()
-                ))
-            } else {
-                AppError::new(format!(
-                    "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped; see the warnings above and retry"
-                ))
-            });
+        if let Some(err) = stale_empty_view_error(app, mode) {
+            return Err(err);
         }
         return match mode {
             Mode::Updates => Ok(Some(Vec::new())),
