@@ -5625,6 +5625,25 @@ exit 0
         stdout(&dry)
     );
 
+    let both_refs = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "flatpak:org.example.App/x86_64/stable",
+            "flatpak:org.example.App/x86_64/beta",
+        ],
+        &envs,
+    );
+    assert_success(&both_refs);
+    let text = stdout(&both_refs);
+    assert!(
+        text.contains("org.example.App/x86_64/stable")
+            && text.contains("org.example.App/x86_64/beta"),
+        "two explicitly requested refs must not collapse into one:\n{text}"
+    );
+
     let missing_ref = env.run_with_env(
         &[
             "--no-refresh",
@@ -5995,4 +6014,37 @@ fn refreshed_counts_match_the_deduplicated_rows() {
     assert_eq!(json["modes"]["available"], 1, "{json}");
     assert_eq!(json["refreshed"]["available"], 1, "{json}");
     assert_eq!(json["total"], 1, "{json}");
+}
+
+#[test]
+fn failed_refresh_does_not_launder_corrupt_rows() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let records = env.cache.join("v11/available/records");
+    let shard = fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .expect("a record shard");
+    let text = fs::read_to_string(&shard).unwrap();
+    let mut fields: Vec<&str> = text.trim_end().split('\t').collect();
+    fields[1] = "boo";
+    fs::write(&shard, format!("{}\n", fields.join("\t"))).unwrap();
+
+    env.script(
+        "pacman",
+        "#!/bin/sh\ncase \"$1\" in\n  -Slq) echo 'list failed' >&2; exit 3 ;;\nesac\nexit 0\n",
+    );
+    let _ = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+
+    let output = env.run(&["--no-refresh", "--yes", "--dry-run", "install", "foo"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(
+        text.contains("-- foo") && !text.contains("boo"),
+        "a failed refresh must not re-sign corrupt rows:\n{text}"
+    );
 }

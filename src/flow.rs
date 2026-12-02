@@ -724,8 +724,8 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         resolved.push(pkg);
     }
 
-    resolved.sort_by(|a, b| a.name.cmp(&b.name));
-    resolved.dedup_by(|a, b| a.name == b.name && a.backend == b.backend);
+    resolved.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.key.cmp(&b.key)));
+    resolved.dedup_by(|a, b| a.key == b.key);
     Ok(resolved)
 }
 

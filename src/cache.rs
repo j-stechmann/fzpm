@@ -438,7 +438,13 @@ fn merge_refresh_locked(
     keep_failed: bool,
     keep_unrefreshed: impl Fn(&Package) -> bool,
 ) -> Vec<Package> {
-    let old = load_packages_unlocked(mode);
+    // Never re-sign unverified old rows. If the previous snapshot is corrupt
+    // or mixed, preserve nothing rather than laundering it into a fresh cache.
+    let old = load_meta(mode)
+        .map(|meta| load_packages_with_manifest(mode, Some(&meta.shards)))
+        .filter(|(_, valid)| *valid)
+        .map(|(packages, _)| packages)
+        .unwrap_or_default();
     let mut seen: HashSet<String> = fresh.iter().map(|pkg| pkg.key.clone()).collect();
     let mut packages = fresh;
     if keep_failed {

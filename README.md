@@ -458,7 +458,12 @@ $XDG_CACHE_HOME/fzpm/v11/
   after a crash or a deleted shard) is treated as stale and rebuilt. Writers
   serialize through a per-mode lock and `meta.json` records the shard
   manifest, so a partial snapshot is never presented as a complete or
-  genuinely empty result.
+  genuinely empty result. Picker startup validates the index digest and shard
+  manifest without reading every record; each record shard is hash-checked
+  when a preview or explicit name reads it, and list/search and refreshes
+  perform the full check. A same-size record edit can therefore show cached
+  names briefly, but lookups/actions fail closed and the next deep read or
+  refresh rebuilds the snapshot.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
 - A successful install/update/remove bumps a cache generation. Existing
