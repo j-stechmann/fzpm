@@ -577,6 +577,7 @@ tests/
   packaging.sh   builds each package in its native container (Flatpak runs sandboxed)
   packaging/     per-target container build script
   podman/        real Arch, Debian, Ubuntu and Fedora container tests
+  visual/        interactive picker layout/UX tests in distro containers
 fuzz/
   fuzz_targets/  one libFuzzer harness per input format
   corpus/        committed seed corpus
@@ -599,6 +600,7 @@ cargo test --locked --all-targets # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
+tests/visual/run.sh            # interactive visual UX matrix (needs podman + network)
 tests/packaging.sh             # build/install native packages, build/run Flatpak (needs podman + network)
 ```
 
