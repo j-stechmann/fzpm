@@ -1536,7 +1536,15 @@ fn picker_forwards_the_cli_backend_filter_to_the_preview_environment() {
     env.pacman_script();
     let aur = env.aur_script();
     env.add_sync("extra", "foo", "1.0-1", "foo");
-    refresh(&env, "available");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&refreshed);
 
     let fzf = fake_fzf(
         &env,
@@ -1622,6 +1630,102 @@ fn backend_filter_hides_rows_from_disabled_backends() {
             .iter()
             .all(|pkg| pkg["name"] != "slow-aur"),
         "list showed a disabled AUR row:\n{json}"
+    );
+}
+
+#[test]
+fn explicit_name_from_disabled_backend_is_rejected() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&refreshed);
+    env.clear_log();
+
+    let blocked = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "--yes",
+            "--no-refresh",
+            "install",
+            "slow-aur",
+        ],
+        &both,
+    );
+    assert_eq!(blocked.status.code(), Some(2), "{}", stderr(&blocked));
+    let err = stderr(&blocked);
+    assert!(
+        err.contains("disabled") && err.contains("aur"),
+        "the disabled backend must be named:\n{err}"
+    );
+    assert!(
+        !env.log_contents().contains("pacman -S "),
+        "the disabled package must not be handed to pacman:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn backend_filter_refreshes_an_empty_visible_update_cache() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.script(
+        "paru",
+        r#"#!/bin/sh
+case "$1" in
+  -Qua) echo "slow-aur 1.0 -> 1.1" ;;
+esac
+exit 0
+"#,
+    );
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let no_refresh = env.run_with_env(&["--backend", "aur", "--no-refresh", "update"], &both);
+    assert_eq!(no_refresh.status.code(), Some(2), "{}", stderr(&no_refresh));
+    assert!(
+        stderr(&no_refresh).contains("enabled backends"),
+        "{}",
+        stderr(&no_refresh)
+    );
+
+    let input = env.dir.path().join("fzf-input.tsv");
+    let fzf = fake_fzf(
+        &env,
+        &format!("#!/bin/sh\ncat > '{}'\nexit 130\n", input.to_string_lossy()),
+    );
+    let output = env.run_with_env(
+        &["--backend", "aur", "update"],
+        &[
+            ("FZPM_BACKENDS", "pacman,aur"),
+            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(130));
+    let listed = fs::read_to_string(&input).unwrap();
+    assert!(
+        listed.contains("__all__"),
+        "the refreshed AUR update must show the ALL marker:\n{listed}"
+    );
+    assert!(
+        listed.contains("slow-aur"),
+        "the refreshed AUR update must appear:\n{listed}"
     );
 }
 

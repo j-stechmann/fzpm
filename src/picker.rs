@@ -54,6 +54,8 @@ struct RefreshWriter {
     socket_path: Option<PathBuf>,
     mode: Mode,
     show_all: bool,
+    /// Whether the filtered initial list already shows the synthetic ALL row.
+    all_initial: bool,
     do_refresh: bool,
     cache_was_stale: bool,
     generation: String,
@@ -153,6 +155,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         .filter(|entry| manager.config.allows_key(&entry.key))
         .cloned()
         .collect();
+    let all_initial = options.show_all && !cached.is_empty();
     let cache_was_stale = cache::is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
@@ -217,6 +220,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
             socket_path,
             mode: options.mode,
             show_all: options.show_all,
+            all_initial,
             do_refresh: options.refresh,
             cache_was_stale,
             generation,
@@ -376,7 +380,9 @@ fn write_refresh_stream(
     let mut seen = std::mem::take(&mut context.cached_keys);
     let mut displayed: HashSet<String> = context.cached_lines.drain(..).collect();
     let all_line = Package::all_marker().index_line();
-    let mut all_displayed = context.show_all && !displayed.is_empty();
+    // `all_initial` is based on the filtered list actually written to fzf,
+    // not the unfiltered cache rows used for change detection.
+    let mut all_displayed = context.all_initial;
     if all_displayed {
         displayed.insert(all_line.clone());
     }

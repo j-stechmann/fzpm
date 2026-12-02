@@ -150,18 +150,18 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
 /// Returns true when a refresh actually ran.
 fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
     let has_cache = cache::has_index(mode);
-    let cached_len = if has_cache {
-        cache::load_index(mode).len()
+    let visible_len = if has_cache {
+        visible_index(app, mode).len()
     } else {
         0
     };
-    let needs_refresh = !has_cache || (mode == Mode::Updates && cached_len == 0);
+    let needs_refresh = !has_cache || visible_len == 0;
     if !needs_refresh {
         return Ok(false);
     }
     if app.opts.no_refresh {
         return Err(AppError::usage(format!(
-            "no {} cache available and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
+            "no {} cache available for the enabled backends and --no-refresh was given; run `fzpm cache refresh --mode {}` first",
             mode.name(),
             mode.name()
         )));
@@ -180,7 +180,7 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<bool> {
 /// `Ok(None)` means the user cancelled or selected nothing.
 fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Package>>> {
     let refreshed = prepare_picker_cache(app, mode)?;
-    if refreshed && cache::load_index(mode).is_empty() {
+    if refreshed && visible_index(app, mode).is_empty() {
         return match mode {
             Mode::Updates => {
                 app.out.info("No updates available.");
@@ -296,6 +296,19 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         })
         .collect();
 
+    for name in names {
+        if let Some((prefix, _)) = name.split_once(':')
+            && let Some(id) = BackendId::parse(prefix).filter(|id| id.is_builtin())
+            && !app.manager.config.allows(&id)
+        {
+            return Err(AppError::usage(format!(
+                "backend '{}' is disabled; enable it with --backend {}",
+                id.label(),
+                id.as_str()
+            )));
+        }
+    }
+
     let mut index = visible_index(app, mode);
     let mut already_refreshed = false;
     if (index.is_empty() || cache::is_stale(mode)) && !app.opts.no_refresh {
@@ -337,6 +350,19 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     }
 
     for request in unresolved {
+        // The lookup index is filtered to enabled backends. If the name still
+        // exists in the full cache, it belongs to a disabled backend: do not
+        // silently hand it to a different manager as a pass-through.
+        if let Some(pkg) = best_match(mode, &cache::load_index(mode), &request.name, None)
+            && !app.manager.config.allows(&pkg.backend)
+        {
+            return Err(AppError::usage(format!(
+                "'{}' is available from the disabled {} backend; enable it with --backend {}",
+                request.name,
+                pkg.backend.label(),
+                pkg.backend.as_str()
+            )));
+        }
         let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
         let backend = match request.backend {
             Some(id) => id,
