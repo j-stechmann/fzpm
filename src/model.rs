@@ -21,7 +21,7 @@ pub struct BackendStat {
     #[serde(default)]
     pub error: Option<String>,
     /// How fresh this backend's data is, e.g. "fresh via checkupdates" or
-    /// "metadata not refreshed (needs sudo)".
+    /// "metadata not refreshed (needs sudo or failed)".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// The rows were carried over from a previous snapshot because the
@@ -29,9 +29,9 @@ pub struct BackendStat {
     /// as fresh coverage.
     #[serde(default)]
     pub preserved: bool,
-    /// The backend was listed, but a required privileged metadata refresh was
-    /// skipped or failed. Its rows may miss updates, so an empty update view
-    /// is not trusted as current.
+    /// The backend was listed, but its metadata refresh was skipped or failed
+    /// (privileged or rootless). Its rows may miss updates, so an empty update
+    /// view is not trusted as current.
     #[serde(default)]
     pub metadata_stale: bool,
 }
@@ -45,6 +45,19 @@ impl BackendStat {
     /// must not turn an empty update result into a current answer.
     pub fn is_fresh(&self) -> bool {
         !self.preserved && self.error.is_none()
+    }
+
+    /// Whether this statistic's metadata is known not to be current.
+    ///
+    /// Caches written before the `metadata_stale` field existed used a note
+    /// with this exact wording, so keep recognising it when migrating or
+    /// preserving an older snapshot.
+    pub fn metadata_is_stale(&self) -> bool {
+        self.metadata_stale
+            || self
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("metadata not refreshed"))
     }
 }
 

@@ -23,6 +23,9 @@ use crate::util::{
 struct ScratchState {
     dbpath: Option<PathBuf>,
     note: String,
+    /// A rootless refresh was attempted but failed, so the listing uses the
+    /// system's existing sync databases.
+    metadata_failed: bool,
 }
 
 /// All active sync databases. This is only used to look up metadata for the
@@ -141,6 +144,7 @@ impl Pacman {
                 note:
                     "checkupdates (pacman-contrib) is not installed; using the local sync databases"
                         .to_string(),
+                metadata_failed: false,
             };
         }
         if let Err(err) = std::fs::create_dir_all(&dir) {
@@ -151,6 +155,7 @@ impl Pacman {
                     "cannot create {}: {err}; using the local sync databases",
                     dir.display()
                 ),
+                metadata_failed: true,
             };
         }
 
@@ -162,9 +167,11 @@ impl Pacman {
             Ok(lock) => lock,
             Err(err) => {
                 let dbpath = fresh_sync_db();
+                let metadata_failed = dbpath.is_none();
                 return ScratchState {
                     dbpath,
                     note: format!("{err}; using the previous scratch database"),
+                    metadata_failed,
                 };
             }
         };
@@ -188,6 +195,7 @@ impl Pacman {
                         note: format!(
                             "checkupdates could not start: {err}; using the local sync databases"
                         ),
+                        metadata_failed: true,
                     };
                 }
             };
@@ -204,6 +212,7 @@ impl Pacman {
                     } else {
                         "fresh via checkupdates".to_string()
                     },
+                    metadata_failed: false,
                 };
             }
             last_detail = truncate(String::from_utf8_lossy(&output.stderr).trim(), 160);
@@ -221,7 +230,11 @@ impl Pacman {
         } else {
             "checkupdates produced no sync databases; using the local sync databases".to_string()
         };
-        ScratchState { dbpath: None, note }
+        ScratchState {
+            dbpath: None,
+            note,
+            metadata_failed: true,
+        }
     }
 
     fn with_dbpath(&self, args: &[&str]) -> Vec<String> {
@@ -527,6 +540,20 @@ impl Backend for Pacman {
             return None;
         }
         self.scratch.get().map(|scratch| scratch.note.clone())
+    }
+
+    fn metadata_failed(&self, mode: Mode) -> bool {
+        if !matches!(mode, Mode::Available | Mode::Updates) {
+            return false;
+        }
+        // A missing `checkupdates` is not a failed rootless refresh: the
+        // privileged `pacman -Sy` path may have refreshed the real database,
+        // and the refresh policy records whether that happened. A failed
+        // `checkupdates` (or an unusable scratch directory) leaves no fresh
+        // scratch database, so the listing fell back to local metadata.
+        self.scratch
+            .get()
+            .is_some_and(|scratch| scratch.metadata_failed)
     }
 }
 

@@ -39,7 +39,7 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     // backend here; a missing helper can still print its own explanation.
     if !cfg.allows(&pkg.backend) {
         crate::outln!(
-            "Package details are hidden because the {} backend is disabled or unavailable.",
+            "Package details are hidden because the {} backend is not enabled for this invocation.",
             pkg.backend.label()
         );
         return Ok(());

@@ -112,8 +112,9 @@ written to `target/visual-artifacts/<slug>/` (for example
 `target/visual-artifacts/archlinux_latest/`); see `tests/visual/README.md` for
 the matrix and the slug rule. The update view is synthesized from the
 available view only when a fresh container has no real updates and neither the
-update refresh nor the source available cache reported a backend error, so the
-`ALL` layout is always exercised without masking a failure.
+update refresh nor the source available cache reported a backend error or a
+rootless metadata fallback, so the `ALL` layout is always exercised without
+masking a failure.
 
 ## Packaging
 

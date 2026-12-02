@@ -342,7 +342,7 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     let all = env.run(&["--yes", "--no-refresh", "update", "--all"]);
     assert_success(&all);
     assert!(
-        stdout(&all).contains("No cached updates; running a full upgrade"),
+        stdout(&all).contains("Running a full upgrade so the package managers"),
         "{}",
         stdout(&all)
     );
@@ -469,6 +469,32 @@ fn no_refresh_rejects_an_explicit_cache_refresh() {
     assert!(
         env.log_contents().is_empty(),
         "--no-refresh must not run a package manager:\n{}",
+        env.log_contents()
+    );
+
+    // `list --refresh` and `search --refresh` are explicit rebuilds too, so
+    // they reject the contradictory combination before touching the cache.
+    for args in [
+        &["--no-refresh", "list", "--refresh"][..],
+        &["--no-refresh", "search", "foo", "--refresh"][..],
+    ] {
+        let output = env.run(args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}\nstdout:\n{}\nstderr:\n{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("--refresh") && stderr(&output).contains("--no-refresh"),
+            "{args:?} must name both flags:\n{}",
+            stderr(&output)
+        );
+    }
+    assert!(
+        env.log_contents().is_empty(),
+        "a contradictory explicit refresh must not run a package manager:\n{}",
         env.log_contents()
     );
 }
@@ -629,6 +655,14 @@ exit 0
         "a filtered refresh lost the dnf metadata flag: {updates}"
     );
 
+    // Make the next cache write observable even if the first refresh happened
+    // in the same second as the picker.
+    let meta_path = env.cache.join("v8/updates/meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    meta["updated_at"] = serde_json::json!(1);
+    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
     // A rootless picker background refresh must preserve the same signal.
     let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
     let picker = env.run_with_env(
@@ -665,6 +699,10 @@ exit 0
             .as_str()
             .is_some_and(|note| note.contains("metadata not refreshed")),
         "the picker refresh lost the human-visible metadata note: {updates}"
+    );
+    assert!(
+        updates["updated_at"].as_i64().unwrap_or(0) > 1,
+        "the picker did not write the cache, so this test did not exercise its metadata path: {updates}"
     );
 }
 
@@ -1133,7 +1171,7 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     );
     assert_success(&disabled);
     assert!(
-        stdout(&disabled).contains("hidden because the pacman backend is disabled"),
+        stdout(&disabled).contains("hidden because the pacman backend is not enabled"),
         "{}",
         stdout(&disabled)
     );
@@ -1683,6 +1721,37 @@ exit 0
         &fallback_env,
     );
     assert_success(&refreshed);
+    assert_eq!(
+        json_array(&refreshed)["metadata_stale"]["available"],
+        true,
+        "the local AUR name cache is not a live metadata refresh: {}",
+        stdout(&refreshed)
+    );
+    assert!(
+        stderr(&refreshed).contains("metadata that was not refreshed"),
+        "the fallback must be visible to the user:\n{}",
+        stderr(&refreshed)
+    );
+    let info = fallback.run_with_env(&["cache", "info", "--json"], &fallback_env);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert!(
+        available["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|stat| stat["backend"] == "aur"
+                && stat["note"]
+                    .as_str()
+                    .is_some_and(|note| note.contains("cached paru package list"))),
+        "the AUR fallback reason must be recorded: {available}"
+    );
     let list = fallback.run_with_env(
         &["--no-refresh", "list", "--available", "--json"],
         &fallback_env,
@@ -1728,6 +1797,250 @@ exit 0
     );
     assert_success(&refreshed);
     assert_eq!(json_array(&refreshed)["total"], 0);
+}
+
+#[test]
+fn aur_fallback_and_failed_update_check_are_not_current() {
+    // A failed live AUR listing may fall back to paru's local name cache, but
+    // an empty fallback is not a current "no packages" answer.
+    let fallback = TestEnv::new();
+    fallback.pacman_script();
+    let broken = fallback.script("paru-broken", "#!/bin/sh\necho nope >&2\nexit 2\n");
+    let home = fallback.dir.path().join("home");
+    fs::create_dir_all(home.join(".cache/paru")).unwrap();
+    fs::write(home.join(".cache/paru/packages.aur"), "").unwrap();
+    let fallback_envs = [
+        ("FZPM_BACKENDS", "aur"),
+        ("FZPM_AUR_HELPER", broken.to_str().unwrap()),
+        ("HOME", home.to_str().unwrap()),
+    ];
+    let refreshed = fallback.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &fallback_envs,
+    );
+    assert_success(&refreshed);
+    assert_eq!(
+        json_array(&refreshed)["metadata_stale"]["available"],
+        true,
+        "{}",
+        stdout(&refreshed)
+    );
+    let install = fallback.run_with_env(&["install"], &fallback_envs);
+    assert_ne!(
+        install.status.code(),
+        Some(0),
+        "an empty local-cache fallback must not look like a current empty listing; stdout:\n{}\nstderr:\n{}",
+        stdout(&install),
+        stderr(&install)
+    );
+    assert!(
+        !stdout(&install).contains("no packages were found"),
+        "the empty fallback must not blame the package manager configuration:\n{}",
+        stdout(&install)
+    );
+    assert!(
+        stderr(&install).contains("metadata"),
+        "the error must explain that the AUR metadata was not refreshed:\n{}",
+        stderr(&install)
+    );
+
+    // Only exit status 1 with empty stdout means "no AUR updates". Any other
+    // failure must stay an error instead of becoming a fresh empty statistic.
+    let updates = TestEnv::new();
+    updates.pacman_script();
+    let helper = updates.script("paru", "#!/bin/sh\necho 'aur offline' >&2\nexit 3\n");
+    let update_envs = [
+        ("FZPM_BACKENDS", "aur"),
+        ("FZPM_AUR_HELPER", helper.to_str().unwrap()),
+    ];
+    let refreshed = updates.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &update_envs,
+    );
+    assert_success(&refreshed);
+    assert_eq!(
+        json_array(&refreshed)["stale"]["updates"],
+        true,
+        "a helper failure must leave the update cache stale: {}",
+        stdout(&refreshed)
+    );
+    assert!(
+        stderr(&refreshed).contains("aur offline"),
+        "the helper's error must not be discarded:\n{}",
+        stderr(&refreshed)
+    );
+    let update = updates.run_with_env(&["update"], &update_envs);
+    assert_ne!(
+        update.status.code(),
+        Some(0),
+        "a failed AUR update check must not become a current empty view; stdout:\n{}\nstderr:\n{}",
+        stdout(&update),
+        stderr(&update)
+    );
+    assert!(
+        !stdout(&update).contains("No updates available."),
+        "a failed AUR update check must not claim there are no updates:\n{}",
+        stdout(&update)
+    );
+}
+
+#[test]
+fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("2");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    let dnf = env.script("dnf-legacy", "#!/bin/sh\nexit 0\n");
+    let envs = [
+        ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+        ("FZPM_NO_SUDO", "1"),
+    ];
+
+    // A cache written before the metadata_stale field existed carries the
+    // evidence only in the note.
+    let updates_dir = env.cache.join("v8/updates");
+    fs::create_dir_all(updates_dir.join("records")).unwrap();
+    fs::write(updates_dir.join("index.tsv"), "").unwrap();
+    let legacy = serde_json::json!({
+        "version": 8,
+        "mode": "updates",
+        "updated_at": 1,
+        "count": 0,
+        "generation": "",
+        "backends": [
+            {
+                "backend": "pacman",
+                "count": 0,
+                "duration_ms": 0,
+                "error": null,
+                "note": "no updates (fresh via checkupdates)",
+                "preserved": false,
+                "metadata_stale": false
+            },
+            {
+                "backend": "dnf",
+                "count": 0,
+                "duration_ms": 0,
+                "error": null,
+                "note": "metadata not refreshed (needs sudo or failed)",
+                "preserved": false
+            }
+        ]
+    });
+    fs::write(
+        updates_dir.join("meta.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+
+    // A filtered pacman refresh must preserve the legacy dnf evidence.
+    let filtered = env.run_with_env(
+        &[
+            "--backend",
+            "pacman",
+            "cache",
+            "refresh",
+            "--mode",
+            "updates",
+            "--json",
+        ],
+        &envs,
+    );
+    assert_success(&filtered);
+    let info = env.run_with_env(&["cache", "info", "--json"], &envs);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info");
+    let dnf_stat = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "dnf")
+        .expect("preserved dnf statistic");
+    assert_eq!(
+        dnf_stat["metadata_stale"], true,
+        "preserving a legacy note must keep its stale meaning: {updates}"
+    );
+    assert!(
+        dnf_stat["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("metadata not refreshed")),
+        "the legacy note must not be replaced by a neutral preserved note: {updates}"
+    );
+
+    // The picker refresh must keep that evidence even though dnf now lists
+    // successfully, because this process still cannot refresh its privileged
+    // metadata.
+    let meta_path = updates_dir.join("meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    meta["updated_at"] = serde_json::json!(1);
+    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
+    let picker = env.run_with_env(
+        &["--backend", "pacman,dnf", "update"],
+        &[
+            ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
+            ("FZPM_NO_SUDO", "1"),
+            ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(picker.status.code(), Some(130), "{}", stderr(&picker));
+    let info = env.run_with_env(&["cache", "info", "--json"], &envs);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info after picker");
+    let dnf_stat = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "dnf")
+        .expect("dnf statistic after picker");
+    assert_eq!(
+        dnf_stat["metadata_stale"], true,
+        "the picker refresh lost the legacy stale evidence: {updates}"
+    );
+    assert!(
+        updates["updated_at"].as_i64().unwrap_or(0) > 1,
+        "the picker did not write the cache: {updates}"
+    );
+
+    // An empty dnf update view must not be reported as a current empty result.
+    let empty = env.run_with_env(
+        &[
+            "--backend",
+            "dnf",
+            "--no-refresh",
+            "list",
+            "--updates",
+            "--json",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        empty.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&empty),
+        stderr(&empty)
+    );
+    assert!(
+        stderr(&empty).contains("metadata"),
+        "the error must explain the unrefreshed metadata:\n{}",
+        stderr(&empty)
+    );
 }
 
 #[test]
@@ -2738,6 +3051,15 @@ fn fresh_empty_update_cache_is_usable_without_refresh() {
         "{}",
         stdout(&list)
     );
+
+    // The empty update flow is a completed action, so --json still emits its
+    // result object even though no picker opens and no command runs.
+    let empty = env.run(&["--no-refresh", "--json", "update"]);
+    assert_success(&empty);
+    let result = json_array(&empty);
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(result["message"], "No updates available.", "{result}");
+    assert_eq!(result["commands"].as_array().unwrap().len(), 0, "{result}");
 }
 
 #[test]
@@ -3076,16 +3398,20 @@ fn full_upgrade_warns_when_the_cached_update_list_is_stale() {
     refresh(&env, "updates");
 
     // A successful action invalidates the update rows, so the table must be
-    // empty; silently showing "No cached updates" would hide that the cache
-    // still has rows that are merely stale.
+    // empty. The lead-in must not claim there were no cached rows: the rows
+    // still exist, they are merely stale.
     let bumped = env.run(&["--yes", "install", "pacman:foo"]);
     assert_success(&bumped);
     let dry = env.run(&["--yes", "--dry-run", "update", "--all"]);
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
-        text.contains("No cached updates"),
+        text.contains("Running a full upgrade"),
         "the stale rows must not be presented as current:\n{text}"
+    );
+    assert!(
+        !text.contains("No cached updates"),
+        "the lead-in must not claim that no cached rows exist:\n{text}"
     );
     assert!(
         !text.contains("1.0 → 1.1"),
@@ -3121,7 +3447,7 @@ fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
     assert_eq!(json_array(&failed)["stale"]["updates"], true);
 
     // The AUR refresh failed, but pacman's update row is still known and must
-    // not be hidden behind "No cached updates".
+    // be shown in the table.
     let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &both);
     assert_success(&dry);
     let text = stdout(&dry);
@@ -3876,8 +4202,10 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
 
     let empty_available = TestEnv::new();
     empty_available.script("pacman", "#!/bin/sh\nexit 0\n");
-    // Provide a rootless fresh-metadata path so the empty cache is genuinely
-    // current rather than a skipped-sudo result.
+    // Give checkupdates a real (empty) scratch database to sync so the
+    // rootless refresh succeeds and the empty cache is genuinely current
+    // rather than a failed-metadata fallback.
+    empty_available.add_sync("extra", "unused", "1.0-1", "unused");
     empty_available.checkupdates_script("2");
     let output = empty_available.run(&["install"]);
     assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
@@ -3912,19 +4240,32 @@ fn picker_update_cancel_empty_caches_and_no_commands() {
         "flatpak",
         "#!/bin/sh\ncase \"$1\" in list|remote-ls) exit 0 ;; esac\nexit 0\n",
     );
-    let output = flatpak_env.run_with_env(
-        &["--yes", "--dry-run", "update", "--all"],
-        &[
-            ("FZPM_BACKENDS", "flatpak"),
-            ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
-        ],
-    );
+    let flatpak_envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let output =
+        flatpak_env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &flatpak_envs);
     assert_success(&output);
     assert!(
         stdout(&output).contains("No commands to run."),
         "{}",
         stdout(&output)
     );
+
+    // A command that has nothing to do is still a completed result. --json
+    // must emit one object with an empty command list, not an empty stdout.
+    let json = flatpak_env.run_with_env(
+        &["--yes", "--json", "--dry-run", "update", "--all"],
+        &flatpak_envs,
+    );
+    assert_success(&json);
+    let result = json_array(&json);
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(result["dry_run"], true, "{result}");
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["commands"].as_array().unwrap().len(), 0, "{result}");
+    assert_eq!(result["message"], "No commands to run. Nothing to do.");
 }
 
 #[test]
@@ -4065,6 +4406,118 @@ fn failed_update_refresh_is_not_reported_as_no_updates() {
         stderr(&output).contains("dnf"),
         "the failed backend must be reported:\n{}",
         stderr(&output)
+    );
+}
+
+#[test]
+fn failed_checkupdates_fallback_is_not_reported_as_current() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.checkupdates_script("1");
+
+    // `checkupdates` failed, so pacman fell back to the local sync database.
+    // The empty result is not proof that the system is current.
+    let refreshed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&refreshed);
+    let summary = json_array(&refreshed);
+    assert_eq!(summary["total"], 0, "{summary}");
+    assert_eq!(
+        summary["metadata_stale"]["updates"], true,
+        "a failed checkupdates fallback must be recorded as stale metadata: {summary}"
+    );
+    assert!(
+        stderr(&refreshed).contains("metadata that was not refreshed"),
+        "the refresh must warn that local metadata was reused:\n{}",
+        stderr(&refreshed)
+    );
+
+    let no_refresh = env.run(&["--no-refresh", "update"]);
+    assert_eq!(
+        no_refresh.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&no_refresh),
+        stderr(&no_refresh)
+    );
+    assert!(
+        !stdout(&no_refresh).contains("No updates available."),
+        "a failed checkupdates fallback must not claim there are no updates:\n{}",
+        stdout(&no_refresh)
+    );
+    assert!(
+        stderr(&no_refresh).contains("metadata"),
+        "the error must explain the unrefreshed metadata:\n{}",
+        stderr(&no_refresh)
+    );
+
+    let retry = env.run(&["update"]);
+    assert_ne!(
+        retry.status.code(),
+        Some(0),
+        "retrying the failed rootless refresh must not report a current empty view; stdout:\n{}\nstderr:\n{}",
+        stdout(&retry),
+        stderr(&retry)
+    );
+    assert!(
+        !stdout(&retry).contains("No updates available."),
+        "a failed checkupdates fallback must not claim there are no updates:\n{}",
+        stdout(&retry)
+    );
+}
+
+#[test]
+fn successful_checkupdates_clears_a_picker_metadata_stale_flag() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+
+    // First build the update cache while checkupdates fails and pacman falls
+    // back to the local database. It has a real row, but its metadata is not
+    // current.
+    env.checkupdates_script("1");
+    let refreshed = env.run(&["cache", "refresh", "--mode", "updates", "--json"]);
+    assert_success(&refreshed);
+    assert_eq!(
+        json_array(&refreshed)["metadata_stale"]["updates"],
+        true,
+        "{}",
+        stdout(&refreshed)
+    );
+
+    // The cache has a visible row, so the next picker starts from it and
+    // refreshes in the background. A now-successful checkupdates must clear
+    // the old flag instead of leaving the cache permanently stale.
+    env.checkupdates_script("2");
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
+    let picker = env.run_with_env(&["update"], &[("FZPM_FZF_CMD", fzf.to_str().unwrap())]);
+    assert_eq!(picker.status.code(), Some(130), "{}", stderr(&picker));
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let updates = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "updates")
+        .expect("updates cache info");
+    let pacman = updates["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stat| stat["backend"] == "pacman")
+        .expect("pacman statistic");
+    assert_eq!(
+        pacman["metadata_stale"], false,
+        "a successful rootless refresh must clear a previous failure: {updates}"
+    );
+    assert!(
+        pacman["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("fresh via checkupdates")),
+        "the success note must replace the old failure note: {updates}"
     );
 }
 

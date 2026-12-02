@@ -188,7 +188,7 @@ fn updates_come_from_pacman_qu() {
     let all = env.run(&["--yes", "update", "--all"]);
     assert_success(&all);
     assert!(
-        stdout(&all).contains("No cached updates; running a full upgrade"),
+        stdout(&all).contains("Running a full upgrade so the package managers"),
         "{}",
         stdout(&all)
     );

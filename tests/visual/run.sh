@@ -43,6 +43,13 @@ if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: FZPM_VISUAL_JOBS must be a positive integer (got '$jobs')" >&2
     exit 2
 fi
+# A completed distro run prints at least this many assertions. The guard keeps
+# an early exit from looking green just because it emitted one check first.
+min_checks="${FZPM_VISUAL_MIN_CHECKS:-40}"
+if ! [[ "$min_checks" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: FZPM_VISUAL_MIN_CHECKS must be a positive integer (got '$min_checks')" >&2
+    exit 2
+fi
 mkdir -p "$logs" "$artifacts_root"
 
 slug_for() {
@@ -149,6 +156,13 @@ for image in $distros; do
             # Exiting zero without a single assertion would otherwise look
             # like a green run with no evidence behind it.
             summaries+=("FAIL $image (no checks ran)")
+            failed=1
+        elif ! grep -q '^PASS ' "$log"; then
+            # The container script prints PASS only after every check.
+            summaries+=("FAIL $image (no completion marker)")
+            failed=1
+        elif [ "$checks" -lt "$min_checks" ]; then
+            summaries+=("FAIL $image (only $checks checks, expected at least $min_checks)")
             failed=1
         else
             summaries+=("PASS $image ($checks checks)")

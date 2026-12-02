@@ -337,7 +337,7 @@ fn normalize_stats(packages: &[&Package], stats: &mut Vec<BackendStat>, previous
 }
 
 fn preserved_stat(backend: &str, count: usize, previous: Option<&BackendStat>) -> BackendStat {
-    let metadata_stale = previous.is_some_and(|stat| stat.metadata_stale);
+    let metadata_stale = previous.is_some_and(BackendStat::metadata_is_stale);
     let note = if metadata_stale {
         previous
             .and_then(|stat| stat.note.clone())

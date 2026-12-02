@@ -37,6 +37,14 @@ impl ListKind {
 /// `explicit` is true for `--refresh`: that may ask for sudo. An implicit
 /// refresh stays rootless.
 fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
+    // Asking for an explicit rebuild while also forbidding refreshes is
+    // contradictory. Reject it before touching either the cache or a package
+    // manager, exactly like `cache refresh`.
+    if explicit && app.opts.no_refresh {
+        return Err(AppError::usage(
+            "`--refresh` cannot be combined with --no-refresh; remove --no-refresh to rebuild the cache",
+        ));
+    }
     let usable = super::cache_is_usable(app, mode);
     if !explicit && usable && !app.manager.is_stale(mode) {
         return Ok(());
@@ -168,7 +176,7 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
                 "packages or updates"
             };
             app.out.warn(format!(
-                "the {} cache used metadata that was not refreshed because a privileged refresh was skipped or failed; its rows may miss {rows}",
+                "the {} cache used metadata that was not refreshed successfully (a privileged refresh was skipped or failed, or a rootless refresh fell back to local data); its rows may miss {rows}",
                 mode.name()
             ));
         }

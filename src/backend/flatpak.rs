@@ -273,10 +273,12 @@ fn single_column_scopes(output: &str) -> Vec<String> {
     let mut scopes = Vec::new();
     for line in output.lines() {
         let scope = line.trim();
-        // Full rows in a compatibility response have tabs; installation names
-        // do not. Skip a header if one is present.
+        // A single-column response contains installation names only. Full rows
+        // from a compatibility implementation contain whitespace-separated
+        // columns; refuse to guess those and let the JSON fallback identify the
+        // scope by field name instead.
         if !scope.is_empty()
-            && !scope.contains('\t')
+            && !scope.chars().any(char::is_whitespace)
             && !scope.eq_ignore_ascii_case("installation")
             && !scopes.iter().any(|known| known == scope)
         {
@@ -326,7 +328,10 @@ fn json_has_rows(output: &str) -> std::result::Result<bool, String> {
     }
     let value: serde_json::Value = serde_json::from_str(output)
         .map_err(|err| format!("flatpak list --json returned invalid JSON: {err}"))?;
-    Ok(value.as_array().is_some_and(|rows| !rows.is_empty()))
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "flatpak list --json did not return an array".to_string())?;
+    Ok(!rows.is_empty())
 }
 
 /// Parse `flatpak remote-ls --app --columns=...` output.
@@ -558,6 +563,13 @@ mod tests {
             vec!["system".to_string(), "user".to_string()]
         );
         assert!(single_column_scopes("system\torg.example.App\n").is_empty());
+        assert!(
+            single_column_scopes("System org.example.App 1.0 stable flathub system\n").is_empty()
+        );
+        assert_eq!(
+            single_column_scopes("custom-installation\n"),
+            vec!["custom-installation".to_string()]
+        );
     }
 
     #[test]
@@ -585,5 +597,14 @@ mod tests {
     fn json_scopes_reject_malformed_output() {
         assert!(installation_scopes_from_json("not json").is_err());
         assert!(installation_scopes_from_json("{}").is_err());
+    }
+
+    #[test]
+    fn scoped_json_rows_require_an_array() {
+        assert!(!json_has_rows("").unwrap());
+        assert!(!json_has_rows("[]").unwrap());
+        assert!(json_has_rows("[{\"name\":\"Example\"}]").unwrap());
+        assert!(json_has_rows("not json").is_err());
+        assert!(json_has_rows("{}").is_err());
     }
 }

@@ -77,8 +77,13 @@ pub fn install(app: &App, names: Vec<String>) -> Result<i32> {
     } else {
         let resolved = resolve_names(app, action, mode, &names)?;
         if resolved.is_empty() {
-            app.out.info("No matching packages found. Nothing to do.");
-            return Ok(0);
+            return finish_without_action(
+                app,
+                action,
+                &[],
+                false,
+                "No matching packages found. Nothing to do.",
+            );
         }
         resolved
     };
@@ -120,8 +125,13 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
     } else {
         let resolved = resolve_names(app, action, mode, &names)?;
         if resolved.is_empty() {
-            app.out.info("No matching updates found. Nothing to do.");
-            return Ok(0);
+            return finish_without_action(
+                app,
+                action,
+                &[],
+                false,
+                "No matching updates found. Nothing to do.",
+            );
         }
         run_action(app, action, resolved, false, None)
     }
@@ -138,8 +148,13 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
     } else {
         let resolved = resolve_names(app, action, mode, &names)?;
         if resolved.is_empty() {
-            app.out.info("No matching installed packages found.");
-            return Ok(0);
+            return finish_without_action(
+                app,
+                action,
+                &[],
+                false,
+                "No matching installed packages found.",
+            );
         }
         resolved
     };
@@ -351,13 +366,7 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
         meta.backends
             .iter()
             .find(|stat| stat.backend == id.as_str())
-            .is_some_and(|stat| {
-                stat.metadata_stale
-                    || stat
-                        .note
-                        .as_deref()
-                        .is_some_and(|note| note.contains("metadata not refreshed"))
-            })
+            .is_some_and(crate::model::BackendStat::metadata_is_stale)
     });
     let packages = if generation_stale {
         Vec::new()
@@ -524,7 +533,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             if !has_allowed_owner {
                 if let Some(id) = disabled {
                     return Err(AppError::usage(format!(
-                        "'{}' is available from the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
+                        "'{}' is provided by the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
                         request.name,
                         id.label(),
                         id.as_str()
@@ -611,6 +620,27 @@ fn best_match(
     candidates.into_iter().next()
 }
 
+/// Finish a command that had nothing to change, including in `--json` mode.
+///
+/// Every action termination path must emit exactly one JSON result so
+/// automation never has to distinguish "no output" from a crash.
+fn finish_without_action(
+    app: &App,
+    action: Action,
+    packages: &[Package],
+    all: bool,
+    message: &str,
+) -> Result<i32> {
+    app.out.info(message);
+    let mut result = JsonResult::for_action(action, packages, all);
+    result.accepted = true;
+    result.success = true;
+    result.dry_run = app.opts.dry_run;
+    result.message = Some(message.to_string());
+    app.out.print_json(&result)?;
+    Ok(0)
+}
+
 fn run_action(
     app: &App,
     action: Action,
@@ -625,8 +655,7 @@ fn run_action(
             Action::Update => "No updates available.",
             _ => "Nothing to do.",
         };
-        app.out.info(message);
-        return Ok(0);
+        return finish_without_action(app, action, &packages, all, message);
     }
     // Update rows already carry the manager's old/new versions and source.
     // Re-querying `pacman -Si` for every one was the main reason an update
@@ -649,8 +678,13 @@ fn run_action(
     describe_selection(app, action, &packages, all, update_notice);
 
     if plans.is_empty() {
-        app.out.info("No commands to run. Nothing to do.");
-        return Ok(0);
+        return finish_without_action(
+            app,
+            action,
+            &packages,
+            all,
+            "No commands to run. Nothing to do.",
+        );
     }
     if app.opts.dry_run {
         return finish_dry_run(app, action, &packages, all, &plans);
@@ -705,7 +739,7 @@ fn describe_selection(
         ));
     } else if packages.is_empty() {
         app.out.info(
-            "No cached updates; running a full upgrade so the package managers can refresh their metadata and apply anything new:",
+            "Running a full upgrade so the package managers can refresh their metadata and apply anything new:",
         );
     } else {
         app.out.info(format!(
@@ -724,7 +758,7 @@ fn describe_selection(
             );
         } else if notice.metadata_stale {
             app.out.warn(
-                "The cached update list may be out of date because a backend's privileged metadata refresh was skipped or failed; the full upgrade refreshes metadata itself.",
+                "The cached update list may be out of date because a backend's metadata refresh was skipped or failed; the full upgrade refreshes metadata itself.",
             );
         }
     }

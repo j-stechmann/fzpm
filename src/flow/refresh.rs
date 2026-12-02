@@ -168,18 +168,30 @@ fn annotate_stats(
     root_refreshed: &HashSet<String>,
 ) {
     for stat in stats {
-        if let Some(id) = BackendId::parse(&stat.backend)
-            && let Some(note) = app.manager.metadata_note(&id, mode)
+        let id = BackendId::parse(&stat.backend);
+        if let Some(id) = &id
+            && let Some(note) = app.manager.metadata_note(id, mode)
         {
             stat.note = Some(note);
         }
-        if root_refreshed.contains(&stat.backend) {
+        let root_fresh = root_refreshed.contains(&stat.backend);
+        if root_fresh {
             stat.note = Some(refresh_note(&stat.backend));
+        }
+        if !root_fresh
+            && id
+                .as_ref()
+                .is_some_and(|id| app.manager.metadata_failed(id, mode))
+        {
+            stat.metadata_stale = true;
+            if stat.note.is_none() {
+                stat.note = Some("metadata not refreshed (failed)".to_string());
+            }
         }
         if requests
             .iter()
             .any(|request| request.backend.as_str() == stat.backend)
-            && !root_refreshed.contains(&stat.backend)
+            && !root_fresh
         {
             stat.metadata_stale = true;
             let note = "metadata not refreshed (needs sudo or failed)";

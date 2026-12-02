@@ -42,6 +42,10 @@ FZPM_VISUAL_JOBS=2 tests/visual/run.sh
 FZPM_VISUAL_TARGET_DIR=/tmp/fzpm-visual-build tests/visual/run.sh
 ```
 
+A distro run passes only when the container script printed its final `PASS`
+marker and ran at least `FZPM_VISUAL_MIN_CHECKS` assertions (default 40), so an
+early exit cannot look green just because it emitted one check first.
+
 Per-distro logs go to `target/visual-logs/<slug>.log`; screen captures go to
 `target/visual-artifacts/<slug>/` as both plain text (`*.txt`) and ANSI
 (`*.ansi`) files. The slug replaces `/` and `:` with `_`, so the default
@@ -82,9 +86,9 @@ The picker runs with `--no-refresh` so captures are deterministic; the live
 refresh and reload paths are covered by the Rust picker tests. The update view
 is synthesized from the available cache only when a fresh container genuinely
 has no updates; this keeps the `ALL` row and update preview layout testable. A
-backend error in the update refresh, or in the available cache the synthetic
-rows are copied from, fails the run instead of being hidden behind synthesized
-rows. The copied snapshot keeps the available-mode names,
+backend error or rootless metadata fallback in the update refresh, or in the
+available cache the synthetic rows are copied from, fails the run instead of
+being hidden behind synthesized rows. The copied snapshot keeps the available-mode names,
 statuses, counts and backend statistics, so this layer checks layout, not
 version arrows. `update-source.txt` in the artifact directory records whether
 the run used real or synthetic update rows.

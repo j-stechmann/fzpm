@@ -219,6 +219,18 @@ pub trait Backend: Send + Sync {
     fn metadata_note(&self, _mode: Mode) -> Option<String> {
         None
     }
+
+    /// Whether `list` fell back to the system's existing metadata because a
+    /// rootless refresh it attempted failed.
+    ///
+    /// This is distinct from [`Self::root_refresh`]: privilege is not the
+    /// issue, but an empty result built from the fallback is still not a
+    /// current answer. A backend that never attempted a refresh (for example
+    /// because `checkupdates` is not installed and the privileged path handles
+    /// it) reports `false` and leaves the decision to the refresh policy.
+    fn metadata_failed(&self, _mode: Mode) -> bool {
+        false
+    }
 }
 
 #[derive(Debug)]
@@ -384,13 +396,7 @@ impl Manager {
             meta.backends
                 .iter()
                 .find(|stat| stat.backend == id.as_str())
-                .is_some_and(|stat| {
-                    stat.metadata_stale
-                        || stat
-                            .note
-                            .as_deref()
-                            .is_some_and(|note| note.contains("metadata not refreshed"))
-                })
+                .is_some_and(BackendStat::metadata_is_stale)
         })
     }
 
@@ -408,6 +414,15 @@ impl Manager {
             .iter()
             .find(|backend| &backend.id() == id)
             .and_then(|backend| backend.metadata_note(mode))
+    }
+
+    /// Whether a rootless metadata refresh attempted by this backend failed
+    /// and fell back to the system's existing metadata.
+    pub fn metadata_failed(&self, id: &BackendId, mode: Mode) -> bool {
+        self.backends
+            .iter()
+            .find(|backend| &backend.id() == id)
+            .is_some_and(|backend| backend.metadata_failed(mode))
     }
 
     /// Used for unresolved explicit package names: prefer a native repository

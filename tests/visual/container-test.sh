@@ -332,11 +332,26 @@ cache_reports_backend_error() {
         grep -Eq '"error"[[:space:]]*:[[:space:]]*"[^"]' "$mode_dir/$1/meta.json"
 }
 
+# A rootless metadata refresh that failed (for example a broken checkupdates)
+# leaves no error field but records a fallback note. The visual layer must not
+# treat those rows as a current listing or synthesize updates from them.
+cache_reports_metadata_fallback() {
+    [ -f "$mode_dir/$1/meta.json" ] &&
+        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|cannot create|using the cached paru package list)' \
+            "$mode_dir/$1/meta.json"
+}
+
 # An empty updates cache can mean either "nothing to upgrade" or "a backend
 # failed to refresh". Only the former may be replaced with synthesized rows;
 # otherwise a broken manager would still produce a green visual run.
 if cache_reports_backend_error updates; then
     fail "the update cache refresh reported a backend error; not synthesizing update rows"
+fi
+if cache_reports_metadata_fallback updates; then
+    fail "the update cache fell back to local metadata; its rows are not a current update list"
+fi
+if cache_reports_metadata_fallback available; then
+    fail "the available cache fell back to local metadata; its rows are not a current listing"
 fi
 
 first="$(first_name available)"

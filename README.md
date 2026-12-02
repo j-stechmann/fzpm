@@ -355,7 +355,10 @@ Backend details that matter for correctness:
   refresh their metadata as part of a confirmed action, because the action
   already needs root.
 - The AUR `-Qua` command exits with status 1 when there are no AUR updates; that
-  is treated as "no updates", not as an error.
+  is treated as "no updates", not as an error. Any other failure is an error,
+  even when it writes nothing to stdout. If the helper cannot list the AUR live
+  and fzpm falls back to paru's local name cache, that fallback is recorded as
+  stale metadata rather than presented as a current listing.
 - Flatpak system installations need root; user installations do not, so sudo is
   requested only when a selected plan actually needs it. A named non-default
   installation (`--installation=NAME`) is system-wide and therefore needs root
@@ -399,10 +402,13 @@ $XDG_CACHE_HOME/fzpm/v8/
   picker launch (there is no background service).
 - Rootless sources refresh on every rebuild. Root-requiring sources (apt, dnf,
   and pacman when `checkupdates` is unavailable) are left on the system's
-  existing metadata; the cache records `metadata not refreshed (needs sudo)`
-  in that backend's note. An empty update result is not reported as current
-  when one of those metadata refreshes was skipped or failed, because the
-  listing may simply have missed updates.
+  existing metadata; the cache records
+  `metadata not refreshed (needs sudo or failed)` in that backend's note. A
+  rootless refresh that fails and falls back to local metadata (for example a
+  failed `checkupdates` or the AUR name-cache fallback) is recorded as stale
+  too. An empty update result is not reported as current when a metadata
+  refresh was skipped or failed, because the listing may simply have missed
+  updates.
 - If a backend fails during a refresh, its previous records are preserved
   instead of being dropped, except when an already-stale update snapshot is
   rebuilt: those outdated update rows are dropped rather than presented as
@@ -472,8 +478,11 @@ fzpm cache info --json
   install/update/remove command. Privileged metadata refresh commands are printed
   instead of run.
 - Exit codes: `0` success (also a declined prompt or nothing to do), `1` a
-  backend command failed or `search` found nothing, `2` usage error or
-  confirmation required without a terminal, `130` the picker was cancelled.
+  backend command failed during an action or `search` found nothing, `2` usage
+  error or confirmation required without a terminal, `130` the picker was
+  cancelled. A `cache refresh` that writes a partial cache still exits 0; its
+  warning and JSON `stale`/`metadata_stale` maps identify the backends that
+  need a retry.
 
 Example JSON result:
 

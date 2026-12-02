@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use super::pacman;
 use super::{Action, Backend, Config, Plan};
@@ -11,12 +12,24 @@ use crate::util::{count_label, run_capture};
 pub struct Aur {
     cfg: Config,
     helper: String,
+    /// A compatibility fallback that listed from the helper's local name
+    /// cache because its live listing failed.
+    fallback: OnceLock<FallbackListing>,
+}
+
+struct FallbackListing {
+    mode: Mode,
+    note: String,
 }
 
 impl Aur {
     pub fn new(cfg: Config) -> Self {
         let helper = cfg.aur_helper.clone().unwrap_or_else(|| "paru".to_string());
-        Self { cfg, helper }
+        Self {
+            cfg,
+            helper,
+            fallback: OnceLock::new(),
+        }
     }
 
     fn installed(&self) -> HashMap<String, String> {
@@ -33,10 +46,18 @@ impl Aur {
                     .map(|home| home.join(".cache/paru/packages.aur"))
                     .filter(|path| path.is_file());
                 match cache {
-                    Some(path) => (
-                        std::fs::read_to_string(path).map_err(|e| e.to_string())?,
-                        true,
-                    ),
+                    Some(path) => {
+                        let _ = self.fallback.set(FallbackListing {
+                            mode: Mode::Available,
+                            note: format!(
+                                "{primary_err}; using the cached paru package list instead of a live refresh"
+                            ),
+                        });
+                        (
+                            std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+                            true,
+                        )
+                    }
                     None => return Err(primary_err),
                 }
             }
@@ -62,16 +83,19 @@ impl Aur {
         let installed = self.installed();
         let owned: Vec<String> = vec!["-Qua".to_string()];
         let raw = run_capture(&self.helper, &owned).map_err(|e| e.to_string())?;
-        // paru/yay exit with 1 and no output when there is nothing to update.
-        if !raw.status.success() && raw.stdout.is_empty() {
+        // paru/yay exit specifically with status 1 and no output when there is
+        // nothing to update. Any other failure is a real error, even with an
+        // empty stdout, so it cannot become a fresh "no updates" statistic.
+        if raw.status.code() == Some(1) && raw.stdout.is_empty() {
             return Ok(0);
         }
         if !raw.status.success() {
-            return Err(format!(
-                "{} -Qua failed: {}",
-                self.helper,
-                String::from_utf8_lossy(&raw.stderr).trim()
-            ));
+            let detail = String::from_utf8_lossy(&raw.stderr).trim().to_string();
+            return Err(if detail.is_empty() {
+                format!("{} -Qua failed ({})", self.helper, raw.status)
+            } else {
+                format!("{} -Qua failed ({}): {detail}", self.helper, raw.status)
+            });
         }
         let output = String::from_utf8_lossy(&raw.stdout).into_owned();
         let packages = parse_updates_output(&output, &installed);
@@ -188,6 +212,19 @@ impl Backend for Aur {
             Mode::Installed => self.list_installed(sink),
             Mode::Updates => self.list_updates(sink),
         }
+    }
+
+    fn metadata_note(&self, mode: Mode) -> Option<String> {
+        self.fallback
+            .get()
+            .filter(|fallback| fallback.mode == mode)
+            .map(|fallback| fallback.note.clone())
+    }
+
+    fn metadata_failed(&self, mode: Mode) -> bool {
+        self.fallback
+            .get()
+            .is_some_and(|fallback| fallback.mode == mode)
     }
 
     fn plans(
