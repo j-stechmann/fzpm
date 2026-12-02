@@ -103,8 +103,15 @@ fn print_all_card(cfg: &Config) {
     crate::outln!("Selects every package that currently has an update available.");
     crate::outln!();
     let manager = Manager::detect(cfg.clone());
+    // Keep this in step with `Manager::plans(Action::Update, _, all)`: an
+    // available AUR helper performs the combined repository + AUR sysupgrade,
+    // so pacman is deliberately not run a second time in that case.
+    let aur_available = manager.has(&BackendId::Aur);
     let mut commands: Vec<(String, String)> = Vec::new();
     for id in manager.ids() {
+        if id == BackendId::Pacman && aur_available {
+            continue;
+        }
         match id {
             BackendId::Pacman => {
                 commands.push((cfg.pacman_cmd.clone(), "-Syu --noconfirm".to_string()))
@@ -123,7 +130,7 @@ fn print_all_card(cfg: &Config) {
                 commands.push((apt.clone(), format!("update && {apt} upgrade -y")));
             }
             BackendId::Dnf => {
-                commands.push((cfg.dnf_cmd.clone(), "--refresh upgrade -y".to_string()))
+                commands.push((cfg.dnf_cmd.clone(), "-y --refresh upgrade".to_string()))
             }
             BackendId::Custom(name) => commands.push((name, "(custom backend)".to_string())),
         }
@@ -131,7 +138,13 @@ fn print_all_card(cfg: &Config) {
     if commands.is_empty() {
         crate::outln!("No supported package manager backend was detected.");
     } else {
-        crate::outln!("Each detected backend is asked to upgrade without further prompts:");
+        if aur_available && manager.has(&BackendId::Pacman) {
+            crate::outln!(
+                "The AUR helper upgrades repositories and AUR packages without further prompts:"
+            );
+        } else {
+            crate::outln!("Each detected backend is asked to upgrade without further prompts:");
+        }
         crate::outln!();
         let width = commands
             .iter()

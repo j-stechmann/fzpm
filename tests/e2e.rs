@@ -635,11 +635,43 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
         "{}",
         stdout(&all)
     );
-    assert!(stdout(&all).contains("pacman"), "{}", stdout(&all));
+    assert!(
+        stdout(&all).contains("pacman -Syu --noconfirm"),
+        "{}",
+        stdout(&all)
+    );
     assert!(
         !stdout(&all).contains("flatpak"),
         "the ALL card must not advertise an undetected backend:\n{}",
         stdout(&all)
+    );
+
+    // With a helper, the AUR sysupgrade already covers repository packages,
+    // so advertising a second `pacman -Syu` would describe a double upgrade.
+    let both_all = env.run_with_env(&["__preview", "__all__"], &both);
+    assert_success(&both_all);
+    let both_text = stdout(&both_all);
+    assert!(
+        both_text.contains("The AUR helper upgrades repositories and AUR packages"),
+        "the card must explain why pacman is not listed separately:\n{both_text}"
+    );
+    assert!(both_text.contains("paru"), "{both_text}");
+    assert!(
+        both_text.contains("-Syu --sudoloop --noconfirm"),
+        "{both_text}"
+    );
+    assert!(
+        !both_text.contains("pacman"),
+        "an available AUR helper must replace the pacman sysupgrade:\n{both_text}"
+    );
+    assert!(!both_text.contains("flatpak"), "{both_text}");
+
+    let none = env.run_with_env(&["__preview", "__all__"], &[("FZPM_BACKENDS", "")]);
+    assert_success(&none);
+    assert!(
+        stdout(&none).contains("No supported package manager backend was detected."),
+        "{}",
+        stdout(&none)
     );
 
     let unknown = env.run(&["__preview", "pacman:::does-not-exist"]);
@@ -802,11 +834,13 @@ exit 0
     assert_success(&all);
     assert!(stdout(&all).contains("apt-get"), "{}", stdout(&all));
     assert!(stdout(&all).contains("upgrade -y"), "{}", stdout(&all));
-    assert!(
-        !stdout(&all).contains("pacman"),
-        "the apt ALL card must not advertise pacman:\n{}",
-        stdout(&all)
-    );
+    for absent in ["pacman", "paru", "flatpak", "dnf"] {
+        assert!(
+            !stdout(&all).contains(absent),
+            "the apt ALL card must not advertise {absent}:\n{}",
+            stdout(&all)
+        );
+    }
 
     let installed = env.run_with_env(
         &["cache", "refresh", "--mode", "installed", "--json"],
@@ -994,6 +1028,19 @@ exit 0
         ("FZPM_BACKENDS", "dnf"),
         ("FZPM_DNF_CMD", dnf.to_str().unwrap()),
     ];
+
+    let all_card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&all_card);
+    assert!(
+        stdout(&all_card).contains("dnf -y --refresh upgrade"),
+        "{}",
+        stdout(&all_card)
+    );
+    assert!(
+        !stdout(&all_card).contains("pacman"),
+        "{}",
+        stdout(&all_card)
+    );
 
     let installed = env.run_with_env(
         &["cache", "refresh", "--mode", "installed", "--json"],
@@ -1246,6 +1293,18 @@ exit 0
         &envs,
     );
     assert_success(&refreshed);
+    let all_card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&all_card);
+    assert!(
+        stdout(&all_card).contains("flatpak update -y --noninteractive"),
+        "{}",
+        stdout(&all_card)
+    );
+    assert!(
+        !stdout(&all_card).contains("pacman"),
+        "the flatpak ALL card must not advertise pacman:\n{}",
+        stdout(&all_card)
+    );
     let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &envs);
     assert_success(&list);
     let json = json_array(&list);
