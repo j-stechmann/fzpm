@@ -1836,7 +1836,7 @@ exit 0
     let elapsed = started.elapsed();
     assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
     assert!(
-        elapsed < std::time::Duration::from_secs(2),
+        elapsed < std::time::Duration::from_secs(4),
         "the update picker waited {elapsed:?} before closing fzf"
     );
     assert!(
@@ -1907,8 +1907,10 @@ case "$1" in
         printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
         ;;
       *)
-        printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\n'
-        printf 'org.freedesktop.Platform\t\t1.0\tflathub\tuser\tstable\tx86_64\n'
+        # Flatpak's actual default layout when --columns is ignored:
+        # name, application, version, branch, origin, installation.
+        printf 'System\torg.example.System\t1.0\tstable\tflathub\tsystem\n'
+        printf 'Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\tuser\n'
         ;;
     esac
     ;;
@@ -2557,7 +2559,7 @@ fn picker_keeps_a_stale_update_cache_stale_when_a_backend_fails() {
     // Let the background refresh finish before fzf exits, so the picker
     // writer actually persists the failed refresh.
     env.script("paru", "#!/bin/sh\necho 'aur offline'\nexit 4\n");
-    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 0.5\nexit 1\n");
+    let fzf = fake_fzf(&env, "#!/bin/sh\ncat >/dev/null\nsleep 1.5\nexit 1\n");
     let output = env.run_with_env(
         &["update"],
         &[

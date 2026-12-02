@@ -96,14 +96,12 @@ impl Flatpak {
         if output.trim().is_empty() {
             return Ok(Vec::new());
         }
-        // Some fake/older implementations return the full tab-separated
-        // listing regardless of `--columns`. Parse it with the same layout
-        // `installed_apps` requests, including runtime rows.
-        for app in parse_installed_apps(&output) {
-            if !scopes.iter().any(|known| known == &app.installation) {
-                scopes.push(app.installation);
-            }
-        }
+        // Some fake/older implementations return a full tab-separated listing
+        // regardless of `--columns`. Accept both layouts that can appear: the
+        // seven-column app layout requested by `installed_apps`, and Flatpak's
+        // six-column default (`name, application, version, branch, origin,
+        // installation`). Including runtime rows keeps runtime-only scopes.
+        scopes = installation_scopes_from_listing(&output);
         if scopes.is_empty() {
             return Err(format!(
                 "{} list --columns=installation returned an unrecognized listing; cannot determine every installed scope",
@@ -264,6 +262,32 @@ pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
         });
     }
     apps
+}
+
+/// Installation scopes from a full tab-separated `flatpak list` response.
+///
+/// Supports the seven-column app layout requested by `installed_apps` and
+/// Flatpak's six-column default. Any other shape is ignored so callers can
+/// refuse to guess; the caller still errors if no scope was found.
+fn installation_scopes_from_listing(output: &str) -> Vec<String> {
+    let mut scopes = Vec::new();
+    for line in output.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let installation = match fields.len() {
+            // application, name, version, origin, installation, branch, arch
+            7 => fields[4],
+            // name, application, version, branch, origin, installation
+            6 => fields[5],
+            _ => continue,
+        };
+        let scope = installation.trim();
+        let scope = if scope.is_empty() { "system" } else { scope };
+        if !scope.eq_ignore_ascii_case("installation") && !scopes.iter().any(|known| known == scope)
+        {
+            scopes.push(scope.to_string());
+        }
+    }
+    scopes
 }
 
 /// Parse `flatpak remote-ls --app --columns=...` output.
@@ -481,5 +505,44 @@ fn scope_of(pkg: &Package) -> &str {
         "system"
     } else {
         &pkg.scope
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_listing_parses_both_known_layouts() {
+        // The app layout that `installed_apps` asks for.
+        let app_layout = "org.example.App\tExample\t1.0\tflathub\tsystem\tstable\tx86_64\n";
+        assert_eq!(
+            installation_scopes_from_listing(app_layout),
+            vec!["system".to_string()]
+        );
+
+        // Flatpak's actual default when `--columns` is ignored: runtimes and
+        // apps share the same layout, and the installation is the last field.
+        let default_layout = concat!(
+            "Example\torg.example.App\t1.0\tstable\tflathub\tsystem\n",
+            "Platform\torg.freedesktop.Platform\t1.0\tstable\tflathub\tuser\n",
+        );
+        assert_eq!(
+            installation_scopes_from_listing(default_layout),
+            vec!["system".to_string(), "user".to_string()]
+        );
+    }
+
+    #[test]
+    fn fallback_listing_ignores_unknown_shapes_and_duplicate_scopes() {
+        assert!(installation_scopes_from_listing("system\n") == Vec::<String>::new());
+        let repeated = concat!(
+            "A\torg.example.A\t1.0\tstable\tflathub\tsystem\n",
+            "B\torg.example.B\t1.0\tstable\tflathub\tsystem\n",
+        );
+        assert_eq!(
+            installation_scopes_from_listing(repeated),
+            vec!["system".to_string()]
+        );
     }
 }
