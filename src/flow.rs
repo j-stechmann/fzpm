@@ -320,13 +320,10 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 
     // Keep the pre-refresh lookup as well: a refresh only queries the enabled
     // backends, so the fresh index may not contain evidence that an explicit
-    // name belongs to a disabled backend. Do not use stale rows for that
-    // decision; they may name a package that has since moved.
-    let full_index = if cache::is_stale(mode) {
-        Vec::new()
-    } else {
-        cache::load_index(mode)
-    };
+    // name belongs to a disabled backend. A stale row is still better evidence
+    // than passing the name to a different manager; the refresh below replaces
+    // the cache before any action runs.
+    let full_index = cache::load_index(mode);
     let mut index: Vec<cache::IndexEntry> = full_index
         .iter()
         .filter(|entry| app.manager.allows_key(&entry.key))

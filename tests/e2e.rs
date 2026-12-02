@@ -1897,16 +1897,26 @@ fn disabled_backend_name_is_rejected_after_a_refresh() {
         &aur_only,
     );
     assert_success(&refreshed);
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+
+    // Bump the generation with a successful pacman action, making the AUR row
+    // stale. Stale ownership evidence is still better than passing the name to
+    // a different manager.
+    let bumped = env.run_with_env(
+        &["--backend", "pacman", "--yes", "install", "pacman:foo"],
+        &both,
+    );
+    assert_success(&bumped);
     env.clear_log();
 
     // The visible pacman index is empty, so resolution refreshes and overwrites
     // the cache; the pre-refresh snapshot must still identify the AUR owner.
     let blocked = env.run_with_env(
         &["--backend", "pacman", "--yes", "install", "slow-aur"],
-        &[
-            ("FZPM_BACKENDS", "pacman,aur"),
-            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
-        ],
+        &both,
     );
     assert_eq!(blocked.status.code(), Some(2), "{}", stderr(&blocked));
     assert!(

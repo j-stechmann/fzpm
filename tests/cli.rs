@@ -712,6 +712,17 @@ fn successful_action_marks_caches_stale() {
     let install = env.run(&["--yes", "install", "foo"]);
     assert_success(&install);
 
+    // A stale cache is still authoritative enough to resolve an explicit name
+    // without asking for a refresh; --no-refresh must not turn it into a
+    // pass-through warning.
+    let stale_install = env.run(&["--no-refresh", "--yes", "install", "foo"]);
+    assert_success(&stale_install);
+    assert!(
+        !stderr(&stale_install).contains("passing it directly"),
+        "a stale cache lost its index entries:\n{}",
+        stderr(&stale_install)
+    );
+
     let info = env.run(&["cache", "info", "--json"]);
     assert_success(&info);
     let json = json_array(&info);
