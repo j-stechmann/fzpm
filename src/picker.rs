@@ -476,12 +476,9 @@ fn write_refresh_stream(
                 }
             }
         }
-        if context.config.enabled.is_some() {
-            packages = cache::merge_unrefreshed(context.mode, packages, |pkg| {
-                !context.config.allows(&pkg.backend)
-                    || !context.detected.contains(pkg.backend.as_str())
-            });
-        }
+        packages = cache::merge_unrefreshed(context.mode, packages, |pkg| {
+            !context.config.allows(&pkg.backend) || !context.detected.contains(pkg.backend.as_str())
+        });
         // Rows from disabled or unavailable backends may be kept in the cache,
         // but they must not enter the list fzf reloads.
         let visible: Vec<Package> = packages

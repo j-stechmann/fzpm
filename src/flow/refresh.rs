@@ -59,10 +59,7 @@ pub(super) fn refresh_and_cache(app: &App, mode: Mode, policy: RefreshPolicy) ->
         app.out.warn(error);
     }
     let mut packages = result.packages;
-    if app.manager.config.enabled.is_some() {
-        packages =
-            cache::merge_unrefreshed(mode, packages, |pkg| !app.manager.allows(&pkg.backend));
-    }
+    packages = cache::merge_unrefreshed(mode, packages, |pkg| !app.manager.allows(&pkg.backend));
     let count = cache::write_cache_at(mode, &packages, &result.stats, &generation)?;
     let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
     app.out.info(format!(
