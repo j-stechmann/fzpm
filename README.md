@@ -564,6 +564,7 @@ Example JSON result:
       "label": "pacman — refresh package databases",
       "command": "sudo -- pacman -Sy",
       "success": true,
+      "planned": false,
       "exit_code": 0
     },
     {
@@ -571,6 +572,7 @@ Example JSON result:
       "label": "pacman — install 1 package",
       "command": "sudo -- pacman -S --needed --noconfirm -- neovim",
       "success": true,
+      "planned": false,
       "exit_code": 0
     }
   ],
