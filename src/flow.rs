@@ -389,9 +389,10 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
         };
     };
     // A generation mismatch always hides the rows, but a snapshot with no
-    // rows has nothing to hide, so it does not warn.
+    // rows in the selected view has nothing to hide, so it does not warn.
     let generation_stale = meta.generation != cache::generation();
-    let stale = generation_stale && meta.count > 0;
+    let cached = cache::cached_updates();
+    let stale = generation_stale && cached.iter().any(|pkg| app.manager.allows(&pkg.backend));
     let fresh: HashSet<&str> = meta
         .backends
         .iter()
@@ -413,7 +414,7 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
     let packages = if generation_stale {
         Vec::new()
     } else {
-        cache::cached_updates()
+        cached
             .into_iter()
             .filter(|pkg| app.manager.allows(&pkg.backend) && fresh.contains(pkg.backend.as_str()))
             .collect()

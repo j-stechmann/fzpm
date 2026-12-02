@@ -17,7 +17,7 @@ fn refresh(env: &TestEnv, mode: &str) -> String {
 
 fn snapshot_files(env: &TestEnv) -> Vec<std::path::PathBuf> {
     let mut snapshots = Vec::new();
-    let dir = env.cache.join("v8");
+    let dir = env.cache.join("v9");
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();

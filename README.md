@@ -370,7 +370,7 @@ Backend details that matter for correctness:
 ## Cache
 
 ```
-$XDG_CACHE_HOME/fzpm/v8/
+$XDG_CACHE_HOME/fzpm/v9/
   available/index.tsv        # name<TAB>key lines fed to fzf
   available/records/NNN.tsv  # full records, 128 shards
   available/meta.json        # timestamp, counts, per-backend stats + notes
@@ -447,7 +447,7 @@ $XDG_CACHE_HOME/fzpm/v8/
   `cache info`. An empty/missing update cache asks for sudo each time it is
   rebuilt, because the point of that prompt is to make sure the root-requiring
   view is current.
-- Cache version is part of the path (`v8`), so format changes never read
+- Cache version is part of the path (`v9`), so format changes never read
   incompatible files.
 
 ## Automation

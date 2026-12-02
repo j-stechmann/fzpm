@@ -297,7 +297,7 @@ fn cache_info_clear_and_refresh_modes() {
     let cleared = env.run(&["cache", "clear"]);
     assert_success(&cleared);
     assert!(stdout(&cleared).contains("Cache cleared."));
-    assert!(!env.cache.join("v8").exists());
+    assert!(!env.cache.join("v9").exists());
 
     let info = env.run(&["cache", "info", "--json"]);
     assert_success(&info);
@@ -657,7 +657,7 @@ exit 0
 
     // Make the next cache write observable even if the first refresh happened
     // in the same second as the picker.
-    let meta_path = env.cache.join("v8/updates/meta.json");
+    let meta_path = env.cache.join("v9/updates/meta.json");
     let mut meta: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
     meta["updated_at"] = serde_json::json!(1);
@@ -1942,11 +1942,11 @@ fn legacy_metadata_stale_note_survives_preservation_and_picker_refresh() {
 
     // A cache written before the metadata_stale field existed carries the
     // evidence only in the note.
-    let updates_dir = env.cache.join("v8/updates");
+    let updates_dir = env.cache.join("v9/updates");
     fs::create_dir_all(updates_dir.join("records")).unwrap();
     fs::write(updates_dir.join("index.tsv"), "").unwrap();
     let legacy = serde_json::json!({
-        "version": 8,
+        "version": 9,
         "mode": "updates",
         "updated_at": 1,
         "count": 0,
@@ -3753,7 +3753,7 @@ exit 0
     // be resolved from the allowed backend while the pre-refresh index still
     // proves that the allowed backend also knows it. The disabled AUR entry
     // must not turn this into a hard error.
-    let records = env.cache.join("v8/available/records");
+    let records = env.cache.join("v9/available/records");
     for entry in fs::read_dir(&records).unwrap().flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {

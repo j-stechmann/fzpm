@@ -13,7 +13,7 @@ use crate::error::Result;
 use crate::model::{BackendStat, Package};
 use crate::util::{cache_root, ensure_parent, fnv1a, now_secs};
 
-pub const CACHE_VERSION: u32 = 8;
+pub const CACHE_VERSION: u32 = 9;
 const SHARDS: u64 = 128;
 
 static GENERATION_SEQ: AtomicU64 = AtomicU64::new(0);
