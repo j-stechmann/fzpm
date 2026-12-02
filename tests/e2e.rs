@@ -1932,6 +1932,69 @@ fn disabled_backend_name_is_rejected_after_a_refresh() {
 }
 
 #[test]
+fn picker_keeps_a_stale_cache_stale_when_a_backend_fails() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur = env.aur_script();
+    env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+    let bumped = env.run_with_env(
+        &["--backend", "pacman", "--yes", "install", "pacman:neovim"],
+        &both,
+    );
+    assert_success(&bumped);
+
+    // The background refresh preserves the failed AUR rows. Because the
+    // previous cache was stale, those rows must not be marked fresh.
+    let failing = env.script("paru-fail", "#!/bin/sh\necho 'aur offline' >&2\nexit 4\n");
+    let no_home = env.dir.path().join("no-home");
+    let fzf = selected_fzf(&env, "pacman:::neovim");
+    let picker_env = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", failing.to_str().unwrap()),
+        ("HOME", no_home.to_str().unwrap()),
+        ("FZPM_FZF_CMD", fzf.to_str().unwrap()),
+    ];
+    let picker = env.run_with_env(&["--dry-run", "install"], &picker_env);
+    assert_success(&picker);
+
+    let info = env.run(&["cache", "info", "--json"]);
+    assert_success(&info);
+    let json = json_array(&info);
+    let available = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mode| mode["mode"] == "available")
+        .expect("available cache info");
+    assert_eq!(
+        available["stale"], true,
+        "a failed backend must keep the refreshed stale cache stale: {json}"
+    );
+
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&list);
+    let names: Vec<String> = json_array(&list)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "the failed backend's rows were lost: {names:?}"
+    );
+}
+
+#[test]
 fn filtered_refresh_on_a_stale_cache_keeps_ownership_evidence() {
     let env = TestEnv::new();
     env.pacman_script();

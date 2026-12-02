@@ -474,10 +474,12 @@ fn write_refresh_stream(
             .collect();
         let keep_old =
             !failed.is_empty() && !(context.cache_was_stale && context.mode == Mode::Updates);
+        let mut preserved = false;
         if keep_old {
             for old in cache::load_packages(context.mode) {
                 if failed.contains(old.backend.as_str()) {
                     packages.push(old);
+                    preserved = true;
                 }
             }
         }
@@ -485,7 +487,7 @@ fn write_refresh_stream(
         packages = cache::merge_unrefreshed(context.mode, packages, |pkg| {
             !context.config.allows(&pkg.backend) || !context.detected.contains(pkg.backend.as_str())
         });
-        let preserved = packages.len() != before_merge;
+        preserved |= packages.len() != before_merge;
         let write_generation = if context.cache_was_stale && preserved {
             cache::stale_generation(context.mode)
         } else {
