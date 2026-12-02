@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::App;
 use crate::model::{BackendId, Package};
-use crate::util::run_capture;
+use crate::util::{run_capture, run_capture_env};
 
 /// Fill in the version and source the manager would actually use.
 ///
@@ -46,7 +46,11 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
             args.push(dbpath.display().to_string());
         }
         args.extend(batch.iter().cloned());
-        let Ok(output) = run_capture(&app.config.pacman_cmd, &args) else {
+        let Ok(output) = run_capture_env(
+            &app.config.pacman_cmd,
+            &args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) else {
             continue;
         };
         // `-Si` can print valid stanzas and still exit non-zero when one name

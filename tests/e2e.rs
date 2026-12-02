@@ -4221,6 +4221,15 @@ fn picker_cancellation_unknown_selection_and_missing_fzf() {
         "{}",
         stderr(&missing)
     );
+    let sessions = fs::read_dir(env.cache.join("v11"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("session-"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(sessions, 0, "a failed picker launch leaked a session file");
 }
 
 #[test]

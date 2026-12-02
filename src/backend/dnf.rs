@@ -218,7 +218,7 @@ pub fn parse_update_rows(text: &str, installed: &HashMap<String, String>) -> Vec
         }
         // Everything after this marker describes obsoleted packages, not
         // pending upgrades.
-        if line.to_ascii_lowercase().starts_with("obsoleting") {
+        if line.eq_ignore_ascii_case("Obsoleting Packages") {
             break;
         }
         let f: Vec<&str> = line.split_whitespace().collect();

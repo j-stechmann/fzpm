@@ -138,6 +138,7 @@ fn post_reload(socket: &Path) -> std::io::Result<()> {
 struct PickerCleanup {
     snapshot: PathBuf,
     socket: Option<PathBuf>,
+    session: Option<PathBuf>,
 }
 
 impl Drop for PickerCleanup {
@@ -146,34 +147,32 @@ impl Drop for PickerCleanup {
         if let Some(socket) = &self.socket {
             let _ = std::fs::remove_file(socket);
         }
+        if let Some(session) = &self.session {
+            let _ = std::fs::remove_file(session);
+        }
     }
 }
 
 pub fn pick(
     manager: &Manager,
     options: &PickerOptions,
-    cached_all: &[cache::IndexEntry],
+    cached_all: Vec<cache::IndexEntry>,
 ) -> Result<PickOutcome> {
-    // An explicit `--backend`/FZPM_BACKENDS filter must hide disabled rows
-    // here as well as in the preview and action; otherwise selecting one
-    // looks like a no-op action. Keep the unfiltered rows for the refresh
-    // writer's change detection so an enabled backend refresh that omits a
-    // cached row still triggers the usual reload.
-    let cached: Vec<cache::IndexEntry> = cached_all
-        .iter()
-        .filter(|entry| manager.allows_key(&entry.key))
-        .cloned()
-        .collect();
+    // The caller already validated and filtered this index through the same
+    // manager visibility predicate.
+
     let cache_generation_stale = cache::generation_is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
     let socket_path = reload_socket();
-    let _cleanup = PickerCleanup {
+    let mut cleanup = PickerCleanup {
         snapshot: snapshot_path.clone(),
         socket: socket_path.clone(),
+        session: None,
     };
 
     let (session_file_path, session_file) = cache::create_session_file()?;
+    cleanup.session = Some(session_file_path.clone());
     let session_index = session_file_path.to_string_lossy().to_string();
     cache::prune_snapshots();
 
@@ -203,7 +202,8 @@ pub fn pick(
     // Send the pre-built snapshot before starting the backend refreshes. fzf
     // can ingest the full cached list without competing with package-manager
     // parsing/network work, which keeps the initial view complete and snappy.
-    let (initial, pipe_open, all_initial) = write_initial_list(stdin, &cached, options.show_all);
+    let (initial, pipe_open, all_initial) =
+        write_initial_list(stdin, &cached_all, options.show_all);
 
     let (tx, rx) = mpsc::channel::<RefreshMsg>();
     let cancel = CancelToken::new();
@@ -224,7 +224,7 @@ pub fn pick(
             cached_keys: cached_all.iter().map(|entry| entry.key.clone()).collect(),
             // Only the filtered lines are actually displayed; keeping the
             // disabled ones here would force a reload on every filtered run.
-            cached_lines: cached.iter().map(|entry| entry.line.clone()).collect(),
+            cached_lines: cached_all.iter().map(|entry| entry.line.clone()).collect(),
             manager: manager.clone(),
             session_file,
             snapshot_path,

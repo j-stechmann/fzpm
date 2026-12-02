@@ -510,8 +510,9 @@ fn prune_snapshots_in(dir: &Path) {
         .unwrap_or(SystemTime::UNIX_EPOCH);
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let is_snapshot =
-            name.starts_with("snapshot-") && (name.ends_with(".tsv") || name.contains(".tmp."));
+        let is_snapshot = (name.starts_with("snapshot-")
+            && (name.ends_with(".tsv") || name.contains(".tmp.")))
+            || (name.starts_with("session-") && name.ends_with(".tsv"));
         if !is_snapshot {
             continue;
         }

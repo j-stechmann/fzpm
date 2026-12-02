@@ -321,8 +321,9 @@ fn visible_index_from(
 /// it immediately afterwards.
 fn prepare_picker_cache(app: &App, mode: Mode) -> Result<PreparedPicker> {
     let loaded = cache::load_index_coherent(mode);
-    let mut index = visible_index_from(loaded.clone(), &app.manager);
-    let usable = loaded.is_some() && (!index.is_empty() || app.manager.cache_has_backends(mode));
+    let have_snapshot = loaded.is_some();
+    let mut index = visible_index_from(loaded, &app.manager);
+    let usable = have_snapshot && (!index.is_empty() || app.manager.cache_has_backends(mode));
     let visible_empty = index.is_empty();
     // An empty view is rebuilt when it is stale, and the update view is rebuilt
     // even when its snapshot is fresh: the point of the update picker is to
@@ -413,7 +414,7 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         refresh: !prepared.refreshed && !app.opts.no_refresh && !app.opts.dry_run,
         refresh_timeout: app.opts.refresh_timeout,
     };
-    let outcome = picker::pick(&app.manager, &options, &prepared.index)?;
+    let outcome = picker::pick(&app.manager, &options, prepared.index)?;
     for error in &outcome.errors {
         app.out.warn(error);
     }
