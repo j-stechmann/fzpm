@@ -82,10 +82,10 @@ refresh and reload paths are covered by the Rust picker tests. The update view
 is synthesized from the available cache only when a fresh container genuinely
 has no updates; this keeps the `ALL` row and update preview layout testable. A
 backend error in the update refresh fails the run instead of being hidden
-behind synthesized rows. Synthetic rows keep the available-mode names and
-status, so this layer checks layout, not version arrows. `update-source.txt` in
-the artifact directory records whether the run used real or synthetic update
-rows.
+behind synthesized rows. The copied snapshot keeps the available-mode names,
+statuses, counts and backend statistics, so this layer checks layout, not
+version arrows. `update-source.txt` in the artifact directory records whether
+the run used real or synthetic update rows.
 
 ## Relationship to the other layers
 

@@ -177,11 +177,11 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
 `paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
 `list`/`search` output, the full-upgrade table and the `ALL` preview card to
-the selected backends. An explicit name that belongs only to a disabled or
-unavailable backend is rejected with an explanation instead of being handed to
-a different manager. The AUR helper's full sysupgrade always includes
-repository packages, so `--backend aur update --all` still updates both, as the
-`ALL` card explains.
+the selected backends. An explicit name that belongs only to a disabled
+backend, or is pinned to a backend that is not available, is rejected with an
+explanation instead of being handed to a different manager. The AUR helper's
+full sysupgrade always includes repository packages, so `--backend aur update
+--all` still updates both, as the `ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:
 `fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`.
 
