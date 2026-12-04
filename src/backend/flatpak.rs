@@ -408,9 +408,9 @@ pub fn parse_installed_apps_json(output: &str) -> std::result::Result<Vec<Instal
     let mut apps = Vec::new();
     for row in rows {
         let application = field(row, &["application", "application_id"]);
-        if application.is_empty() {
+        if !plausible_application(&application) {
             return Err(
-                "flatpak list --json did not identify an application id; cannot read installed applications"
+                "flatpak list --json did not identify a plausible application id; cannot read installed applications"
                     .to_string(),
             );
         }
@@ -598,13 +598,13 @@ pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<Availa
         let origin = field(row, &["origin"]);
         let branch = field(row, &["branch"]);
         let arch = field(row, &["arch"]);
-        if application.is_empty()
+        if !plausible_application(&application)
             || origin.is_empty()
             || branch.is_empty()
             || !plausible_arch(&arch)
         {
             return Err(
-                "flatpak remote-ls --json did not identify the ref (application/origin/branch/arch); cannot read available applications"
+                "flatpak remote-ls --json did not identify a plausible ref (application/origin/branch/arch); cannot read available applications"
                     .to_string(),
             );
         }
@@ -945,6 +945,15 @@ mod tests {
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].application, "org.example.App");
         assert_eq!(refs[0].origin, "flathub");
+    }
+
+    #[test]
+    fn json_rejects_implausible_application_ids() {
+        let installed = r#"[{"application_id":"--all","installation":"user","branch":"stable","arch":"x86_64"}]"#;
+        assert!(parse_installed_apps_json(installed).is_err());
+        let available =
+            r#"[{"application_id":"--all","origin":"flathub","branch":"stable","arch":"x86_64"}]"#;
+        assert!(parse_available_refs_json(available).is_err());
     }
 
     #[test]

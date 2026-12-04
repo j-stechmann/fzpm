@@ -137,7 +137,7 @@ pub(super) fn refresh_and_cache(
         ));
     } else {
         app.out.info(format!(
-            "Cached {} refreshed in {}ms ({}; {} preserved from an earlier or incomplete refresh).",
+            "Cached {} refreshed in {}ms ({}; {} preserved from backends not refreshed by this invocation).",
             crate::util::count_label(fresh, "package", "packages"),
             total_ms,
             mode.name(),

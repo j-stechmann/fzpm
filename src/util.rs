@@ -172,16 +172,22 @@ pub fn env_flag(name: &str) -> bool {
 }
 
 pub fn cache_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("FZPM_CACHE_DIR") {
-        return PathBuf::from(dir);
+    if let Some(dir) = non_empty_env("FZPM_CACHE_DIR") {
+        return dir;
     }
-    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(dir).join("fzpm");
+    if let Some(dir) = non_empty_env("XDG_CACHE_HOME") {
+        return dir.join("fzpm");
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".cache").join("fzpm");
+    if let Some(home) = non_empty_env("HOME") {
+        return home.join(".cache").join("fzpm");
     }
     std::env::temp_dir().join(format!("fzpm-cache-{}", current_uid()))
+}
+
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 #[cfg(unix)]

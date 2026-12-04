@@ -322,7 +322,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
         if view_filtered {
             backends.retain(|stat| view_ids.iter().any(|id| id.as_str() == stat.backend));
         }
-        let view_empty = view_filtered && backends.is_empty();
+        let view_empty = view_filtered && meta.is_some() && backends.is_empty();
         let count = if view_filtered {
             backends.iter().map(|stat| stat.count).sum()
         } else {

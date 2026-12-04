@@ -660,6 +660,16 @@ fn scan_owners<'a>(
     Ok(scan)
 }
 
+fn installed_evidence_ready(app: &App) -> bool {
+    cache::has_cache_data(Mode::Installed) && !app.manager.is_stale(Mode::Installed)
+}
+
+fn installed_evidence_error(name: &str) -> AppError {
+    AppError::usage(format!(
+        "the installed cache is missing or stale and cannot determine whether '{name}' is installed; run `fzpm cache refresh --mode installed` first"
+    ))
+}
+
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
     let requested: Vec<RequestedName> = names
         .iter()
@@ -687,6 +697,12 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         if is_runtime_ref(&request.name) {
             return Err(AppError::usage(format!(
                 "'{}' is a Flatpak runtime ref; fzpm cannot manage runtime refs because it lists applications only",
+                request.name
+            )));
+        }
+        if request.name.starts_with('-') {
+            return Err(AppError::usage(format!(
+                "'{}' looks like an option, not a package name",
                 request.name
             )));
         }
@@ -930,6 +946,9 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 });
             }
             if available_match && !installed_evidence {
+                if !installed_evidence_ready(app) {
+                    return Err(installed_evidence_error(&request.name));
+                }
                 let operation = if action == Action::Update {
                     "update"
                 } else {
@@ -951,12 +970,10 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 &installed_index,
                 &request.name,
                 request.backend.clone(),
-            )? && pkg.backend == BackendId::Flatpak
-            {
-                // The update snapshot only contains pending updates. A full
-                // ref or app ID from this installation still has a known
-                // scope, so plan against the installed row instead of
-                // inventing a system target.
+            )? {
+                // The update snapshot only contains pending updates. An
+                // installed row still carries the version, source and (for
+                // Flatpak) the scope/ref needed to update that package.
                 resolved.push(pkg);
                 continue;
             }
@@ -974,6 +991,9 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             )));
         }
         if allowed_owner.is_none() && available_only && action != Action::Install {
+            if !installed_evidence_ready(app) {
+                return Err(installed_evidence_error(&request.name));
+            }
             let operation = if action == Action::Update {
                 "update"
             } else {
@@ -1065,7 +1085,9 @@ fn key_matches_name(key: &str, name: &str) -> bool {
         // Available keys are flatpak:::application.
         return fields.get(3) == Some(&name);
     }
-    key.rsplit(':').next() == Some(name)
+    // The name is the fourth field; apt names may themselves contain a colon
+    // (`foo:amd64`), so keep the remainder intact.
+    key.splitn(4, ':').nth(3) == Some(name)
 }
 
 fn is_runtime_ref(name: &str) -> bool {
@@ -1544,4 +1566,20 @@ fn execute_plan(app: &App, plan: &Plan) -> Result<JsonCommand> {
         success,
         exit_code,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_matches_name;
+
+    #[test]
+    fn apt_arch_qualified_names_match_the_fourth_key_field() {
+        assert!(key_matches_name("apt:stable::foo:amd64", "foo:amd64"));
+        assert!(!key_matches_name("apt:stable::foo:amd64", "amd64"));
+        assert!(key_matches_name("pacman:extra::foo", "foo"));
+        assert!(key_matches_name(
+            "flatpak:flathub:user:org.example.App:stable:x86_64",
+            "org.example.App"
+        ));
+    }
 }

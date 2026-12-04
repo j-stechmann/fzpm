@@ -7157,6 +7157,7 @@ fn update_of_an_available_only_package_fails_closed() {
     env.checkupdates_script("2");
     refresh(&env, "available");
     refresh(&env, "updates");
+    refresh(&env, "installed");
 
     let output = env.run(&["--no-refresh", "--yes", "--dry-run", "update", "foo"]);
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
@@ -7175,6 +7176,20 @@ fn update_of_an_available_only_package_fails_closed() {
             "a pinned available-only package must not be {action}d:\n{text}"
         );
     }
+
+    let missing = TestEnv::new();
+    missing.pacman_script();
+    missing.add_sync("extra", "foo", "1.0-1", "foo");
+    missing.checkupdates_script("2");
+    refresh(&missing, "available");
+    refresh(&missing, "updates");
+    let output = missing.run(&["--no-refresh", "--yes", "--dry-run", "update", "foo"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("installed cache is missing or stale"),
+        "a missing installed cache must not be reported as available-only:\n{}",
+        stderr(&output)
+    );
 }
 
 #[test]

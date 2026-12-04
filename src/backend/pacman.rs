@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -164,6 +165,7 @@ pub fn fresh_sync_db() -> Option<ScratchDb> {
 pub struct Pacman {
     cfg: Config,
     scratch: OnceLock<ScratchState>,
+    scratch_fallback: Arc<AtomicBool>,
 }
 
 impl Pacman {
@@ -171,6 +173,7 @@ impl Pacman {
         Self {
             cfg,
             scratch: OnceLock::new(),
+            scratch_fallback: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -261,7 +264,15 @@ impl Pacman {
                 // The marker is what previews and -Si lookups trust. It is
                 // removed only if every attempt fails, so a failed refresh can
                 // never leave a half-written scratch database looking fresh.
-                let _ = std::fs::write(&marker, b"ok\n");
+                if let Err(err) = std::fs::write(&marker, b"ok\n") {
+                    return ScratchState {
+                        dbpath: None,
+                        note: format!(
+                            "checkupdates succeeded but the scratch marker could not be written: {err}; using the local sync databases"
+                        ),
+                        metadata_failed: true,
+                    };
+                }
                 return ScratchState {
                     dbpath: Some(dir),
                     note: if output.status.code() == Some(2) {
@@ -313,6 +324,12 @@ impl Pacman {
             return (None, None);
         }
         let guard = fresh_sync_db();
+        if guard.is_none() {
+            // Our own sync succeeded, but another process is rewriting the
+            // scratch DB (or removed its marker) before we could read it.
+            // Record that this listing used the local metadata.
+            self.scratch_fallback.store(true, Ordering::SeqCst);
+        }
         let path = guard.as_ref().map(|db| db.path().to_path_buf());
         (path, guard)
     }
@@ -626,7 +643,16 @@ impl Backend for Pacman {
         if !matches!(mode, Mode::Available | Mode::Updates) {
             return None;
         }
-        self.scratch.get().map(|scratch| scratch.note.clone())
+        self.scratch.get().map(|scratch| {
+            if self.scratch_fallback.load(Ordering::SeqCst) {
+                format!(
+                    "{}; scratch database was busy, so local metadata was used",
+                    scratch.note
+                )
+            } else {
+                scratch.note.clone()
+            }
+        })
     }
 
     fn metadata_failed(&self, mode: Mode) -> bool {
@@ -638,9 +664,11 @@ impl Backend for Pacman {
         // and the refresh policy records whether that happened. A failed
         // `checkupdates` (or an unusable scratch directory) leaves no fresh
         // scratch database, so the listing fell back to local metadata.
-        self.scratch
-            .get()
-            .is_some_and(|scratch| scratch.metadata_failed)
+        self.scratch_fallback.load(Ordering::SeqCst)
+            || self
+                .scratch
+                .get()
+                .is_some_and(|scratch| scratch.metadata_failed)
     }
 }
 
