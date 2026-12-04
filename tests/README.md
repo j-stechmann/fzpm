@@ -43,6 +43,12 @@ containers. The runners execute their targets concurrently and accept a jobs
 cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`, `FZPM_VISUAL_JOBS`,
 `FZPM_PACKAGING_JOBS`).
 
+`.github/workflows/ci.yml` runs the Podman and visual matrices on the same
+pull requests and branch pushes as the Rust checks, installs Podman on the
+runner, and uploads `target/podman-logs/` and the visual logs and captures as
+workflow artifacts. Coverage and fuzzing remain local-only because they need
+LLVM tooling and nightly `cargo-fuzz`.
+
 ## Fuzzing
 
 `fuzz/fuzz_targets` contains libFuzzer harnesses for:

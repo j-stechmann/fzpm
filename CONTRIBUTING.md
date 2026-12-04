@@ -102,17 +102,19 @@ with per-layer logs in `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to run
 the layers one after another, or `FZPM_SUITE_JOBS` to cap concurrency. The
 individual commands still work when you only need one layer.
 
-CI runs formatting, clippy, tests and the declared 1.88 MSRV on pull requests
-that target `develop`, `master`, `release/**` or `hotfix/**`. The packaging
-workflow also builds every package for changes under `packaging/`, `debian/`,
-`assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`,
+CI runs formatting, clippy, tests, the declared 1.88 MSRV, the Podman distro
+matrix and the visual UX matrix on pull requests and branch pushes targeting
+`develop`, `master`, `release/**` or `hotfix/**`. The packaging workflow also
+builds every package for changes under `packaging/`, `debian/`, `assets/`,
+`Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`,
 `tests/packaging.sh` or `tests/packaging/`, and attaches the built packages to
 a published GitHub Release. It never publishes from a branch or pull request.
-Coverage needs LLVM tools and fuzzing needs `cargo-fuzz` on nightly; the Podman
-and visual matrices need containers and network access. The visual runner also
-needs a Rust toolchain with the `x86_64-unknown-linux-gnu` target for its
-static binary. Those stay local, so the suite evidence in the pull request is
-how reviewers verify them.
+Coverage needs LLVM tools and fuzzing needs `cargo-fuzz` on nightly; those two
+layers stay local, so the suite evidence in the pull request is how reviewers
+verify them. The Podman and visual matrices need containers and network
+access; CI installs Podman, runs both matrices, and uploads their logs and
+screen captures. The visual runner builds its static binary with the
+`x86_64-unknown-linux-gnu` target, which CI installs for that job.
 
 Notes on the maximum-effort configuration:
 

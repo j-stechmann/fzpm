@@ -49,6 +49,14 @@ A distro run passes only when the container script printed its final `PASS`
 marker and ran at least `FZPM_VISUAL_MIN_CHECKS` assertions (default 40), so an
 early exit cannot look green just because it emitted one check first.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs this matrix on pull requests and branch pushes
+targeting `develop`, `master`, `release/**` or `hotfix/**`. The job installs
+Podman and the `x86_64-unknown-linux-gnu` Rust target, runs the runner through
+`sudo` so Podman uses rootful storage, and uploads `target/visual-logs/` and
+`target/visual-artifacts/` as workflow artifacts.
+
 Per-distro logs go to `target/visual-logs/<slug>.log`; screen captures go to
 `target/visual-artifacts/<slug>/` as both plain text (`*.txt`) and ANSI
 (`*.ansi`) files. The slug replaces `/` and `:` with `_`, so the default
