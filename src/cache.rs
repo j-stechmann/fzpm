@@ -152,7 +152,9 @@ impl ActionGuard {
         mark_cache_root()?;
         let pid = std::process::id();
         let path = root().join(format!("{ACTION_PREFIX}{pid}"));
-        let start = process_start_time(pid).unwrap_or(0);
+        let start = process_start_time(pid)
+            .map(|start| start.to_string())
+            .unwrap_or_default();
         fs::write(&path, format!("{pid} {start}\n"))?;
         Ok(Self {
             path,
@@ -167,16 +169,26 @@ impl Drop for ActionGuard {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn process_start_time(pid: u32) -> Option<u64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let after_comm = stat.rsplit_once(')')?.1;
     after_comm.split_whitespace().nth(19)?.parse().ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn process_start_time(_pid: u32) -> Option<u64> {
     None
+}
+
+#[cfg(unix)]
+fn process_is_alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(not(unix))]
+fn process_is_alive(_pid: u32) -> bool {
+    true
 }
 
 fn action_in_progress() -> bool {
@@ -192,16 +204,26 @@ fn action_in_progress() -> bool {
         else {
             continue;
         };
-        let recorded_start = fs::read_to_string(entry.path()).ok().and_then(|data| {
+        let marker = fs::read_to_string(entry.path()).ok().and_then(|data| {
             let mut fields = data.split_whitespace();
             let recorded_pid = fields.next()?.parse::<u32>().ok()?;
-            let start = fields.next()?.parse::<u64>().ok()?;
+            let start = fields.next().and_then(|start| start.parse::<u64>().ok());
             (recorded_pid == pid).then_some(start)
         });
-        #[cfg(unix)]
-        let alive = recorded_start.is_some_and(|start| process_start_time(pid) == Some(start));
-        #[cfg(not(unix))]
-        let alive = recorded_start.is_some();
+        let alive = match marker {
+            // Where a start time is available, require both the PID and its
+            // start time to match so a reused PID is not mistaken for a live
+            // action.
+            Some(Some(start)) => match process_start_time(pid) {
+                Some(actual) => actual == start,
+                None => process_is_alive(pid),
+            },
+            // Without a start time, fall back to process existence. This may
+            // keep a stale marker after PID reuse, but never drops the
+            // in-progress invariant.
+            Some(None) => process_is_alive(pid),
+            None => false,
+        };
         if alive {
             active = true;
         } else {

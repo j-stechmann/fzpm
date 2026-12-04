@@ -54,7 +54,7 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
 /// Like omarchy, install/update previews use the sync stanza (`-Sii`) while
 /// the remove picker shows what is installed (`-Qi`).
 fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
-    if pkg.backend == BackendId::Flatpak && installed {
+    if pkg.backend == BackendId::Flatpak && pkg.is_installed() {
         print_installed_flatpak(pkg);
         return;
     }

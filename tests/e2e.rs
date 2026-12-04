@@ -6723,3 +6723,221 @@ exit 0
         "an installed pacman owner must win over an available AUR row:\n{text}"
     );
 }
+
+#[test]
+fn refreshed_cache_does_not_reuse_stale_ownership_evidence() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur_with_foo = env.script(
+        "paru-stale-owner",
+        r#"#!/bin/sh
+echo "paru $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  -Sl) echo "aur foo 1.0" ;;
+  -Qua) exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur_with_foo.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    // Bump the generation so the next install refreshes the cache.
+    let bumped = env.run_with_env(&["--yes", "install", "pacman:foo"], &both);
+    assert_success(&bumped);
+
+    // The AUR no longer lists the package; the refresh must replace the stale
+    // ownership evidence rather than routing the name to paru.
+    let aur_without_foo = env.script(
+        "paru-stale-owner",
+        r#"#!/bin/sh
+echo "paru $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  -Sl) exit 0 ;;
+  -Qua) exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur_without_foo.to_str().unwrap()),
+    ];
+    env.clear_log();
+    let output = env.run_with_env(&["--yes", "install", "foo"], &both);
+    assert_success(&output);
+    assert!(
+        !env.log_contents().contains("paru -S "),
+        "a stale AUR row was reused after a successful refresh:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn resync_withdraws_the_fresh_scratch_marker() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    let scratch = env.cache.join("v11/pacman-sync");
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(scratch.join("fresh"), b"ok\n").unwrap();
+
+    let checkupdates = env.script(
+        "checkupdates-marker",
+        r#"#!/bin/sh
+if [ -e "$CHECKUPDATES_DB/fresh" ]; then
+  echo "stale-marker-visible" >> "$FZPM_TEST_LOG"
+  exit 3
+fi
+mkdir -p "$CHECKUPDATES_DB"
+ln -sfn "$FZPM_TEST_DB/local" "$CHECKUPDATES_DB/local"
+ln -sfn "$FZPM_TEST_DB/sync" "$CHECKUPDATES_DB/sync"
+exit 2
+"#,
+    );
+    let output = env.run_with_env(
+        &["cache", "refresh", "--mode", "updates", "--json"],
+        &[("FZPM_CHECKUPDATES_CMD", checkupdates.to_str().unwrap())],
+    );
+    assert_success(&output);
+    assert!(
+        !env.log_contents().contains("stale-marker-visible"),
+        "a re-sync exposed the previous fresh marker:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn corrupted_available_owner_record_fails_closed() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let flatpak = env.script(
+        "flatpak-corrupt-available",
+        r#"#!/bin/sh
+case "$1" in
+  remote-ls)
+    printf 'org.example.App\tExample\t1.0\tflathub\tstable\tx86_64\n'
+    ;;
+  list)
+    case " $* " in
+      *" --app "*) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'user\n' ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "pacman,flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &envs,
+    );
+    assert_success(&refreshed);
+
+    let records = env.cache.join("v11/available/records");
+    for entry in fs::read_dir(&records).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let edited: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let mut fields: Vec<&str> = line.split('\t').collect();
+                if fields.len() > 1 {
+                    fields[1] = "org.example.Bpp";
+                    fields.join("\t")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        fs::write(&path, edited.join("\n") + "\n").unwrap();
+    }
+
+    let output = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "remove",
+            "org.example.App",
+        ],
+        &envs,
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("missing or corrupt") && !text.contains("pacman -R"),
+        "corrupt available ownership evidence must fail closed:\n{text}"
+    );
+}
+
+#[test]
+fn flatpak_update_preview_uses_the_cached_ref_summary() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-update-preview",
+        r#"#!/bin/sh
+echo "flatpak $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  remote-ls)
+    if [ "$2" = "--app" ] && [ "$3" = "--updates" ]; then
+      printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n'
+    else
+      printf 'org.example.App\tExample\t1.0\tflathub\tstable\tx86_64\n'
+    fi
+    ;;
+  list)
+    case " $* " in
+      *" --app "*) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'user\n' ;;
+    esac
+    ;;
+  search) printf 'org.example.App\tExample\t1.0\tstable\tflathub\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    for mode in ["installed", "updates"] {
+        let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &envs);
+        assert_success(&refreshed);
+    }
+    let list = env.run_with_env(&["--no-refresh", "list", "--updates", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    let key = json[0]["key"].as_str().expect("update key");
+    env.clear_log();
+    let preview = env.run_with_env(
+        &["__preview", key],
+        &[envs[0], envs[1], ("FZPM_PICKER_MODE", "updates")],
+    );
+    assert_success(&preview);
+    let text = stdout(&preview);
+    assert!(
+        text.contains("Ref             : org.example.App/x86_64/stable"),
+        "an update preview must show the installed ref:\n{text}"
+    );
+    assert!(
+        !env.log_contents().contains("flatpak search"),
+        "an update preview must not run a remote search:\n{}",
+        env.log_contents()
+    );
+}

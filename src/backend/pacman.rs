@@ -180,6 +180,9 @@ impl Pacman {
             }
         };
 
+        // Withdraw the marker while the scratch database is rewritten in
+        // place, so previews and -Si lookups never trust a half-updated DB.
+        let _ = std::fs::remove_file(&marker);
         let mut last_detail = String::new();
         let mut last_status = None;
         for attempt in 0..3 {

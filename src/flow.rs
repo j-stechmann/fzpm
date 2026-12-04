@@ -456,9 +456,11 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
                     packages.push(pkg);
                 }
             }
-            None => app.out.warn(format!(
-                "could not resolve selected package {key}; the cache may have been cleared"
-            )),
+            None => {
+                return Err(AppError::new(format!(
+                    "selected package {key} could not be resolved from the cache; the cache may have been cleared"
+                )));
+            }
         }
     }
     if packages.is_empty() && !outcome.selected_keys.is_empty() {
@@ -601,21 +603,29 @@ struct OwnerScan {
 
 fn scan_owners<'a>(
     app: &App,
-    entries: impl Iterator<Item = (&'a cache::IndexEntry, bool)>,
+    entries: impl Iterator<Item = (&'a cache::IndexEntry, Mode, bool)>,
     name: &str,
-) -> OwnerScan {
+) -> Result<OwnerScan> {
     let mut scan = OwnerScan {
         allowed: None,
         disabled: None,
         unavailable: None,
     };
-    for (entry, require_installed) in entries {
+    for (entry, evidence_mode, require_installed) in entries {
         if !key_matches_name(&entry.key, name) {
             continue;
         }
         if require_installed {
-            let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
-                continue;
+            // Available rows only prove ownership when their verified record
+            // says the app is installed. A same-size edit can leave the index
+            // hash intact while the shard hash rejects the record; fail closed
+            // instead of synthesizing a package for a different manager.
+            let Some(pkg) = cache::lookup_in_mode(evidence_mode, &entry.key) else {
+                return Err(AppError::usage(format!(
+                    "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                    evidence_mode.name(),
+                    entry.key
+                )));
             };
             if !pkg.is_installed() {
                 continue;
@@ -638,7 +648,7 @@ fn scan_owners<'a>(
             scan.unavailable.get_or_insert(id);
         }
     }
-    scan
+    Ok(scan)
 }
 
 fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Result<Vec<Package>> {
@@ -698,18 +708,25 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     // name belongs to a disabled backend. A stale row is still better evidence
     // than passing the name to a different manager; the refresh below replaces
     // the cache before any action runs.
-    let mut full_index = cache::load_index(mode);
+    let mut full_index: Vec<(Mode, cache::IndexEntry)> = cache::load_index(mode)
+        .into_iter()
+        .map(|entry| (mode, entry))
+        .collect();
     let mut index: Vec<cache::IndexEntry> = full_index
         .iter()
-        .filter(|entry| app.manager.allows_key(&entry.key))
-        .cloned()
+        .filter(|(_, entry)| app.manager.allows_key(&entry.key))
+        .map(|(_, entry)| entry.clone())
         .collect();
     if mode != Mode::Installed {
         // Installed rows are ownership evidence even when the current view
         // (available or updates) does not contain the name.
-        full_index.extend(cache::load_index(Mode::Installed));
+        full_index.extend(
+            cache::load_index(Mode::Installed)
+                .into_iter()
+                .map(|entry| (Mode::Installed, entry)),
+        );
     }
-    let available_evidence = if mode != Mode::Available {
+    let mut available_evidence = if mode != Mode::Available {
         // Available rows are ownership evidence only when they describe an
         // installed app; otherwise they merely say the package is available.
         cache::load_index(Mode::Available)
@@ -719,7 +736,11 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     if mode != Mode::Updates {
         // Pending updates also prove the package is installed and carry its
         // Flatpak scope/ref.
-        full_index.extend(cache::load_index(Mode::Updates));
+        full_index.extend(
+            cache::load_index(Mode::Updates)
+                .into_iter()
+                .map(|entry| (Mode::Updates, entry)),
+        );
     }
     let mut already_refreshed = false;
     if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh && !app.opts.dry_run
@@ -727,6 +748,29 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         let policy = refresh_policy_for(app, mode);
         refresh_and_cache(app, mode, policy)?;
         index = visible_index(app, mode);
+        full_index = cache::load_index(mode)
+            .into_iter()
+            .map(|entry| (mode, entry))
+            .collect();
+        if mode != Mode::Installed {
+            full_index.extend(
+                cache::load_index(Mode::Installed)
+                    .into_iter()
+                    .map(|entry| (Mode::Installed, entry)),
+            );
+        }
+        if mode != Mode::Updates {
+            full_index.extend(
+                cache::load_index(Mode::Updates)
+                    .into_iter()
+                    .map(|entry| (Mode::Updates, entry)),
+            );
+        }
+        available_evidence = if mode != Mode::Available {
+            cache::load_index(Mode::Available)
+        } else {
+            Vec::new()
+        };
         already_refreshed = true;
     }
 
@@ -773,18 +817,20 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             // available AUR row from overriding a disabled pacman owner.
             let primary = scan_owners(
                 app,
-                full_index.iter().map(|entry| (entry, false)),
+                full_index.iter().map(|(mode, entry)| (entry, *mode, false)),
                 &request.name,
-            );
+            )?;
             let scan = if primary.allowed.is_none()
                 && primary.disabled.is_none()
                 && primary.unavailable.is_none()
             {
                 scan_owners(
                     app,
-                    available_evidence.iter().map(|entry| (entry, true)),
+                    available_evidence
+                        .iter()
+                        .map(|entry| (entry, Mode::Available, true)),
                     &request.name,
-                )
+                )?
             } else {
                 primary
             };
