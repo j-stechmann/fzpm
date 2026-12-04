@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture};
+use crate::util::{count_label, run_capture_env};
 
 pub struct Dnf {
     cfg: Config,
@@ -112,13 +112,14 @@ impl Dnf {
             let installed =
                 scope.spawn(move || Self::with_token(installed_token, || self.installed()));
             let output = Self::with_token(token, || {
-                run_capture(
+                run_capture_env(
                     &self.cfg.dnf_cmd,
                     &[
                         "-q".to_string(),
                         "-C".to_string(),
                         "check-update".to_string(),
                     ],
+                    &[("LC_ALL", "C".into()), ("LANG", "C".into())],
                 )
             });
             (
@@ -128,10 +129,11 @@ impl Dnf {
         });
         let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() && output.status.code() != Some(100) {
-            return Err(format!(
-                "{} check-update failed: {}",
-                self.cfg.dnf_cmd,
-                String::from_utf8_lossy(&output.stderr).trim()
+            return Err(super::command_failure(
+                &self.cfg.dnf_cmd,
+                &["check-update"],
+                &output.status,
+                &output.stderr,
             ));
         }
         let packages = parse_update_rows(&String::from_utf8_lossy(&output.stdout), &installed);
@@ -211,15 +213,23 @@ pub fn parse_update_rows(text: &str, installed: &HashMap<String, String>) -> Vec
     let mut packages = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with("Obsoleting") || line.starts_with("Last metadata") {
+        if line.is_empty() || line.starts_with("Last metadata") {
             continue;
+        }
+        // Everything after this marker describes obsoleted packages, not
+        // pending upgrades.
+        if line.eq_ignore_ascii_case("Obsoleting Packages") {
+            break;
         }
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.len() < 3 {
             continue;
         }
-        let (name, _) = f[0].rsplit_once('.').unwrap_or((f[0], ""));
-        if name.is_empty() {
+        let Some((name, arch)) = f[0].rsplit_once('.') else {
+            // Headers (including localized ones) are not package.arch rows.
+            continue;
+        };
+        if name.is_empty() || arch.is_empty() {
             continue;
         }
         let version = f[1];
@@ -339,5 +349,23 @@ impl Backend for Dnf {
             ],
             needs_root: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localized_headers_and_obsoleting_rows_are_not_updates() {
+        let installed = HashMap::new();
+        let text = "Letzte Metadaten-Überprüfung: vor 1h\n\
+                    foo.x86_64 2.0-1 updates\n\
+                    Obsoleting Packages\n\
+                    oldpkg.x86_64 1.0-1 updates\n\
+                    oldpkg.x86_64 0.9-1 @System\n";
+        let packages = parse_update_rows(text, &installed);
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "foo");
     }
 }

@@ -6,7 +6,6 @@ use serde::Serialize;
 
 use crate::backend::Action;
 use crate::model::Package;
-use crate::util::truncate;
 
 #[derive(Debug, Serialize)]
 pub(super) struct JsonPackage {
@@ -41,7 +40,9 @@ pub(super) struct JsonCommand {
     label: String,
     command: String,
     pub(super) success: bool,
-    exit_code: Option<i32>,
+    /// A dry-run command that was planned but not executed.
+    pub(super) planned: bool,
+    pub(super) exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stdout: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,10 +62,17 @@ impl JsonCommand {
             label: label.to_string(),
             command,
             success,
+            planned: false,
             exit_code,
             stdout: None,
             stderr: None,
         }
+    }
+
+    pub(super) fn planned(mut self) -> Self {
+        self.planned = true;
+        self.success = false;
+        self
     }
 
     pub(super) fn with_output(mut self, stdout: String, stderr: String) -> Self {
@@ -109,12 +117,15 @@ impl JsonResult {
 pub(super) fn cap(value: &str) -> String {
     const LIMIT: usize = 32 * 1024;
     if value.len() <= LIMIT {
-        value.to_string()
-    } else {
-        format!(
-            "{}\n… ({} bytes truncated)",
-            truncate(value, LIMIT),
-            value.len() - LIMIT
-        )
+        return value.to_string();
     }
+    let mut end = LIMIT;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n… ({} bytes truncated)",
+        &value[..end],
+        value.len() - end
+    )
 }

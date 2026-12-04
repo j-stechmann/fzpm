@@ -33,6 +33,14 @@ to `target/podman-logs/`, and the summary appears once every distro has
 finished. A failed distro does not stop the others; the runner exits non-zero
 after all of them complete and prints the log tail for each failure.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs this matrix on pull requests and branch pushes
+targeting `develop`, `master`, `release/**` or `hotfix/**`. The job installs
+Podman and the `x86_64-unknown-linux-gnu` Rust target, runs the runner through
+`sudo` so Podman uses rootful storage, and uploads `target/podman-logs/` as a
+workflow artifact.
+
 ## What is checked
 
 Each container verifies:

@@ -28,7 +28,8 @@ $ fzpm remove           # pick installed packages, confirm, remove
    flatpak, apt and dnf are included.
 3. **Automation first.** Explicit package names skip the picker, `--yes` skips
    confirmation, `--json` produces machine-readable output, and every command
-   has a stable exit code. `--dry-run` shows exactly what would run.
+   has a stable exit code. `--dry-run` shows the planned commands without
+   executing a package action, a cache refresh or a cache deletion.
 4. **Cache the managers' answers, refreshed by the managers.** Backends ask the
    package manager for its package names and updates (`pacman -Slq`/`-Qu` and
    `checkupdates`, `paru -Sl`/`-Qua`, flatpak app IDs from
@@ -38,12 +39,15 @@ $ fzpm remove           # pick installed packages, confirm, remove
    apt and dnf need root to refresh, so fzpm uses their existing metadata
    automatically, explains and asks for sudo on an explicit refresh, and
    refreshes as part of a confirmed install/update. The cache stores one row
-   per package identity per manager; fzpm does not deduplicate, choose a
-   repository/remote, or compare versions itself. The preview runs the
+   per package identity per manager; exact duplicate identities are collapsed,
+   but fzpm does not merge different backends/repositories, choose a
+   repository/remote, or compare versions itself. Most previews run the
    manager's own info command (`pacman -Sii`, `<helper> -Siia`,
    `flatpak search`, `apt show`, `dnf info`), so the manager decides what is
-   shown, and the install command lets the manager resolve. Different package
-   managers remain separate.
+   shown; the installed picker and the update view use a cached ref summary
+   for Flatpak, while the available view always runs `flatpak search`. The
+   install command lets the manager resolve. Different package managers remain
+   separate.
 
 ## Requirements
 
@@ -175,9 +179,29 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 
 `--backend` can be repeated or comma separated (`--backend pacman,aur`) and
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
-`paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`).
+`paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
+`list`/`search` output, the full-upgrade table and the `ALL` preview card to
+the selected backends. An explicit name that the cache identifies as belonging
+only to a disabled backend, or that is pinned to a backend that is not
+available, is rejected with an explanation instead of being handed to a
+different manager. A name the cache has never seen is still passed to the
+remaining manager for installs. For unpinned update/remove, when current
+installed evidence exists and does not contain the name, fzpm refuses instead
+of assuming the package is installed. A canonical backend prefix (`apt:name`)
+is an explicit pass-through override for that check. The AUR helper's
+full sysupgrade always includes repository packages, so an AUR-filtered
+`update --all` still updates both, as the `ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:
-`fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`.
+`fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`. Apt
+installed rows are keyed by the dpkg package name; multiarch stanzas that
+differ only by `Architecture` are not represented as separate installed rows.
+Package
+prefixes use the canonical names (`pacman`, `aur`, `flatpak`, `apt`, `dnf`);
+the aliases above are only for `--backend` and `FZPM_BACKENDS`. This keeps apt
+architecture qualifiers such as `rpm:amd64` from being mistaken for a dnf pin.
+To pass an arch-qualified name whose first component is itself a canonical
+backend name, repeat the canonical prefix: `fzpm install apt:flatpak:amd64`
+pins apt and passes `flatpak:amd64` as the package name.
 
 ## User flows
 
@@ -216,9 +240,14 @@ Package names may be prefixed with a backend to disambiguate duplicates:
    first (`pacman -Sy`), so they are still a partial upgrade; `ALL` uses the
    manager's full sysupgrade and does not rebuild the update cache first,
    because the sysupgrade refreshes metadata itself. Output is shown.
-5. Without cached update data, fzpm explains that apt/dnf need administrator
-   privileges to refresh and asks for sudo once (when run interactively).
-6. Declining prints `Update aborted. Nothing was changed.`
+5. Without cached update data for the enabled backends, fzpm explains that
+   apt/dnf need administrator privileges to refresh and asks for sudo once
+   (when run interactively). An empty update view is reported as
+   `No updates available.` only when every enabled backend has a current
+   statistic; if a backend failed, a required privileged metadata refresh was
+   skipped or failed, or the empty snapshot is stale and `--no-refresh` was
+   given, fzpm reports the incomplete cache and exits non-zero instead.
+6. Declining prints `Update declined. Nothing was changed.`
 
 ### Remove
 
@@ -226,7 +255,7 @@ Package names may be prefixed with a backend to disambiguate duplicates:
 2. Installed packages from every backend are listed (pacman, flatpak, …).
 3. Select packages, confirm.
 4. sudo is requested once if needed, then removals run non-interactively.
-5. Declining prints `Removal aborted. Nothing was removed.`
+5. Declining prints `Removal declined. Nothing was removed.`
 
 Pressing `ESC` cancels the picker and prints the corresponding
 `... cancelled.` message.
@@ -242,7 +271,9 @@ Pressing `ESC` cancels the picker and prints the corresponding
   input order; it deliberately avoids `length`, which would rank by the whole
   line and push exact names down. The key stays hidden in the second field and
   resolves the package identity. The cache holds one row per package name (or
-  flatpak app ID). Entries from different package managers remain separate.
+  flatpak app ID for the available view; installed and update Flatpak views
+  keep one row per installed ref so distinct branches remain update/removal
+  targets). Entries from different package managers remain separate.
 - Matching is **package-name only** in both the picker and `fzpm search`.
   `neo` finds names containing it; fzf users can still type `^neo` for a prefix
   match, `'neovim` for an exact name or `neovim$` for a suffix.
@@ -251,19 +282,29 @@ Pressing `ESC` cancels the picker and prints the corresponding
   (`--preview-window=down:50%:wrap`) with a bottom key-hint label, and fzf
   receives **no `--color` option**, so pointer, marker, prompt and list colors
   come from `FZF_DEFAULT_OPTS`/`fzf` config and the terminal theme.
-- The preview is `fzpm __preview <key>` (field 2). It runs the backend's info
-  command and prints the output verbatim: `pacman -Sii <name>` for pacman,
-  `<helper> -Siia <name>` for the AUR, `flatpak search <app>`, `apt show <name>`
-  and `dnf info <name>`. The remove picker uses the installed stanza instead
-  (`pacman -Qi` / `<helper> -Qi`). fzpm does not build or colorize the card.
+- The preview is `fzpm __preview <key>` (field 2). For a package it runs the
+  backend's info command and prints the output verbatim: `pacman -Sii <name>`
+  for pacman, `<helper> -Siia <name>` for the AUR, `flatpak search <app>`,
+  `apt show <name>` and `dnf info <name>`. The remove picker uses the installed
+  stanza instead (`pacman -Qi` / `<helper> -Qi`). Flatpak rows in the installed
+  picker and the update view are the exception: their preview is a cache summary of
+  the application ID, version, origin, installation, branch and full ref,
+  because that is what distinguishes two installed branches/installations. The
+  available view always runs `flatpak search`, even when the app is already
+  installed. The synthetic `ALL` entry is instead a
+  short card built on demand from the same plans the action runs, including the
+  sudo wrapper when one is needed. fzpm does not colorize either view.
 - Cached lines are written to fzf before the network/backends are touched. New
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final
   merged snapshot is written atomically to the cache.
-- The cache is a copy of the backends' package identities and applies no
-  deduplication or repository/version resolution itself. Backends store
+- The cache is a copy of the backends' package identities. Exact duplicate
+  identities are collapsed, but fzpm does not merge different
+  backends/repositories or resolve repository/version itself. Backends store
   `pacman -Slq` names, `paru -Sl` names, flatpak app IDs, `apt list` candidates
-  and dnf's latest rows. The preview asks the manager for its own details.
+  and dnf's latest rows. Most previews ask the manager for its own details;
+  the installed picker and update view show a cached Flatpak ref summary, while
+  the available view always runs `flatpak search`.
 
 Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 `ALT-P` toggle the preview, `ALT-K`/`ALT-J` scroll the preview,
@@ -275,7 +316,7 @@ Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 | --- | --- | --- |
 | pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
 | AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
-| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for the preview | `flatpak install -y --noninteractive [--system|--user]`, `update`, `uninstall` |
+| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for available previews and a cached ref summary for installed/update rows | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` |
 | apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/remove/upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
 | dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` |
 
@@ -294,8 +335,12 @@ Backend details that matter for correctness:
   under fzpm's cache (`CHECKUPDATES_DB`), exactly like CachyOS's package
   installer: exit 0 means updates were listed, exit 2 means the fresh database
   is up to date, and any other status falls back to the local `pacman -Qu`
-  view. If `checkupdates` is not installed, fzpm uses `pacman -Qu` and, on an
-  explicit refresh, offers to run `pacman -Sy` with sudo instead.
+  view. If `checkupdates` is installed but fails, the empty-view error names
+  the failure and recommends fixing `checkupdates` or running the equivalent
+  privileged `pacman -Sy`; repeating `cache refresh` alone is not presented as
+  a guaranteed recovery. If `checkupdates` is not installed, fzpm uses
+  `pacman -Qu` and, on an explicit refresh, offers to run `pacman -Sy` with
+  sudo instead.
   `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
   database with `--dbpath`, so the list, confirmation table and preview agree.
   Update rows take their repository from the sync databases while refreshing,
@@ -320,10 +365,30 @@ Backend details that matter for correctness:
   both pacman and the AUR; the preview shows the source. `fzpm install
   aur:<name>` forces the AUR build with `--aur`. Selected AUR installs and
   updates pass `--refresh` so paru's repository databases are current too.
-- Flatpak stores one row per app ID; it does not choose a remote. The preview
+- Flatpak's selective update view lists application updates only; runtime
+  updates are applied by `update --all` (or `flatpak update`). When the
+  selective view is empty while Flatpak is enabled, fzpm says so instead of
+  implying that no Flatpak updates exist.
+- Flatpak's available view stores one row per app ID. The installed view stores
+  one row per installed ref (origin, installation, branch and arch), and the
+  update view pairs each remote update ref with the installed branch/arch it
+  belongs to, so two installed branches remain distinct update and removal
+  targets. Selective update and removal pass the full `app/arch/branch` ref;
+  install lets Flatpak resolve a bare app ID. A bare app ID that matches more
+  than one cached ref is rejected with guidance to pass the full ref, and an
+  unknown full ref is rejected instead of defaulting to an unknown system
+  scope. Flatpak does not choose a remote; an update ref must belong to the
+  installed origin.
+  The available preview
   uses `flatpak search <app>` to show flatpak's own app/version/remote row, and
-  `flatpak install <app>` lets flatpak resolve. System and user installations
-  remain distinct for removal.
+  `flatpak install <app>` lets flatpak resolve. System, user and named system
+  installations remain distinct; a named installation is addressed with
+  `--installation=<id>` using the id from Flatpak's `system (<id>)` display
+  string, not the display string itself. A full upgrade enumerates every
+  installation, including runtime-only and named ones; if the installed
+  Flatpak ignores `--columns=installation` and its JSON listing cannot identify
+  the installation, fzpm refuses to build a narrowed plan instead of guessing
+  from `--user`/`--system` alone.
 - apt uses `apt list` to obtain the candidate version, so pinning and suite
   priorities are left to apt; the package metadata comes from the parsed
   `Packages` files. Its preview is `apt show <name>`. dnf uses
@@ -332,17 +397,24 @@ Backend details that matter for correctness:
   comparison. dnf/Copr repository selection stays with dnf. Both managers
   refresh their metadata as part of a confirmed action, because the action
   already needs root.
-- The AUR `-Qua` command exits with status 1 when there are no AUR updates; that
-  is treated as "no updates", not as an error.
+- The AUR `-Qua` command exits with status 1 and no stdout when there are no
+  AUR updates. Warnings on stderr are tolerated; an explicit `error:` line (or
+  any other non-zero status) is a failure even when stdout is empty. The same
+  warning-vs-error rule applies to `pacman -Qu`. If the helper cannot list the
+  AUR live and fzpm falls back to paru's local name cache, that fallback is
+  recorded as stale metadata rather than presented as a current
+  listing.
 - Flatpak system installations need root; user installations do not, so sudo is
-  requested only when a selected plan actually needs it.
+  requested only when a selected plan actually needs it. A named non-default
+  installation (`--installation=NAME`) is system-wide and therefore needs root
+  too.
 - Removal uses `pacman -R` (not `-Rns`) so fzpm never removes more than the
   packages you selected. Use pacman directly for cascading removals.
 
 ## Cache
 
 ```
-$XDG_CACHE_HOME/fzpm/v8/
+$XDG_CACHE_HOME/fzpm/v11/
   available/index.tsv        # name<TAB>key lines fed to fzf
   available/records/NNN.tsv  # full records, 128 shards
   available/meta.json        # timestamp, counts, per-backend stats + notes
@@ -351,14 +423,16 @@ $XDG_CACHE_HOME/fzpm/v8/
   pacman-sync/               # checkupdates scratch DB + `fresh` marker + lock
   session-<pid>.tsv          # live entries for previews during a run
   snapshot-<pid>.tsv         # authoritative list for fzf's reload action
-  generation                 # token bumped after a successful action
+  generation                 # action boundary token, bumped before and after a command attempt
 ```
 
-- Index and record files are written atomically (temp file + rename), so a crash
-  never leaves a half-written file behind. Concurrent instances may race on the
-  final snapshot, but each individual file is always complete. `checkupdates`
-  runs are serialized with a cross-process lock, and transient failures are
-  retried briefly, so instances do not fight over the scratch database.
+- Index and record files are written atomically (temp file + rename), a
+  per-mode cross-process lock serializes writers, and `meta.json` records the
+  shard manifest plus index/record digests. A reader therefore either sees a
+  coherent snapshot or rejects it as stale instead of returning a mixed or
+  silently empty list. `checkupdates` runs are serialized with the same kind of
+  lock, and transient failures are retried briefly, so instances do not fight
+  over the scratch database.
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.
@@ -371,32 +445,91 @@ $XDG_CACHE_HOME/fzpm/v8/
   `--listen` + `reload-sync`. An unchanged list is not reloaded, so the query
   and selections are left alone in the common case.
 - The reload snapshot and fzf's `--listen` socket are removed when the picker
-  exits. Leftover snapshot/temp files from a crash are pruned on the next
-  picker launch (there is no background service).
+  exits. Leftover snapshot/session/temp files older than an hour are pruned on
+  a later picker launch (there is no background service).
 - Rootless sources refresh on every rebuild. Root-requiring sources (apt, dnf,
   and pacman when `checkupdates` is unavailable) are left on the system's
-  existing metadata; the cache records `metadata not refreshed (needs sudo)`
-  in that backend's note.
-- If a backend fails, its previous records are preserved instead of being
-  dropped.
+  existing metadata; the cache records
+  `metadata not refreshed (needs sudo or failed)` in that backend's note. A
+  rootless refresh that fails and falls back to local metadata (for example a
+  failed `checkupdates` or the AUR name-cache fallback) is recorded as stale
+  too. An empty update result is not reported as current when a metadata
+  refresh was skipped or failed, because the listing may simply have missed
+  updates.
+- If a backend fails during a refresh, its previous records are preserved
+  instead of being dropped, except when the update snapshot predates a
+  action that attempted a command (a generation change): those outdated update rows are
+  dropped rather than presented as current. An incomplete view caused only by
+  a preserved backend is not a generation change and does not discard the
+  failed backend's rows. The failed backend keeps its error and leaves the
+  cache stale; `cache refresh` warns about it and its JSON summary includes
+  per-mode `stale` (view-aware), `metadata_stale` and `refreshed` maps, while
+  later `list`/`search`/picker runs retry the backend. `modes` and `total` are
+  cache-wide; a filtered refresh does not claim that preserved backends are
+  current. A filtered refresh only rebuilds the selected backends; rows from
+  the others are kept and only the refreshed backends get refreshed
+  statistics. Preserved rows have their own statistic marked `preserved`, so
+  the mode's package count still equals the sum of its backend counts, and a
+  preserved statistic keeps the previous error so the reason is not lost.
+  Re-enabling one of the preserved backends makes the cache stale, so its old
+  rows are rebuilt before they are trusted again. A full-upgrade table still
+  shows known rows from backends that refreshed successfully and warns when
+  the list is incomplete or was invalidated by a later action.
+- A cache whose index, metadata and record shards do not agree (for example
+  after a crash or a deleted shard) is treated as stale and rebuilt. Writers
+  serialize through a per-mode lock and `meta.json` records the shard
+  manifest, so a partial snapshot is never presented as a complete or
+  genuinely empty result. Picker startup validates the index digest and shard
+  manifest without reading every record; each record shard is hash-checked
+  when a preview or explicit name reads it, and list/search and refreshes
+  perform the full check. A same-size record edit can therefore show cached
+  names briefly, but lookups/actions fail closed and the next deep read or
+  refresh rebuilds the snapshot.
 - If no cache exists yet, fzpm builds it once synchronously (including the
   rootless metadata refresh) and then opens the picker.
-- A successful install/update/remove bumps a cache generation. Existing
+- An install/update/remove that attempts at least one command bumps the cache generation before and after execution, even if the command fails; an in-progress marker keeps snapshots written during the action stale. Existing
   snapshots stay on disk so the next picker still opens instantly; they are
   marked stale (`cache info` shows `[stale]`) and are rebuilt by the background
   refresh, then replaced in the picker if the list changed. Non-interactive
   `list`/`search` and explicit package names rebuild a stale cache before
-  answering. `--no-refresh` keeps the stale data and does not touch the
-  package managers.
-- `--no-refresh` uses the cache only. `fzpm cache refresh` builds it explicitly
-  and is the place where fzpm will explain and ask for sudo for root-requiring
-  backends. `list --refresh` and `search --refresh` do the same.
-- Per-backend freshness is recorded as a note in `meta.json` and shown by
-  `cache info`. An empty/missing update cache asks for sudo each time it is
-  rebuilt, because the point of that prompt is to make sure the root-requiring
-  view is current.
-- Cache version is part of the path (`v8`), so format changes never read
-  incompatible files.
+  answering. `--no-refresh` keeps the stale data and does not rebuild the
+  cache. An empty interactive picker view is only a genuine empty
+  result when the cache statistics are current: a stale empty update view, or
+  an empty install/remove view kept stale by `--no-refresh`, reports the stale
+  cache and exits non-zero instead of claiming there is nothing to do.
+- `--no-refresh` never rebuilds the cache. `fzpm cache refresh` builds it
+  explicitly and is the place where fzpm will explain and ask for sudo for
+  root-requiring backends; it rejects `--no-refresh` because an explicit
+  rebuild cannot honour "do not rebuild". `list --refresh` and `search
+  --refresh` do the same, and all explicit refreshes reject `--dry-run`
+  instead of writing a cache during a dry run.
+- Per-backend freshness is recorded as a note in `meta.json`; `cache info`
+  adds `metadata_stale`, `coherent` and `missing` fields (and a
+  `[stale metadata]`, `[incoherent]` or `[missing]` marker) so a non-empty
+  view built from stale metadata is distinguishable from a current one. The
+  interactive update picker and explicit refreshes ask for sudo when the
+  update view is empty or missing; automatic `list`/`search` refreshes only
+  warn.
+- `cache clear` removes fzpm's version directories, including older formats,
+  but only when they carry fzpm's marker or recognizable cache contents. It
+  never deletes unrelated files or arbitrary `vN` directories in a shared
+  `FZPM_CACHE_DIR`. An explicit `--no-refresh` selective update/remove refuses
+  to act on a generation-stale action cache (exit 2); `update --all` refreshes
+  metadata itself instead. A real clear reports `cleared`/`removed` in JSON (human
+  output is `Cache cleared.` on full success). A partial clear reports the
+  removed count and failing paths, exits non-zero, and includes an `error`
+  field in JSON; the dry-run object includes `error: null`. A partial clear
+  records the remaining version-directory names and their device/inode
+  fingerprints in `<cache>/.clear-pending`; the next clear retries only entries
+  that still match, and recognizes legacy name-only entries by their contents. `--dry-run cache clear` reports that it
+  would clear the cache without deleting anything; it does not enumerate old
+  version directories. A real or dry-run clear fails with an
+  in-use error instead of waiting when another fzpm process is refreshing or
+  acting on the same cache. Dry-run validates the root type and lock state; it
+  does not preflight every version directory's removal permissions.
+- Cache version is part of the path (`v11`), so format changes never read
+  incompatible files. `meta.json` also records its version and is rejected if
+  it does not match.
 
 ## Automation
 
@@ -408,27 +541,46 @@ fzpm --yes --json install neovim ripgrep
 fzpm --yes --json update --all
 
 # Update only packages that have updates, but show the commands first
-fzpm --yes --dry-run update
+fzpm --yes --dry-run update --all
 
 # Remove a package and parse the result
 fzpm --yes --json remove foo | jq '.success'
 
 # Query the cache from scripts (search matches package names only)
-fzpm search --json neovim | jq -r '.[] | "\(.backend)\t\(.name)\t\(.version)"'
+fzpm search --json --installed neovim | jq -r '.[] | "\(.backend)\t\(.name)\t\(.version)"'
 fzpm list --updates --json
 fzpm cache info --json
 ```
 
+Available rows may have an empty `version` because the cache stores the
+manager's package list, not a resolved candidate for every name; installed and
+update rows carry the version the manager reported.
+
 - Without `--yes`, a non-interactive session refuses to make changes and exits
   with code 2 instead of hanging on a prompt.
-- `--json` writes exactly one JSON object (or array for `list`/`search`) to
-  stdout; all human output, including package-manager output, goes to stderr.
-- `--dry-run` never prompts, never authenticates with sudo, and never executes an
-  install/update/remove command. Privileged metadata refresh commands are printed
-  instead of run.
-- Exit codes: `0` success (also a declined prompt or nothing to do), `1` a
-  backend command failed or `search` found nothing, `2` usage error or
-  confirmation required without a terminal, `130` the picker was cancelled.
+- `--json` writes exactly one JSON object (or array for `list`/`search`/
+  `cache info`) to stdout; all human output, including package-manager output,
+  goes to stderr.
+  `--help` remains human text; `--version --json` emits `{"version": ...}`.
+  A `--json` token after the `--` separator is a positional argument, not the
+  flag. Clap-level errors emit one clean JSON object without the usage dump or
+  the hidden preview command.
+- `--dry-run` never prompts, never authenticates with sudo, never executes an
+  install/update/remove command, never runs a cache refresh, and never deletes
+  a cache. `cache clear` reports that nothing was deleted, and explicit
+  refreshes reject the contradictory combination rather than printing
+  privileged commands they will not run. Planned commands in a dry-run JSON
+  result carry `planned: true` and `success: false`.
+- Exit codes: `0` success (also a declined prompt, a genuinely empty fresh
+  view, or nothing to do), `1` a backend command failed during an action, a
+  `cache refresh` where every enabled backend failed, or `search` found
+  nothing, `2` usage error or confirmation required without a terminal, `130`
+  the picker was cancelled. An empty stale/incomplete view exits 1 normally,
+  or 2 when `--no-refresh` leaves no usable cache. A `cache refresh` that
+  writes a partial cache (at least one backend succeeded) exits 0; its warning
+  and JSON `stale`/`metadata_stale` maps identify the modes that need a retry
+  (per-backend reasons appear in `cache info`). A declined action is
+  `success: true` with `accepted: false` in JSON.
 
 Example JSON result:
 
@@ -448,7 +600,7 @@ Example JSON result:
       "scope": "",
       "status": "available",
       "installed_version": null,
-      "key": "pacman:extra::neovim"
+      "key": "pacman:::neovim"
     }
   ],
   "commands": [
@@ -457,20 +609,30 @@ Example JSON result:
       "label": "pacman — refresh package databases",
       "command": "sudo -- pacman -Sy",
       "success": true,
-      "exit_code": 0
+      "planned": false,
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
     },
     {
       "backend": "pacman",
       "label": "pacman — install 1 package",
       "command": "sudo -- pacman -S --needed --noconfirm -- neovim",
       "success": true,
-      "exit_code": 0
+      "planned": false,
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
     }
   ],
   "message": null,
   "exit_code": 0
 }
 ```
+
+Executed command objects carry `stdout`/`stderr` (empty when the manager was
+silent). Planned dry-run command objects have `planned: true`,
+`success: false`, and omit those output fields.
 
 ## sudo
 
@@ -499,7 +661,7 @@ and the sudo prefix.
 | Variable | Purpose |
 | --- | --- |
 | `FZPM_CACHE_DIR` | Override the cache directory (default `$XDG_CACHE_HOME/fzpm` or `~/.cache/fzpm`) |
-| `FZPM_BACKENDS` | Comma-separated backends to enable (`pacman,aur,flatpak,apt,dnf`) |
+| `FZPM_BACKENDS` | Comma-separated backends to enable (`pacman,aur,flatpak,apt,dnf`); unknown names are a usage error, like `--backend` |
 | `FZPM_PACMAN_CONF` | pacman configuration used for the default `DBPath` when `FZPM_DB_PATH` is unset (default `/etc/pacman.conf`) |
 | `FZPM_DB_PATH` | pacman database root (default `DBPath` from the active `pacman.conf`, else `/var/lib/pacman`) |
 | `FZPM_PACMAN_CMD` | pacman executable (default `pacman`) |
@@ -553,7 +715,7 @@ src/
   sudo.rs        shared sudo authentication policy
   cancel.rs      cancellable refresh scopes and killable process groups
   picker.rs      fzf launch, live streaming writer, selection table
-  preview.rs     raw package-manager stanza preview
+  preview.rs     package-manager stanza preview and update ALL plan card
   cache.rs       atomic cache index/record store, session index, lookups
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/
@@ -577,6 +739,7 @@ tests/
   packaging.sh   builds each package in its native container (Flatpak runs sandboxed)
   packaging/     per-target container build script
   podman/        real Arch, Debian, Ubuntu and Fedora container tests
+  visual/        interactive picker layout/UX tests in distro containers
 fuzz/
   fuzz_targets/  one libFuzzer harness per input format
   corpus/        committed seed corpus
@@ -594,20 +757,22 @@ output — is backend-agnostic.
 ## Testing
 
 ```sh
-tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman/packaging in parallel
+tests/suite.sh                 # fmt + clippy + tests, then coverage/fuzz/podman/visual/packaging in parallel
 cargo test --locked --all-targets # unit + end-to-end + fuzz regressions
 tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
+tests/visual/run.sh            # visual UX matrix (needs cargo + x86_64-unknown-linux-gnu target + podman + network)
 tests/packaging.sh             # build/install native packages, build/run Flatpak (needs podman + network)
 ```
 
 `tests/suite.sh` runs the heavy layers concurrently because coverage, fuzzing,
-the Podman matrix and packaging use separate build trees; it prints a per-layer
-summary and logs to `target/suite-logs/`. Set `FZPM_SUITE_PARALLEL=0` to
-serialize them. `tests/fuzz.sh`, `tests/podman/run.sh` and
-`tests/packaging.sh` also run their targets concurrently and accept
-`FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` / `FZPM_PACKAGING_JOBS` caps.
+the Podman matrix, the visual UX matrix and packaging use separate build trees;
+it prints a per-layer summary and logs to `target/suite-logs/`. Set
+`FZPM_SUITE_PARALLEL=0` to serialize them. `tests/fuzz.sh`,
+`tests/podman/run.sh`, `tests/visual/run.sh` and `tests/packaging.sh` also run
+their targets concurrently and accept `FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` /
+`FZPM_VISUAL_JOBS` / `FZPM_PACKAGING_JOBS` caps.
 
 See `tests/README.md` for the full matrix and prerequisites. The fixture-based
 suite uses temporary pacman databases (gzip, zstd and plain tar archives), fake
@@ -624,6 +789,9 @@ The complete suite also includes:
 - a Podman matrix that runs the same statically linked binary on Arch Linux
   (pacman), Debian and Ubuntu (apt), and Fedora (dnf5), including real install
   and removal followed by `pacman -Q` / `dpkg -s` / `rpm -q` checks;
+- a visual UX matrix that drives the real picker through tmux on Arch, Debian
+  sid, Ubuntu 26.10 and Fedora and captures the layout, preview, inherited
+  colors, search, confirmation, cancellation and `ALL` card;
 - a packaging layer that builds and installs the native Arch, AUR `fzpm-git`,
   Debian/Ubuntu and Fedora packages in containers, and builds and runs the
   Flatpak in its sandbox;
@@ -644,7 +812,7 @@ Covered end to end:
   `apt-get update`, `dnf --refresh`), while `update --all` runs the full
   manager sysupgrade even when the cache is empty and does not pre-refresh the
   update cache;
-- a successful action marks the cache stale; `list`/`search` rebuild stale
+- an action that attempts at least one command marks the cache stale before and after execution; `list`/`search` rebuild stale
   caches, `--no-refresh` keeps them, and `cache info` reports `stale`;
 - the picker asks fzf to reload only when the fresh snapshot drops entries
   (`--listen` + `reload-sync`); an unchanged list is not reloaded;
@@ -659,7 +827,9 @@ Covered end to end:
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;
 - the apt and dnf backends use their native candidate/update queries;
-- install dry-run does not execute anything;
+- install dry-run does not execute the install, refresh the cache, or delete
+  the cache; read-only manager detail queries and picker scratch files may
+  still run;
 - install executes `pacman -Sy` and then
   `pacman -S --needed --noconfirm -- <pkg>`;
 - accepting with `y` in a pty runs the install;

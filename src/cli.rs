@@ -19,7 +19,7 @@ fzpm update                        pick from packages that have updates\n  \
 fzpm update --all -y               update everything non-interactively\n  \
 fzpm remove                        pick installed packages and remove them\n  \
 fzpm search --json neovim          machine-readable search of the cache\n  \
-fzpm cache refresh                 refresh every backend cache\n  \
+fzpm cache refresh                 refresh the enabled backend cache\n  \
 fzpm list --updates --json         list cached updates as JSON\n\n\
 CACHE:\n  \
 The cache lives in $XDG_CACHE_HOME/fzpm (or ~/.cache/fzpm). Interactive runs show the \
@@ -40,7 +40,7 @@ pub struct Cli {
     #[arg(short = 'y', long, global = true)]
     pub yes: bool,
 
-    /// Show the commands that would run without executing anything.
+    /// Show the planned commands without executing a package action, cache refresh or cache deletion.
     #[arg(long, global = true)]
     pub dry_run: bool,
 
@@ -160,7 +160,7 @@ pub enum CacheCmd {
     },
     /// Show cache location, age and per-backend statistics.
     Info,
-    /// Delete the cache directory.
+    /// Delete cached data for every cache version.
     Clear,
     /// Print the cache directory.
     Path,

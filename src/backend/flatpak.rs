@@ -53,15 +53,91 @@ impl Flatpak {
     }
 
     fn installed_apps(&self) -> std::result::Result<Vec<InstalledApp>, String> {
-        let output = super::run_text(
+        if let Ok(json) = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &["list", "--app", "--json"],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) && !json.trim().is_empty()
+            && let Ok(apps) = parse_installed_apps_json(&json)
+        {
+            return Ok(apps);
+        }
+        let output = super::run_text_env(
             &self.cfg.flatpak_cmd,
             &[
                 "list",
                 "--app",
                 "--columns=application,name,version,origin,installation,branch,arch",
             ],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
         )?;
-        Ok(parse_installed_apps(&output))
+        if unexpected_header(&output, INSTALLED_COLUMNS) {
+            return Err(format!(
+                "{} list --app did not honor --columns and its JSON listing was unavailable; cannot read installed applications",
+                self.cfg.flatpak_cmd
+            ));
+        }
+        let apps = parse_installed_apps(&output);
+        if apps.len() != data_line_count(&output, INSTALLED_COLUMNS)
+            || apps.iter().any(|app| {
+                !plausible_application(&app.application)
+                    || app.installation.is_empty()
+                    || app.branch.is_empty()
+                    || !plausible_arch(&app.arch)
+            })
+        {
+            return Err(format!(
+                "{} list --app returned rows that do not match the requested columns; cannot read installed applications",
+                self.cfg.flatpak_cmd
+            ));
+        }
+        Ok(apps)
+    }
+
+    /// Every installation that has an installed ref, including runtimes.
+    ///
+    /// A full `flatpak update` also updates runtimes, so deriving the scopes
+    /// from applications alone can skip an installation that only contains
+    /// runtimes. A failed `flatpak list` is propagated: silently falling back
+    /// after an operational failure would produce a plan that claims to cover
+    /// every installation while skipping some. When the command succeeds but
+    /// ignores the single-column request, ask for JSON so the installation is
+    /// identified by field name rather than a version-dependent column order;
+    /// refuse to guess if even that cannot identify the scope.
+    fn installed_scopes(&self) -> std::result::Result<Vec<String>, String> {
+        // Prefer JSON: it identifies the installation by field name and is not
+        // affected by a data-dependent text layout. Force a stable locale so
+        // the field names themselves are not localized.
+        if let Ok(json) = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &["list", "--json"],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) && !json.trim().is_empty()
+            && let Ok(Some(scopes)) = installation_scopes_from_json(&json)
+        {
+            return Ok(scopes);
+        }
+
+        let output = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &["list", "--columns=installation"],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )?;
+        if output.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let scopes = single_column_scopes(&output);
+        if single_column_output_is_clean(&output) {
+            return Ok(scopes);
+        }
+
+        // The text layout is not understood and the JSON listing did not
+        // identify the installation. Probing only --user/--system would
+        // silently skip named installations, so fail closed.
+        Err(format!(
+            "{} list --columns=installation was ignored and its JSON listing does not identify the installation; cannot determine every installed scope (including named installations)",
+            self.cfg.flatpak_cmd
+        ))
     }
 
     fn available_refs(&self, updates_only: bool) -> std::result::Result<Vec<AvailableRef>, String> {
@@ -73,8 +149,41 @@ impl Flatpak {
         if updates_only {
             args.push("--updates");
         }
-        let output = super::run_text(&self.cfg.flatpak_cmd, &args)?;
-        Ok(parse_available_refs(&output))
+        let mut json_args = vec!["remote-ls", "--app", "--json"];
+        if updates_only {
+            json_args.push("--updates");
+        }
+        if let Ok(json) = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &json_args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) && !json.trim().is_empty()
+            && let Ok(refs) = parse_available_refs_json(&json)
+        {
+            return Ok(refs);
+        }
+        let output = super::run_text_env(
+            &self.cfg.flatpak_cmd,
+            &args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )?;
+        let columns = "application,name,version,origin,branch,arch";
+        if unexpected_header(&output, columns) {
+            return Err(format!(
+                "{} remote-ls did not honor --columns and its JSON listing was unavailable; cannot read available applications",
+                self.cfg.flatpak_cmd
+            ));
+        }
+        let refs = parse_available_refs(&output);
+        if refs.len() != data_line_count(&output, AVAILABLE_COLUMNS)
+            || refs.iter().any(|reference| !looks_like_ref(reference))
+        {
+            return Err(format!(
+                "{} remote-ls returned rows that do not match the requested columns; cannot read available applications",
+                self.cfg.flatpak_cmd
+            ));
+        }
+        Ok(refs)
     }
 
     fn installed_by_app(&self) -> std::result::Result<HashMap<String, Vec<InstalledApp>>, String> {
@@ -157,13 +266,21 @@ impl Flatpak {
         let installed = self.installed_by_app()?;
         let mut packages = Vec::new();
         for (application, references) in self.refs_by_app(true)? {
-            let Some(reference) = references.first() else {
-                continue;
-            };
             let Some(apps) = installed.get(&application) else {
                 continue;
             };
             for app in apps {
+                // A remote update ref belongs to one installed branch/arch.
+                // Pairing every installed branch with the first remote ref
+                // would invent phantom updates and duplicate cache keys.
+                let Some(reference) = references.iter().find(|reference| {
+                    reference.branch == app.branch
+                        && (reference.arch.is_empty() || reference.arch == app.arch)
+                        && !reference.origin.is_empty()
+                        && reference.origin == app.origin
+                }) else {
+                    continue;
+                };
                 let from = app.version_or_branch();
                 let mut pkg = make_package(
                     reference,
@@ -173,12 +290,10 @@ impl Flatpak {
                 );
                 pkg.key = format!(
                     "flatpak:{}:{}:{}:{}:{}",
-                    reference.origin,
-                    app.installation,
-                    reference.application,
-                    reference.branch,
-                    reference.arch
+                    app.origin, app.installation, app.application, app.branch, app.arch
                 );
+                pkg.repo = app.origin.clone();
+                pkg.arch = app.arch.clone();
                 pkg.installed_version = Some(from);
                 packages.push(pkg);
             }
@@ -192,12 +307,76 @@ impl Flatpak {
     }
 }
 
+const INSTALLED_COLUMNS: &str = "application,name,version,origin,installation,branch,arch";
+const AVAILABLE_COLUMNS: &str = "application,name,version,origin,branch,arch";
+
+/// Whether the first line is a header whose field order differs from the one we
+/// requested. A compatibility implementation that ignores `--columns` would
+/// otherwise shift every value into the wrong field.
+fn normalize_header_field(field: &str) -> String {
+    let field = field.trim().to_ascii_lowercase();
+    if field == "application id" {
+        "application".to_string()
+    } else {
+        field
+    }
+}
+
+fn unexpected_header(output: &str, expected: &str) -> bool {
+    let Some(line) = output.lines().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let lower: Vec<String> = line.split('\t').map(normalize_header_field).collect();
+    let known = [
+        "application",
+        "application id",
+        "name",
+        "version",
+        "origin",
+        "installation",
+        "branch",
+        "arch",
+    ];
+    if lower
+        .iter()
+        .filter(|field| known.contains(&field.as_str()))
+        .count()
+        < 2
+    {
+        return false;
+    }
+    lower.join(",") != expected
+}
+
+fn expected_header(fields: &[&str], expected: &str) -> bool {
+    fields
+        .iter()
+        .map(|field| normalize_header_field(field))
+        .collect::<Vec<_>>()
+        .join(",")
+        == expected
+}
+
+/// Number of non-empty lines that are data rather than the expected header.
+fn data_line_count(output: &str, expected: &str) -> usize {
+    output
+        .lines()
+        .filter(|line| {
+            if line.trim().is_empty() {
+                return false;
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            !expected_header(&fields, expected)
+        })
+        .count()
+}
+
 /// Parse `flatpak list --app --columns=...` output.
 pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
     let mut apps = Vec::new();
     for line in output.lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() < 7 || f[0].is_empty() {
+        if f.len() < 7 || f[0].is_empty() || expected_header(&f, INSTALLED_COLUMNS) {
             continue;
         }
         apps.push(InstalledApp {
@@ -205,11 +384,7 @@ pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
             name: f[1].to_string(),
             version: f[2].to_string(),
             origin: f[3].to_string(),
-            installation: if f[4].is_empty() {
-                "system".to_string()
-            } else {
-                f[4].to_string()
-            },
+            installation: f[4].to_string(),
             branch: f[5].to_string(),
             arch: f[6].to_string(),
         });
@@ -217,12 +392,151 @@ pub fn parse_installed_apps(output: &str) -> Vec<InstalledApp> {
     apps
 }
 
+pub fn parse_installed_apps_json(output: &str) -> std::result::Result<Vec<InstalledApp>, String> {
+    let value: serde_json::Value = serde_json::from_str(output)
+        .map_err(|err| format!("flatpak list --json returned invalid JSON: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "flatpak list --json did not return an array".to_string())?;
+    let field = |row: &serde_json::Value, names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| row.get(*name).and_then(serde_json::Value::as_str))
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut apps = Vec::new();
+    for row in rows {
+        let application = field(row, &["application", "application_id"]);
+        if !plausible_application(&application) {
+            return Err(
+                "flatpak list --json did not identify a plausible application id; cannot read installed applications"
+                    .to_string(),
+            );
+        }
+        let installation = field(row, &["installation", "installation_id"]);
+        let branch = field(row, &["branch"]);
+        let arch = field(row, &["arch"]);
+        if installation.is_empty() || branch.is_empty() || !plausible_arch(&arch) {
+            return Err(
+                "flatpak list --json did not identify the installed ref (installation/branch/arch); cannot read installed applications"
+                    .to_string(),
+            );
+        }
+        apps.push(InstalledApp {
+            application,
+            name: field(row, &["name"]),
+            version: field(row, &["version"]),
+            origin: field(row, &["origin"]),
+            installation,
+            branch,
+            arch,
+        });
+    }
+    Ok(apps)
+}
+
+/// Unique scopes from a clean single-column `flatpak list` response.
+fn single_column_scopes(output: &str) -> Vec<String> {
+    let mut scopes = Vec::new();
+    for line in output.lines() {
+        let scope = line.trim();
+        // A single-column response contains installation names only. Flatpak
+        // prints a non-default system installation as `system (<id>)`; that
+        // display string is valid here even though it contains a space. Any
+        // other whitespace-separated line is a full compatibility row, so let
+        // the JSON fallback identify the scope by field name instead.
+        let single_column = !scope.chars().any(char::is_whitespace) || is_system_display(scope);
+        if !scope.is_empty()
+            && single_column
+            && !scope.eq_ignore_ascii_case("installation")
+            && !scopes.iter().any(|known| known == scope)
+        {
+            scopes.push(scope.to_string());
+        }
+    }
+    scopes
+}
+
+/// Whether every non-empty line is either a header or one recognizable
+/// single-column installation name. A line such as `named install` means the
+/// response is a different layout, so returning the scopes parsed so far would
+/// silently drop a named installation.
+fn single_column_output_is_clean(output: &str) -> bool {
+    output.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty()
+            || line.eq_ignore_ascii_case("installation")
+            || !line.chars().any(char::is_whitespace)
+            || is_system_display(line)
+    })
+}
+
+fn plausible_application(value: &str) -> bool {
+    value.contains('.') && !value.chars().any(char::is_whitespace)
+}
+
+/// Whether `scope` is Flatpak's display name for a non-default system
+/// installation (`system (<id>)`).
+fn is_system_display(scope: &str) -> bool {
+    scope
+        .strip_prefix("system (")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+/// The installation identifier accepted by `flatpak --installation=NAME`.
+fn installation_id(scope: &str) -> &str {
+    scope
+        .strip_prefix("system (")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(scope)
+}
+
+/// Installation scopes from `flatpak list --json`.
+///
+/// `None` means the JSON rows exist but do not name an installation, as with a
+/// scoped `flatpak list --user`. Callers then check the explicit scopes rather
+/// than guessing from a text column.
+pub fn installation_scopes_from_json(
+    output: &str,
+) -> std::result::Result<Option<Vec<String>>, String> {
+    let value: serde_json::Value = serde_json::from_str(output)
+        .map_err(|err| format!("flatpak list --json returned invalid JSON: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "flatpak list --json did not return an array".to_string())?;
+    if rows.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut scopes = Vec::new();
+    let mut missing = false;
+    for row in rows {
+        match row
+            .get("installation")
+            .or_else(|| row.get("installation_id"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(scope) if !scope.trim().is_empty() => {
+                let scope = scope.trim();
+                if !scopes.iter().any(|known| known == scope) {
+                    scopes.push(scope.to_string());
+                }
+            }
+            _ => missing = true,
+        }
+    }
+    if missing { Ok(None) } else { Ok(Some(scopes)) }
+}
+
 /// Parse `flatpak remote-ls --app --columns=...` output.
 pub fn parse_available_refs(output: &str) -> Vec<AvailableRef> {
     let mut refs = Vec::new();
     for line in output.lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() < 6 || f[0].is_empty() {
+        if f.len() < 6 || f[0].is_empty() || expected_header(&f, AVAILABLE_COLUMNS) {
             continue;
         }
         refs.push(AvailableRef {
@@ -235,6 +549,75 @@ pub fn parse_available_refs(output: &str) -> Vec<AvailableRef> {
         });
     }
     refs
+}
+
+fn looks_like_ref(reference: &AvailableRef) -> bool {
+    plausible_application(&reference.application)
+        && !reference.origin.is_empty()
+        && !reference.branch.is_empty()
+        && plausible_arch(&reference.arch)
+}
+
+/// Flatpak ships on many architectures and new ones appear over time, so
+/// validate the shape (no whitespace/header, usually containing a digit)
+/// rather than a fixed allowlist. The default text layout puts the origin in
+/// the architecture position, and origins like `flathub` fail this check.
+fn plausible_arch(arch: &str) -> bool {
+    !arch.is_empty()
+        && (arch == "arm" || arch.chars().any(|ch| ch.is_ascii_digit()))
+        && !arch.chars().any(char::is_whitespace)
+        && !matches!(
+            arch.to_ascii_lowercase().as_str(),
+            "application"
+                | "application id"
+                | "name"
+                | "version"
+                | "origin"
+                | "installation"
+                | "branch"
+                | "arch"
+        )
+}
+
+pub fn parse_available_refs_json(output: &str) -> std::result::Result<Vec<AvailableRef>, String> {
+    let value: serde_json::Value = serde_json::from_str(output)
+        .map_err(|err| format!("flatpak remote-ls --json returned invalid JSON: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "flatpak remote-ls --json did not return an array".to_string())?;
+    let field = |row: &serde_json::Value, names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| row.get(*name).and_then(serde_json::Value::as_str))
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut refs = Vec::new();
+    for row in rows {
+        let application = field(row, &["application", "application_id"]);
+        let origin = field(row, &["origin"]);
+        let branch = field(row, &["branch"]);
+        let arch = field(row, &["arch"]);
+        if !plausible_application(&application)
+            || origin.is_empty()
+            || branch.is_empty()
+            || !plausible_arch(&arch)
+        {
+            return Err(
+                "flatpak remote-ls --json did not identify a plausible ref (application/origin/branch/arch); cannot read available applications"
+                    .to_string(),
+            );
+        }
+        refs.push(AvailableRef {
+            application,
+            name: field(row, &["name"]),
+            version: field(row, &["version"]),
+            origin,
+            branch,
+            arch,
+        });
+    }
+    Ok(refs)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,23 +688,29 @@ impl Backend for Flatpak {
         all: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let cmd = self.cfg.flatpak_cmd.clone();
-        // Group by installation scope. A full update with no cached rows still
-        // has to update every installed scope, so ask flatpak which
-        // installations exist instead of silently doing nothing.
+        // Group by installation scope. A full upgrade always asks flatpak
+        // which installations exist: deriving the scopes from whatever rows
+        // happened to be cached makes the plan depend on refresh timing and
+        // can skip a scope that has new metadata or only runtimes. Enumeration
+        // failures are propagated instead of silently narrowing the plan.
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if packages.is_empty() {
-            if !(action == Action::Update && all) {
-                return Ok(Vec::new());
+        if action == Action::Update && all {
+            for scope in self.installed_scopes()? {
+                groups.entry(scope).or_default();
             }
-            for app in self.installed_apps().unwrap_or_default() {
-                groups.entry(app.installation).or_default();
-            }
+        } else if packages.is_empty() {
+            return Ok(Vec::new());
         } else {
             for pkg in packages {
+                let scope = if action == Action::Install {
+                    pkg.scope.clone()
+                } else {
+                    scope_of(pkg).to_string()
+                };
                 groups
-                    .entry(scope_of(pkg).to_string())
+                    .entry(scope)
                     .or_default()
-                    .push(pkg.name.clone());
+                    .push(flatpak_target(pkg, action));
             }
         }
 
@@ -329,10 +718,25 @@ impl Backend for Flatpak {
         for (scope, mut names) in groups {
             names.sort();
             names.dedup();
-            let scope_flag = if scope == "user" {
-                "--user"
+            let installation = installation_id(&scope);
+            let scope_flag = if installation.is_empty() {
+                // An available row does not identify an installation. Let
+                // Flatpak choose its configured default rather than inventing
+                // a system scope.
+                String::new()
+            } else if installation == "user" {
+                "--user".to_string()
+            } else if installation == "system" {
+                "--system".to_string()
             } else {
-                "--system"
+                // `--installation=NAME` takes the installation id, not the
+                // `system (<id>)` display string from `flatpak list`.
+                format!("--installation={installation}")
+            };
+            let scope_label = if scope.is_empty() {
+                "default installation".to_string()
+            } else {
+                scope.clone()
             };
             let (label, argv) = match action {
                 Action::Install => {
@@ -340,7 +744,7 @@ impl Backend for Flatpak {
                     // only when it is followed by refs.
                     let origins: HashSet<&str> = packages
                         .iter()
-                        .filter(|pkg| scope_of(pkg) == scope)
+                        .filter(|pkg| pkg.scope == scope && !pkg.scope.is_empty())
                         .map(|pkg| pkg.repo.as_str())
                         .collect();
                     let mut argv = vec![
@@ -348,7 +752,7 @@ impl Backend for Flatpak {
                         "install".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ];
                     if origins.len() == 1
                         && let Some(origin) = origins.iter().next()
@@ -359,20 +763,20 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — install {} ({scope})",
+                            "flatpak — install {} ({scope_label})",
                             count_label(names.len(), "app", "apps")
                         ),
                         argv,
                     )
                 }
                 Action::Update if all => (
-                    format!("flatpak — update all applications ({scope})"),
+                    format!("flatpak — update all applications and runtimes ({scope_label})"),
                     vec![
                         cmd.clone(),
                         "update".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ],
                 ),
                 Action::Update => {
@@ -381,12 +785,12 @@ impl Backend for Flatpak {
                         "update".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ];
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — update {} ({scope})",
+                            "flatpak — update {} ({scope_label})",
                             count_label(names.len(), "app", "apps")
                         ),
                         argv,
@@ -398,20 +802,25 @@ impl Backend for Flatpak {
                         "uninstall".into(),
                         "-y".into(),
                         "--noninteractive".into(),
-                        scope_flag.into(),
+                        scope_flag.clone(),
                     ];
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — remove {} ({scope})",
+                            "flatpak — remove {} ({scope_label})",
                             count_label(names.len(), "app", "apps")
                         ),
                         argv,
                     )
                 }
             };
+            let mut argv = argv;
+            argv.retain(|arg| !arg.is_empty());
             let mut plan = Plan::new(BackendId::Flatpak, label, argv);
-            if scope != "user" {
+            // Flatpak only has one user installation; every known non-user
+            // scope, including a named non-default installation, is
+            // system-wide. An unknown install scope is left to Flatpak.
+            if !scope.is_empty() && scope != "user" {
                 plan = plan.requiring_root();
             }
             plans.push(plan);
@@ -425,5 +834,176 @@ fn scope_of(pkg: &Package) -> &str {
         "system"
     } else {
         &pkg.scope
+    }
+}
+
+fn branch_of(pkg: &Package) -> &str {
+    pkg.extra
+        .iter()
+        .find(|(key, _)| key == "Branch")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("")
+}
+
+/// What to pass to Flatpak for this row. Install resolves a bare app ID;
+/// selective update/remove must name the installed ref so two branches of the
+/// same application remain distinct targets.
+fn flatpak_target(pkg: &Package, action: Action) -> String {
+    if action == Action::Install {
+        return pkg.name.clone();
+    }
+    let branch = branch_of(pkg);
+    if branch.is_empty() || pkg.arch.is_empty() {
+        pkg.name.clone()
+    } else {
+        format!("{}/{}/{}", pkg.name, pkg.arch, branch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_column_scopes_ignore_headers_and_duplicates() {
+        assert_eq!(
+            single_column_scopes("installation\nsystem\nuser\nuser\n"),
+            vec!["system".to_string(), "user".to_string()]
+        );
+        assert!(single_column_scopes("system\torg.example.App\n").is_empty());
+        assert!(
+            single_column_scopes("System org.example.App 1.0 stable flathub system\n").is_empty()
+        );
+        assert_eq!(
+            single_column_scopes("custom-installation\n"),
+            vec!["custom-installation".to_string()]
+        );
+        assert_eq!(
+            single_column_scopes("system\nsystem (custom)\n"),
+            vec!["system".to_string(), "system (custom)".to_string()]
+        );
+        assert_eq!(installation_id("system (custom)"), "custom");
+        assert_eq!(installation_id("system"), "system");
+        assert_eq!(installation_id("custom"), "custom");
+    }
+
+    #[test]
+    fn json_scopes_follow_field_names_not_column_positions() {
+        let both = r#"[
+            {"name":"Example","application_id":"org.example.App","branch":"stable","arch":"x86_64","origin":"flathub","installation":"system"},
+            {"name":"Platform","application_id":"org.freedesktop.Platform","branch":"stable","arch":"x86_64","origin":"flathub","installation":"user"}
+        ]"#;
+        assert_eq!(
+            installation_scopes_from_json(both).unwrap(),
+            Some(vec!["system".to_string(), "user".to_string()])
+        );
+
+        // A scoped listing omits the installation field entirely.
+        let scoped =
+            r#"[{"name":"Mesa","application_id":"org.freedesktop.Platform","branch":"25.08"}]"#;
+        assert_eq!(installation_scopes_from_json(scoped).unwrap(), None);
+        assert_eq!(
+            installation_scopes_from_json("[]").unwrap(),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn partial_single_column_scope_output_is_not_accepted() {
+        assert!(single_column_output_is_clean(
+            "installation\nsystem\nsystem (custom)\n"
+        ));
+        assert!(!single_column_output_is_clean("system\nnamed install\n"));
+    }
+
+    #[test]
+    fn text_headers_are_skipped_and_reordered_headers_are_detected() {
+        let expected = "Application\tName\tVersion\tOrigin\tInstallation\tBranch\tArch\norg.example.App\tExample\t1.0\tflathub\tsystem\tstable\tx86_64\n";
+        let apps = parse_installed_apps(expected);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].application, "org.example.App");
+
+        let reordered = "Name\tApplication ID\tVersion\tBranch\tArch\tOrigin\tInstallation\n";
+        assert!(unexpected_header(reordered, INSTALLED_COLUMNS));
+        assert!(!unexpected_header(expected, INSTALLED_COLUMNS));
+        let origin_named_app = "org.example.App\tOrigin\t1.0\tflathub\tsystem\tstable\tx86_64\n";
+        assert!(!unexpected_header(origin_named_app, INSTALLED_COLUMNS));
+        let canonical = "Application ID\tName\tVersion\tOrigin\tInstallation\tBranch\tArch\n";
+        assert!(!unexpected_header(canonical, INSTALLED_COLUMNS));
+        assert_eq!(data_line_count(canonical, INSTALLED_COLUMNS), 0);
+
+        let json = r#"[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]"#;
+        let apps = parse_installed_apps_json(json).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].installation, "user");
+    }
+
+    #[test]
+    fn available_json_uses_field_names() {
+        let json = r#"[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","branch":"stable","arch":"x86_64"}]"#;
+        let refs = parse_available_refs_json(json).unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].application, "org.example.App");
+        assert_eq!(refs[0].origin, "flathub");
+    }
+
+    #[test]
+    fn json_rejects_implausible_application_ids() {
+        let installed = r#"[{"application_id":"--all","installation":"user","branch":"stable","arch":"x86_64"}]"#;
+        assert!(parse_installed_apps_json(installed).is_err());
+        let available =
+            r#"[{"application_id":"--all","origin":"flathub","branch":"stable","arch":"x86_64"}]"#;
+        assert!(parse_available_refs_json(available).is_err());
+    }
+
+    #[test]
+    fn unknown_json_schemas_are_not_an_empty_list() {
+        let unknown = r#"[{"name":"Example","branch":"stable"}]"#;
+        assert!(parse_installed_apps_json(unknown).is_err());
+        assert!(parse_available_refs_json(unknown).is_err());
+        assert!(parse_installed_apps_json("[]").unwrap().is_empty());
+        assert!(parse_available_refs_json("[]").unwrap().is_empty());
+    }
+
+    #[test]
+    fn header_only_text_is_an_empty_list() {
+        assert_eq!(
+            data_line_count(
+                "Application\tName\tVersion\tOrigin\tInstallation\tBranch\tArch\n",
+                INSTALLED_COLUMNS
+            ),
+            0
+        );
+        assert_eq!(
+            data_line_count(
+                "Application\tName\tVersion\tOrigin\tBranch\tArch\n",
+                AVAILABLE_COLUMNS
+            ),
+            0
+        );
+        assert_eq!(
+            data_line_count(
+                "org.example.App\tExample\t1.0\tflathub\tuser\tstable\tx86_64\n",
+                INSTALLED_COLUMNS
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn architecture_validation_is_shape_based() {
+        assert!(plausible_arch("x86_64"));
+        assert!(plausible_arch("ppc64el"));
+        assert!(plausible_arch("s390x"));
+        assert!(plausible_arch("loong64"));
+        assert!(plausible_arch("arm"));
+        assert!(!plausible_arch("flathub"));
+        assert!(!plausible_arch("stable"));
+    }
+
+    #[test]
+    fn json_scopes_reject_malformed_output() {
+        assert!(installation_scopes_from_json("not json").is_err());
+        assert!(installation_scopes_from_json("{}").is_err());
     }
 }

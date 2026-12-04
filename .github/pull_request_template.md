@@ -25,7 +25,7 @@ Reviewer and link to the review:
 > Replace this line with `@reviewer — <review link>`
 
 - [ ] An independent reviewer is recorded above (a human or an AI agent, not the author)
-- [ ] The relevant sections of `README.md`, `tests/README.md`, `tests/podman/README.md` and `packaging/README.md` are updated when commands, prerequisites or behavior change
+- [ ] The relevant sections of `README.md`, `tests/README.md`, `tests/podman/README.md`, `tests/visual/README.md` and `packaging/README.md` are updated when commands, prerequisites or behavior change
 - [ ] New backends and new packaging are added together (or the limitation is documented, as for Flatpak)
 - [ ] Names, messages and user-facing behavior are clear and consistent
 - [ ] Unrelated changes are not mixed in
