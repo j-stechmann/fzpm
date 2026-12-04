@@ -1083,24 +1083,18 @@ fn explicit_passthrough_dedup_and_backend_priority() {
     );
     assert!(stdout(&no_refresh).contains("also-missing"));
 
-    let remove_missing = env.run_with_env(
-        &["--no-refresh", "--yes", "--dry-run", "remove", "ghost"],
-        &both,
-    );
-    assert_success(&remove_missing);
-    assert!(stdout(&remove_missing).contains("pacman -R --noconfirm -- ghost"));
-
-    let update_missing = env.run_with_env(
-        &["--no-refresh", "--yes", "--dry-run", "update", "ghost"],
-        &both,
-    );
-    assert_success(&update_missing);
-    assert!(
-        stderr(&update_missing).contains("selective upgrades leave a rolling-release"),
-        "{}",
-        stderr(&update_missing)
-    );
-    assert!(stdout(&update_missing).contains("pacman -S --needed --noconfirm -- ghost"));
+    for action in ["remove", "update"] {
+        let missing = env.run_with_env(
+            &["--no-refresh", "--yes", "--dry-run", action, "ghost"],
+            &both,
+        );
+        assert_eq!(missing.status.code(), Some(2), "{}", stderr(&missing));
+        assert!(
+            stderr(&missing).contains("installed cache is missing or stale"),
+            "{}",
+            stderr(&missing)
+        );
+    }
 
     let no_backend = env.run_with_env(
         &["--no-refresh", "--yes", "install", "ghost"],
@@ -1883,6 +1877,10 @@ exit 0
         env.log_contents()
     );
 
+    for mode in ["installed", "available"] {
+        let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &both);
+        assert_success(&refreshed);
+    }
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "aur:foo"], &both);
     assert_success(&remove);

@@ -1592,12 +1592,23 @@ fn pending_path_from_line(cache_root: &Path, line: &str) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Some(dev), Some(ino)) = (fields.next(), fields.next())
-            && (dev.parse::<u64>().ok() != Some(metadata.dev())
-                || ino.parse::<u64>().ok() != Some(metadata.ino()))
-        {
-            return None;
+        match (fields.next(), fields.next()) {
+            (Some(dev), Some(ino)) => {
+                if dev.parse::<u64>().ok() != Some(metadata.dev())
+                    || ino.parse::<u64>().ok() != Some(metadata.ino())
+                {
+                    return None;
+                }
+            }
+            // Legacy/name-only pending entries have no fingerprint; fall back
+            // to the normal content recognition instead of trusting the name.
+            _ if !looks_like_cache_dir(&path) => return None,
+            _ => {}
         }
+    }
+    #[cfg(not(unix))]
+    if !looks_like_cache_dir(&path) {
+        return None;
     }
     Some(path)
 }
