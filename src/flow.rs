@@ -1275,12 +1275,13 @@ fn entry_matches_name(entry: &cache::IndexEntry, name: &str) -> bool {
     }
 }
 
-/// Presence matching is looser than resolution: an apt arch-qualified
-/// request may correspond to a cached base name. It must never be used to
-/// choose the package that is actually planned.
+/// Presence matching is looser than resolution: an apt arch-qualified request
+/// may correspond to a cached base name. It must never be used to choose the
+/// package that is actually planned, and it only applies to apt, whose
+/// `name:arch` syntax is the one package-name qualifier fzpm supports.
 fn entry_matches_presence(entry: &cache::IndexEntry, name: &str) -> bool {
     entry_matches_name(entry, name)
-        || (!entry.key.starts_with("flatpak:")
+        || (entry.key.starts_with("apt:")
             && name
                 .rsplit_once(':')
                 .is_some_and(|(base, _)| entry.name == base))

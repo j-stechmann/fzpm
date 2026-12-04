@@ -853,10 +853,16 @@ fn prune_snapshots_in(dir: &Path) {
         .unwrap_or(SystemTime::UNIX_EPOCH);
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let is_snapshot = (name.starts_with("snapshot-")
-            && (name.ends_with(".tsv") || name.contains(".tmp.")))
-            || (name.starts_with("session-") && name.ends_with(".tsv"));
-        if !is_snapshot {
+        let is_snapshot =
+            name.starts_with("snapshot-") && (name.ends_with(".tsv") || name.contains(".tmp."));
+        let is_session = name.starts_with("session-") && name.ends_with(".tsv");
+        if !is_snapshot && !is_session {
+            continue;
+        }
+        // A picker session can legitimately stay open for hours. Only prune it
+        // after its owning process is gone; the hourly cutoff alone would
+        // delete a live session index and break previews for the open picker.
+        if is_session && session_owner_is_alive(&name) {
             continue;
         }
         if entry
@@ -868,6 +874,13 @@ fn prune_snapshots_in(dir: &Path) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+fn session_owner_is_alive(name: &str) -> bool {
+    name.strip_prefix("session-")
+        .and_then(|rest| rest.strip_suffix(".tsv"))
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(process_is_alive)
 }
 
 /// Load an index only when the snapshot was built under the current
@@ -1934,6 +1947,26 @@ mod tests {
         assert!(!old_temp.exists());
         assert!(recent.exists());
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn prune_keeps_an_old_session_while_its_process_is_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(7200);
+        let path = dir
+            .path()
+            .join(format!("session-{}.tsv", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+
+        prune_snapshots_in(dir.path());
+
+        assert!(
+            path.exists(),
+            "an open picker's session index must survive pruning"
+        );
     }
 
     #[test]

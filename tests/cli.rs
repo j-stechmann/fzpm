@@ -538,6 +538,28 @@ fn only_updatable_packages_are_listed_and_update_works() {
         env.log_contents()
     );
 
+    // `name:arch` is an apt qualifier, not a pacman name. A cached pacman
+    // base row must not make it look installed or hand it to pacman.
+    refresh(&env, "installed");
+    env.clear_log();
+    let qualified = env.run(&["--dry-run", "update", "foo:amd64"]);
+    assert_eq!(
+        qualified.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&qualified)
+    );
+    assert!(
+        stderr(&qualified).contains("not installed"),
+        "stderr: {}",
+        stderr(&qualified)
+    );
+    assert!(
+        env.log_contents().is_empty(),
+        "a pacman base row must not be planned for an apt qualifier: {}",
+        env.log_contents()
+    );
+
     env.clear_log();
     let all = env.run(&["--yes", "update", "--all"]);
     assert_success(&all);

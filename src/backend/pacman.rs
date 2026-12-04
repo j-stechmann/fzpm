@@ -121,6 +121,11 @@ fn lock_scratch(_dir: &Path, _cancel: &CancelToken) -> Result<ScratchLock, Strin
     Ok(ScratchLock {})
 }
 
+#[cfg(not(unix))]
+fn try_lock_scratch(_dir: &Path) -> Option<ScratchLock> {
+    None
+}
+
 /// A held shared lock on the scratch database. Readers keep this alive while
 /// the pacman child runs, so a concurrent re-sync cannot replace the DBs under
 /// them.
