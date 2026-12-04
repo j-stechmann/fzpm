@@ -185,13 +185,17 @@ the selected backends. An explicit name that the cache identifies as belonging
 only to a disabled backend, or that is pinned to a backend that is not
 available, is rejected with an explanation instead of being handed to a
 different manager. A name the cache has never seen is still passed to the
-remaining manager for installs. For update/remove, when current installed
-evidence exists and does not contain the name, fzpm refuses instead of
-assuming the package is installed. The AUR helper's
+remaining manager for installs. For unpinned update/remove, when current
+installed evidence exists and does not contain the name, fzpm refuses instead
+of assuming the package is installed. A canonical backend prefix (`apt:name`)
+is an explicit pass-through override for that check. The AUR helper's
 full sysupgrade always includes repository packages, so an AUR-filtered
 `update --all` still updates both, as the `ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:
-`fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`. Package
+`fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`. Apt
+installed rows are keyed by the dpkg package name; multiarch stanzas that
+differ only by `Architecture` are not represented as separate installed rows.
+Package
 prefixes use the canonical names (`pacman`, `aur`, `flatpak`, `apt`, `dnf`);
 the aliases above are only for `--backend` and `FZPM_BACKENDS`. This keeps apt
 architecture qualifiers such as `rpm:amd64` from being mistaken for a dnf pin.

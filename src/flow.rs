@@ -623,8 +623,17 @@ fn scan_owners<'a>(
         available_only: false,
         available_allowed: false,
     };
+    let entries: Vec<_> = entries.collect();
+    let has_exact = entries
+        .iter()
+        .any(|(entry, _, _)| entry_matches_name(entry, name));
     for (entry, evidence_mode, require_installed) in entries {
         if !entry_matches_presence(entry, name) {
+            continue;
+        }
+        // A qualified request is resolved by its exact row. Do not let a
+        // base-name sibling mask a corrupt or missing exact record.
+        if has_exact && !entry_matches_name(entry, name) {
             continue;
         }
         // Ownership evidence must come from a verified record. A same-size
