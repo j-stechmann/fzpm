@@ -36,7 +36,7 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
         return;
     }
 
-    let dbpath = crate::backend::pacman::fresh_sync_db();
+    let dbpath = crate::backend::pacman::fresh_sync_db(&app.config.checkupdates_cmd);
     let mut resolved: HashMap<String, (String, String)> = HashMap::new();
     // Keep well below common ARG_MAX limits even for long package names.
     for batch in names.chunks(50) {

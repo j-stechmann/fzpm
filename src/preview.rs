@@ -61,7 +61,7 @@ fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
         return;
     }
     let scratch = if pkg.backend == BackendId::Pacman && !installed {
-        crate::backend::pacman::fresh_sync_db()
+        crate::backend::pacman::fresh_sync_db(&cfg.checkupdates_cmd)
     } else {
         None
     };

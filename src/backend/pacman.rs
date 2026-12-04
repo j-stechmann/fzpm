@@ -100,6 +100,22 @@ fn lock_scratch(dir: &Path, cancel: &CancelToken) -> Result<ScratchLock, String>
     }
 }
 
+#[cfg(unix)]
+fn try_lock_scratch(dir: &Path) -> Option<ScratchLock> {
+    use std::os::fd::AsRawFd;
+
+    let path = dir.join("checkupdates.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0)
+        .then_some(ScratchLock { _file: file })
+}
+
 #[cfg(not(unix))]
 fn lock_scratch(_dir: &Path, _cancel: &CancelToken) -> Result<ScratchLock, String> {
     Ok(ScratchLock {})
@@ -130,9 +146,9 @@ fn fresh_sync_db_path() -> Option<PathBuf> {
 /// The scratch database populated by the last successful `checkupdates` run,
 /// if it is safe to use. Previews and detail lookups hold the returned guard so
 /// the re-sync marker cannot be withdrawn underneath an in-flight reader.
-pub fn fresh_sync_db() -> Option<ScratchDb> {
+pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
     let dir = crate::cache::pacman_sync_dir();
-    if !dir.join("fresh").is_file() {
+    if !command_exists(checkupdates_cmd) || !dir.join("fresh").is_file() {
         return None;
     }
     #[cfg(unix)]
@@ -198,7 +214,7 @@ impl Pacman {
 
         if !command_exists(&self.cfg.checkupdates_cmd) {
             if dir.is_dir()
-                && let Ok(_lock) = lock_scratch(&dir, &cancel)
+                && let Some(_lock) = try_lock_scratch(&dir)
             {
                 let _ = std::fs::remove_file(&marker);
             }
@@ -215,7 +231,7 @@ impl Pacman {
         let _ = crate::cache::mark_cache_root();
         if let Err(err) = std::fs::create_dir_all(&dir) {
             if dir.is_dir()
-                && let Ok(_lock) = lock_scratch(&dir, &cancel)
+                && let Some(_lock) = try_lock_scratch(&dir)
             {
                 let _ = std::fs::remove_file(&marker);
             }
@@ -345,7 +361,7 @@ impl Pacman {
         if scratch.dbpath.is_none() {
             return (None, None);
         }
-        let guard = fresh_sync_db();
+        let guard = fresh_sync_db(&self.cfg.checkupdates_cmd);
         if guard.is_some() {
             self.scratch_fallback.store(false, Ordering::SeqCst);
         }

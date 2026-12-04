@@ -54,6 +54,9 @@ pub(super) fn refresh_and_cache(
         ));
     }
     let _root_lock = root_lock;
+    // Reap crash-left markers before capturing the token, so this refresh is
+    // not immediately stale relative to the generation bump from reaping.
+    cache::reap_dead_action_markers();
     // Record the generation this refresh observed. If an action that started a command
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.

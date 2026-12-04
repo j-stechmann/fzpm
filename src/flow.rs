@@ -1009,7 +1009,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                     )));
                 };
                 available_match = true;
-                if pkg.is_installed() {
+                if pkg.is_installed() && !cache::generation_is_stale(Mode::Available) {
                     installed_evidence = true;
                 }
             }
@@ -1035,7 +1035,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                             entry.key
                         )));
                     };
-                    if pkg.is_installed() && !cache::generation_is_stale(*mode) {
+                    if pkg.is_installed() {
                         installed_evidence = true;
                     }
                 }
@@ -1073,7 +1073,8 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 // installed version as an update target.
                 if pkg.backend == BackendId::Flatpak {
                     resolved.push(pkg);
-                } else if app.manager.is_stale(Mode::Updates)
+                } else if cache::load_current_index(Mode::Updates).is_none()
+                    || app.manager.is_stale(Mode::Updates)
                     || app.manager.metadata_is_stale(Mode::Updates)
                 {
                     return Err(AppError::usage(format!(
@@ -1235,6 +1236,9 @@ fn entry_matches_name(entry: &cache::IndexEntry, name: &str) -> bool {
         key_matches_name(&entry.key, name)
     } else {
         entry.name == name
+            || name
+                .rsplit_once(':')
+                .is_some_and(|(base, _)| entry.name == base)
     }
 }
 

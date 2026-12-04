@@ -206,6 +206,10 @@ fn reap_action_marker(path: &Path) {
     }
 }
 
+pub fn reap_dead_action_markers() {
+    let _ = action_in_progress();
+}
+
 fn action_in_progress() -> bool {
     let Ok(entries) = fs::read_dir(root()) else {
         return false;
@@ -1502,23 +1506,7 @@ pub fn clear() -> Result<ClearOutcome> {
     let pending: Vec<PathBuf> = fs::read_to_string(&pending_path)
         .unwrap_or_default()
         .lines()
-        .filter_map(|name| {
-            // Persist only direct version-directory names, never arbitrary
-            // paths, so `..` or the cache root itself cannot be targeted.
-            let version_dir = name.strip_prefix('v').is_some_and(|digits| {
-                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
-            });
-            if !version_dir
-                || name.contains('/')
-                || name.contains('\\')
-                || name == "."
-                || name == ".."
-            {
-                return None;
-            }
-            let path = cache_root.join(name);
-            (path.is_dir() && looks_like_cache_dir(&path)).then_some(path)
-        })
+        .filter_map(|line| pending_path_from_line(&cache_root, line))
         .collect();
     let mut candidates = pending;
     for entry in entries {
@@ -1559,13 +1547,7 @@ pub fn clear() -> Result<ClearOutcome> {
     if failed_paths.is_empty() {
         let _ = fs::remove_file(&pending_path);
     } else {
-        let lines: Vec<String> = failed_paths
-            .iter()
-            .filter_map(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-            })
-            .collect();
+        let lines: Vec<String> = failed_paths.iter().map(|path| pending_line(path)).collect();
         let tmp = cache_root.join(".clear-pending.tmp");
         let _ = write_atomic_bytes(&tmp, &pending_path, (lines.join("\n") + "\n").as_bytes());
     }
@@ -1578,6 +1560,48 @@ pub fn clear() -> Result<ClearOutcome> {
 /// `FZPM_CACHE_DIR` could contain unrelated data with those names. Require the
 /// marker written by current versions or a `meta.json` with a numeric version
 /// and one of fzpm's modes.
+fn pending_line(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(metadata) = fs::metadata(path) {
+            return format!("{name}\t{}\t{}", metadata.dev(), metadata.ino());
+        }
+    }
+    name
+}
+
+fn pending_path_from_line(cache_root: &Path, line: &str) -> Option<PathBuf> {
+    let mut fields = line.split('\t');
+    let name = fields.next()?;
+    let version_dir = name
+        .strip_prefix('v')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    if !version_dir || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return None;
+    }
+    let path = cache_root.join(name);
+    let metadata = fs::metadata(&path).ok()?;
+    if !metadata.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Some(dev), Some(ino)) = (fields.next(), fields.next())
+            && (dev.parse::<u64>().ok() != Some(metadata.dev())
+                || ino.parse::<u64>().ok() != Some(metadata.ino()))
+        {
+            return None;
+        }
+    }
+    Some(path)
+}
+
 fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;
