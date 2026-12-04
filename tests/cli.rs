@@ -1458,6 +1458,39 @@ exit 0
         "log:\n{}",
         env.log_contents()
     );
+
+    // An arch-qualified name that is only present as a base cache row is
+    // passed through to the manager. Its plan must name the requested variant,
+    // not reuse the base row's identity.
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &extra,
+    );
+    assert_success(&installed);
+    env.clear_log();
+    let qualified = env.run_with_env(&["--yes", "update", "foo:amd64"], &extra);
+    assert_success(&qualified);
+    assert!(
+        env.log_contents()
+            .contains("apt-get install -y --only-upgrade -- foo:amd64"),
+        "an arch-qualified update must keep the requested name:\n{}",
+        env.log_contents()
+    );
+
+    // A current update cache must not turn an unknown qualified name into a
+    // silent success just because no exact row matched.
+    let missing = env.run_with_env(&["--yes", "update", "missing:amd64"], &extra);
+    assert_eq!(
+        missing.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&missing)
+    );
+    assert!(
+        stderr(&missing).contains("not installed"),
+        "stderr: {}",
+        stderr(&missing)
+    );
 }
 
 #[test]

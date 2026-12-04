@@ -519,8 +519,9 @@ $XDG_CACHE_HOME/fzpm/v11/
   output is `Cache cleared.` on full success). A partial clear reports the
   removed count and failing paths, exits non-zero, and includes an `error`
   field in JSON; the dry-run object includes `error: null`. A partial clear
-  records the remaining version-directory names in `<cache>/.clear-pending`
-  and retries them on the next clear. `--dry-run cache clear` reports that it
+  records the remaining version-directory names and their device/inode
+  fingerprints in `<cache>/.clear-pending`; the next clear retries only entries
+  that still match, and recognizes legacy name-only entries by their contents. `--dry-run cache clear` reports that it
   would clear the cache without deleting anything; it does not enumerate old
   version directories. A real or dry-run clear fails with an
   in-use error instead of waiting when another fzpm process is refreshing or
@@ -577,8 +578,9 @@ update rows carry the version the manager reported.
   the picker was cancelled. An empty stale/incomplete view exits 1 normally,
   or 2 when `--no-refresh` leaves no usable cache. A `cache refresh` that
   writes a partial cache (at least one backend succeeded) exits 0; its warning
-  and JSON `stale`/`metadata_stale` maps identify the backends that need a
-  retry. A declined action is `success: true` with `accepted: false` in JSON.
+  and JSON `stale`/`metadata_stale` maps identify the modes that need a retry
+  (per-backend reasons appear in `cache info`). A declined action is
+  `success: true` with `accepted: false` in JSON.
 
 Example JSON result:
 
