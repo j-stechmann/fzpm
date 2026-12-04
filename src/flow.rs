@@ -645,7 +645,7 @@ fn scan_owners<'a>(
         else {
             continue;
         };
-        if require_installed && !pkg.is_installed() {
+        if require_installed && (!pkg.is_installed() || cache::generation_is_stale(evidence_mode)) {
             scan.available_only = true;
             if app.manager.allows(&id) {
                 scan.available_allowed = true;
@@ -740,13 +740,24 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     // Installed/available evidence decides whether a name is installed, so it
     // must be current. Rebuild it when refresh is allowed instead of asserting
     // a stale snapshot is authoritative.
-    if action != Action::Install && !app.opts.no_refresh && !app.opts.dry_run {
-        if !cache::has_cache_data(Mode::Installed) || cache::generation_is_stale(Mode::Installed) {
-            refresh_and_cache(app, Mode::Installed, RefreshPolicy::Automatic)?;
-        }
-        if cache::has_cache_data(Mode::Available) && cache::generation_is_stale(Mode::Available) {
-            refresh_and_cache(app, Mode::Available, RefreshPolicy::Automatic)?;
-        }
+    if action != Action::Install
+        && !app.opts.no_refresh
+        && !app.opts.dry_run
+        && (!cache::has_cache_data(Mode::Installed) || cache::generation_is_stale(Mode::Installed))
+    {
+        refresh_and_cache(app, Mode::Installed, RefreshPolicy::Automatic)?;
+    }
+
+    if action != Action::Install
+        && (app.opts.no_refresh || app.opts.dry_run)
+        && cache::has_cache_data(mode)
+        && cache::load_current_index(mode).is_none()
+    {
+        return Err(AppError::usage(format!(
+            "the {} cache is stale and --no-refresh/--dry-run cannot rebuild it; run `fzpm cache refresh --mode {}` first",
+            mode.name(),
+            mode.name()
+        )));
     }
 
     // Keep the pre-refresh lookup as well: a refresh only queries the enabled
@@ -776,7 +787,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     let mut available_evidence = if mode != Mode::Available {
         // Available rows are ownership evidence only when they describe an
         // installed app; otherwise they merely say the package is available.
-        cache::load_current_index(Mode::Available).unwrap_or_default()
+        cache::load_index(Mode::Available)
     } else {
         Vec::new()
     };

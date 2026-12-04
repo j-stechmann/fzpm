@@ -130,7 +130,7 @@ fn report_error(err: &AppError, json: bool) -> i32 {
         outln!("{}", serde_json::to_string(&value).unwrap_or_default());
     }
     if err.code != 130 {
-        eprintln!("fzpm: {}", err.message);
+        eprintln!("fzpm: {}", fzpm::util::one_line(&err.message));
     }
     err.code
 }

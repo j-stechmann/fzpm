@@ -1487,10 +1487,14 @@ pub fn clear() -> Result<ClearOutcome> {
         }
         Err(err) => return Err(err.into()),
     };
-    let mut outcome = ClearOutcome {
-        removed: 0,
-        failures: Vec::new(),
-    };
+    let pending_path = cache_root.join(".clear-pending");
+    let pending: Vec<PathBuf> = fs::read_to_string(&pending_path)
+        .unwrap_or_default()
+        .lines()
+        .map(PathBuf::from)
+        .filter(|path| path.starts_with(&cache_root) && path.is_dir())
+        .collect();
+    let mut candidates = pending;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1504,13 +1508,33 @@ pub fn clear() -> Result<ClearOutcome> {
         if !path.is_dir() || !looks_like_cache_dir(&path) {
             continue;
         }
+        candidates.push(path);
+    }
+    let mut outcome = ClearOutcome {
+        removed: 0,
+        failures: Vec::new(),
+    };
+    let mut failed_paths = Vec::new();
+    for path in candidates {
         match fs::remove_dir_all(&path) {
             Ok(()) => outcome.removed += 1,
-            Err(err) => outcome.failures.push(format!(
-                "cannot clear {}: {err}; check permissions and retry",
-                path.display()
-            )),
+            Err(err) => {
+                outcome.failures.push(format!(
+                    "cannot clear {}: {err}; check permissions and retry",
+                    path.display()
+                ));
+                failed_paths.push(path);
+            }
         }
+    }
+    if failed_paths.is_empty() {
+        let _ = fs::remove_file(&pending_path);
+    } else {
+        let lines: Vec<String> = failed_paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let _ = fs::write(&pending_path, lines.join("\n") + "\n");
     }
     Ok(outcome)
 }

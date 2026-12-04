@@ -6535,7 +6535,8 @@ exit 0
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(
-        text.contains("cannot identify the owner") && !text.contains("pacman -R"),
+        (text.contains("cannot identify the owner") || text.contains("installed cache is stale"))
+            && !text.contains("pacman -R"),
         "missing metadata must fail closed instead of using pacman:\n{text}"
     );
 }
@@ -6639,7 +6640,8 @@ exit 0
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(
-        text.contains("cannot identify the owner") && !text.contains("pacman -R"),
+        (text.contains("cannot identify the owner") || text.contains("installed cache is stale"))
+            && !text.contains("pacman -R"),
         "a missing index must fail closed instead of using pacman:\n{text}"
     );
 }
