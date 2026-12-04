@@ -607,6 +607,7 @@ struct OwnerScan {
     allowed: Option<BackendId>,
     disabled: Option<BackendId>,
     unavailable: Option<BackendId>,
+    available_only: bool,
 }
 
 fn scan_owners<'a>(
@@ -618,26 +619,26 @@ fn scan_owners<'a>(
         allowed: None,
         disabled: None,
         unavailable: None,
+        available_only: false,
     };
     for (entry, evidence_mode, require_installed) in entries {
         if !key_matches_name(&entry.key, name) {
             continue;
         }
-        if require_installed {
-            // Available rows only prove ownership when their verified record
-            // says the app is installed. A same-size edit can leave the index
-            // hash intact while the shard hash rejects the record; fail closed
-            // instead of synthesizing a package for a different manager.
-            let Some(pkg) = cache::lookup_in_mode(evidence_mode, &entry.key) else {
-                return Err(AppError::usage(format!(
-                    "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
-                    evidence_mode.name(),
-                    entry.key
-                )));
-            };
-            if !pkg.is_installed() {
-                continue;
-            }
+        // Ownership evidence must come from a verified record. A same-size
+        // edit can leave the index hash intact while the shard hash rejects
+        // the record; fail closed instead of synthesizing a package for a
+        // different manager.
+        let Some(pkg) = cache::lookup_in_mode(evidence_mode, &entry.key) else {
+            return Err(AppError::usage(format!(
+                "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                evidence_mode.name(),
+                entry.key
+            )));
+        };
+        if require_installed && !pkg.is_installed() {
+            scan.available_only = true;
+            continue;
         }
         let Some(id) = entry
             .key
@@ -866,6 +867,17 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 primary
             };
             allowed_owner = scan.allowed;
+            if allowed_owner.is_none() && scan.available_only && action != Action::Install {
+                let operation = if action == Action::Update {
+                    "update"
+                } else {
+                    "remove"
+                };
+                return Err(AppError::usage(format!(
+                    "'{}' is available but not installed; nothing to {operation}",
+                    request.name
+                )));
+            }
             if allowed_owner.is_none() {
                 if let Some(id) = scan.disabled {
                     return Err(AppError::usage(format!(
@@ -1153,6 +1165,9 @@ fn run_action(
         // The update picker reports an empty view through this path; keep the
         // message specific instead of adding a second "Nothing to do." line.
         let message = match action {
+            Action::Update if app.manager.has(&BackendId::Flatpak) => {
+                "No application updates available. Run `fzpm update --all` to apply Flatpak runtime updates."
+            }
             Action::Update => "No updates available.",
             _ => "Nothing to do.",
         };

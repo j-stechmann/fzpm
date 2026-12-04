@@ -120,8 +120,10 @@ fn print_installed_flatpak(pkg: &Package) {
         crate::outln!("Name            : {name}");
     }
     crate::outln!("Application ID  : {}", pkg.name);
-    if let Some(installed) = &pkg.installed_version {
-        crate::outln!("Installed Version : {installed}");
+    if matches!(pkg.status, crate::model::Status::Upgrade { .. }) {
+        if let Some(installed) = &pkg.installed_version {
+            crate::outln!("Installed Version : {installed}");
+        }
         crate::outln!("Available Version : {}", pkg.version);
     } else {
         crate::outln!("Version         : {}", pkg.version);

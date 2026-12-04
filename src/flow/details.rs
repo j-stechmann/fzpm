@@ -59,7 +59,9 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
             continue;
         }
         for (name, repo, version) in parse_info_stanzas(&String::from_utf8_lossy(&output.stdout)) {
-            resolved.insert(name, (repo, version));
+            // pacman installs the first matching repository (the highest
+            // priority one); keep that stanza instead of the last.
+            resolved.entry(name).or_insert((repo, version));
         }
     }
 
@@ -79,8 +81,8 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
 /// Parse the `Key : Value` stanzas printed by `pacman -Si`.
 ///
 /// Returns `(name, repository, version)` for every complete stanza. When a
-/// name occurs in more than one repository, the last stanza wins, matching
-/// the old per-name behavior.
+/// name occurs in more than one repository, callers keep the first stanza,
+/// matching pacman's repository priority.
 fn parse_info_stanzas(output: &str) -> Vec<(String, String, String)> {
     let mut resolved = Vec::new();
     let mut name = None;
@@ -115,10 +117,12 @@ fn parse_info_stanzas(output: &str) -> Vec<(String, String, String)> {
     resolved
 }
 
-/// Ask Flatpak to resolve a bare app ID to its current version and remote.
+/// Ask Flatpak to resolve an install candidate to its current version and
+/// remote. A cached installed version must not be reused for an install: the
+/// manager may fetch a different remote candidate.
 fn resolve_flatpak(app: &App, packages: &mut [Package]) {
     for pkg in packages.iter_mut() {
-        if pkg.backend != BackendId::Flatpak || !pkg.version.is_empty() {
+        if pkg.backend != BackendId::Flatpak {
             continue;
         }
         let args = vec![
@@ -137,8 +141,7 @@ fn resolve_flatpak(app: &App, packages: &mut [Package]) {
             if fields.len() >= 5 && fields[0] == pkg.name {
                 pkg.version = fields[2].to_string();
                 // flatpak search returns all remotes comma-joined; a remote
-                // argument must be exactly one name. Let Flatpak resolve when
-                // more than one remote carries the app.
+                // argument must be exactly one name.
                 let remotes: Vec<&str> = fields[4]
                     .split(',')
                     .map(str::trim)
@@ -152,5 +155,19 @@ fn resolve_flatpak(app: &App, packages: &mut [Package]) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_info_stanzas;
+
+    #[test]
+    fn multiple_repositories_keep_the_first_stanza() {
+        let output = "Repository      : cachyos-extra-znver4\nName            : 0ad\nVersion         : 0.28.0-3.1\n\nRepository      : extra\nName            : 0ad\nVersion         : 0.28.0-3\n\n";
+        let stanzas = parse_info_stanzas(output);
+        assert_eq!(stanzas.len(), 2);
+        assert_eq!(stanzas[0].1, "cachyos-extra-znver4");
+        assert_eq!(stanzas[0].2, "0.28.0-3.1");
     }
 }

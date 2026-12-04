@@ -355,6 +355,10 @@ Backend details that matter for correctness:
   both pacman and the AUR; the preview shows the source. `fzpm install
   aur:<name>` forces the AUR build with `--aur`. Selected AUR installs and
   updates pass `--refresh` so paru's repository databases are current too.
+- Flatpak's selective update view lists application updates only; runtime
+  updates are applied by `update --all` (or `flatpak update`). When the
+  selective view is empty while Flatpak is enabled, fzpm says so instead of
+  implying that no Flatpak updates exist.
 - Flatpak's available view stores one row per app ID. The installed view stores
   one row per installed ref (origin, installation, branch and arch), and the
   update view pairs each remote update ref with the installed branch/arch it

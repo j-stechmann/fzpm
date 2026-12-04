@@ -291,7 +291,19 @@ impl RootLock {
         // Keep the lock out of the cache (so `cache clear` leaves no artifact)
         // and derive it from a canonical cache path (so a relative path, a
         // symlink, or a different TMPDIR still reaches the same lock).
+        // A stable absolute location keeps processes together even when
+        // TMPDIR differs and keeps the lock out of the user-visible cache
+        // tree. Sibling and cache-local locations are fallbacks.
+        let shared_dir = Path::new("/tmp").join(".fzpm-locks");
+        let _ = fs::create_dir_all(&shared_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&shared_dir, fs::Permissions::from_mode(0o1777));
+        }
+        let shared = shared_dir.join(&lock_name);
         let candidates = [
+            shared,
             parent.join(&lock_name),
             cache.join(".root.lock"),
             std::env::temp_dir().join(&lock_name),
@@ -305,6 +317,9 @@ impl RootLock {
             operation |= libc::LOCK_NB;
         }
         for lock in candidates {
+            if let Some(dir) = lock.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
             let Ok(file) = OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -1318,6 +1333,27 @@ pub fn create_session_file() -> Result<(PathBuf, File)> {
 
 pub fn remove_session_file(path: &Path) {
     let _ = fs::remove_file(path);
+}
+
+/// Validate without deleting, for `--dry-run cache clear`.
+pub fn clear_check() -> Result<()> {
+    let cache_root = crate::util::cache_root();
+    if !cache_root.exists() {
+        return Ok(());
+    }
+    if !cache_root.is_dir() {
+        return Err(AppError::new(format!(
+            "cache root {} is not a directory",
+            cache_root.display()
+        )));
+    }
+    let root_lock = RootLock::try_exclusive();
+    if !root_lock.is_held() {
+        return Err(AppError::new(
+            "the cache is in use by another fzpm process; retry after it finishes",
+        ));
+    }
+    Ok(())
 }
 
 pub fn clear() -> Result<usize> {

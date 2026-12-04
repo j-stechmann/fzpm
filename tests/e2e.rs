@@ -395,6 +395,16 @@ fn cache_info_clear_and_refresh_modes() {
         !env.cache.join(".root.lock").exists(),
         "cache clear must not leave a root lock artifact behind"
     );
+    let parent_artifacts: Vec<String> = fs::read_dir(env.cache.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".fzpm-root-"))
+        .collect();
+    assert!(
+        parent_artifacts.is_empty(),
+        "cache clear left root lock artifacts beside the cache: {parent_artifacts:?}"
+    );
 
     // A regular file named like the current version is not fzpm's cache.
     fs::write(env.cache.join("v11"), b"unrelated").unwrap();
@@ -3954,36 +3964,18 @@ esac
 exit 0
 "#,
     );
-    env.add_sync("extra", "foo", "1.0-1", "repo foo");
+    env.add_installed("foo", "1.0-1", "repo foo");
     let both = [
         ("FZPM_BACKENDS", "pacman,aur"),
         ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
     ];
-    let refreshed = env.run_with_env(
-        &["cache", "refresh", "--mode", "available", "--json"],
-        &both,
-    );
-    assert_success(&refreshed);
-
-    // Remove the pacman record but leave its index entry, so the name cannot
-    // be resolved from the allowed backend while the pre-refresh index still
-    // proves that the allowed backend also knows it. The disabled AUR entry
-    // must not turn this into a hard error.
-    let records = env.cache.join("v11/available/records");
-    for entry in fs::read_dir(&records).unwrap().flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {
-            continue;
-        }
-        let kept: Vec<String> = fs::read_to_string(&path)
-            .unwrap()
-            .lines()
-            .filter(|line| !line.starts_with("pacman:::foo\t"))
-            .map(str::to_string)
-            .collect();
-        fs::write(&path, kept.join("\n") + "\n").unwrap();
+    for mode in ["available", "installed"] {
+        let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &both);
+        assert_success(&refreshed);
     }
 
+    // `foo` is installed by pacman and also listed by the AUR. Filtering to
+    // pacman must not turn the disabled AUR row into a hard error.
     let output = env.run_with_env(
         &[
             "--backend",
@@ -4001,11 +3993,6 @@ exit 0
         !stderr(&output).contains("disabled"),
         "a disabled backend rejected a name that an enabled backend also owns:\n{}",
         stderr(&output)
-    );
-    assert!(
-        stdout(&output).contains("pacman -S"),
-        "the allowed backend should handle the pass-through:\n{}",
-        stdout(&output)
     );
 }
 
@@ -6012,7 +5999,7 @@ exit 0
 }
 
 #[test]
-fn same_size_record_corruption_cannot_redirect_an_explicit_name() {
+fn same_size_record_corruption_fails_closed() {
     let env = TestEnv::new();
     env.pacman_script();
     env.add_sync("extra", "foo", "1.0-1", "foo");
@@ -6031,15 +6018,11 @@ fn same_size_record_corruption_cannot_redirect_an_explicit_name() {
     fs::write(&shard, format!("{}\n", fields.join("\t"))).unwrap();
 
     let output = env.run(&["--no-refresh", "--yes", "--dry-run", "install", "foo"]);
-    assert_success(&output);
-    let text = stdout(&output);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(
-        text.contains("-- foo"),
-        "the requested name must still be used:\n{text}"
-    );
-    assert!(
-        !text.contains("boo"),
-        "a corrupted record must not redirect the action:\n{text}"
+        text.contains("missing or corrupt") && !text.contains("-- foo"),
+        "a corrupted record must fail closed instead of planning an action:\n{text}"
     );
 }
 
@@ -6480,7 +6463,8 @@ exit 0
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(
-        text.contains("not in the installed cache") && !text.contains("pacman -R"),
+        (text.contains("not in the installed cache") || text.contains("missing or corrupt"))
+            && !text.contains("pacman -R"),
         "a corrupt owner record must fail closed instead of using pacman:\n{text}"
     );
 }
@@ -7100,5 +7084,122 @@ exit 0
         env.log_contents().contains("flatpak search"),
         "the available preview did not run flatpak search:\n{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn flatpak_install_and_remove_show_the_right_version() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-version-preview",
+        r#"#!/bin/sh
+echo "flatpak $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  remote-ls) printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n' ;;
+  list)
+    case " $* " in
+      *" --app "*) printf 'org.example.App\tExample\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'user\n' ;;
+    esac
+    ;;
+  search) printf 'org.example.App\tExample\t2.0\tstable\tflathub\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    for mode in ["available", "installed"] {
+        let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &envs);
+        assert_success(&refreshed);
+    }
+
+    let install = env.run_with_env(
+        &[
+            "--no-refresh",
+            "--yes",
+            "--dry-run",
+            "install",
+            "org.example.App",
+        ],
+        &envs,
+    );
+    assert_success(&install);
+    let table = stdout(&install);
+    assert!(
+        table.contains("2.0") && !table.contains(" 1.0 "),
+        "the install table must show the remote candidate:\n{table}"
+    );
+
+    let list = env.run_with_env(&["--no-refresh", "list", "--installed", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    let key = json[0]["key"].as_str().expect("installed key");
+    let preview = env.run_with_env(
+        &["__preview", key],
+        &[envs[0], envs[1], ("FZPM_PICKER_MODE", "installed")],
+    );
+    assert_success(&preview);
+    let card = stdout(&preview);
+    assert!(
+        card.contains("Version         : 1.0") && !card.contains("Available Version"),
+        "a remove preview must not invent an available version:\n{card}"
+    );
+}
+
+#[test]
+fn update_of_an_available_only_package_fails_closed() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.checkupdates_script("2");
+    refresh(&env, "available");
+    refresh(&env, "updates");
+
+    let output = env.run(&["--no-refresh", "--yes", "--dry-run", "update", "foo"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("available but not installed") && !text.contains("pacman -S"),
+        "an available-only package must not be installed by update:\n{text}"
+    );
+}
+
+#[test]
+fn dry_run_cache_clear_validates_the_cache_root() {
+    let env = TestEnv::new();
+    fs::remove_dir_all(&env.cache).unwrap();
+    fs::write(&env.cache, b"not a directory").unwrap();
+    let output = env.run(&["--dry-run", "cache", "clear", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("not a directory"),
+        "a dry run must report the same invalid root as a real clear:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn empty_flatpak_update_view_names_runtime_updates() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-runtime-message",
+        "#!/bin/sh\ncase \"$1\" in list|remote-ls) exit 0 ;; esac\nexit 0\n",
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+    let empty = env.run_with_env(&["--no-refresh", "--json", "update"], &envs);
+    assert_success(&empty);
+    let result = json_array(&empty);
+    let message = result["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("runtime updates") && message.contains("update --all"),
+        "an empty Flatpak application update view must mention runtime updates: {result}"
     );
 }

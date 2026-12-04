@@ -744,7 +744,7 @@ impl Backend for Flatpak {
                     // only when it is followed by refs.
                     let origins: HashSet<&str> = packages
                         .iter()
-                        .filter(|pkg| pkg.scope == scope)
+                        .filter(|pkg| pkg.scope == scope && !pkg.scope.is_empty())
                         .map(|pkg| pkg.repo.as_str())
                         .collect();
                     let mut argv = vec![

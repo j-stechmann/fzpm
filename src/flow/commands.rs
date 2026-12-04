@@ -386,13 +386,13 @@ pub fn cache_info(app: &App) -> Result<i32> {
         );
         for backend in &info.backends {
             let status = match &backend.error {
-                Some(err) => format!("error: {}", truncate(err, 80)),
+                Some(err) => format!("error: {}", truncate(&one_line(err), 80)),
                 None => count_label(backend.count, "package", "packages"),
             };
             let note = backend
                 .note
                 .as_ref()
-                .map(|note| format!(" — {note}"))
+                .map(|note| format!(" — {}", one_line(note)))
                 .unwrap_or_default();
             crate::outln!(
                 "      {:<10} {} ({} ms){}",
@@ -406,9 +406,16 @@ pub fn cache_info(app: &App) -> Result<i32> {
     Ok(0)
 }
 
+/// Collapse backend stderr/notes to one line so the per-backend table stays
+/// aligned when a manager emits multi-line errors.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn cache_clear(app: &App) -> Result<i32> {
     let path = cache::root().display().to_string();
     if app.opts.dry_run {
+        cache::clear_check()?;
         if app.opts.json {
             #[derive(Serialize)]
             struct Cleared {
@@ -464,4 +471,17 @@ pub fn cache_path(app: &App) -> Result<i32> {
         crate::outln!("{path}");
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn backend_errors_and_notes_stay_on_one_line() {
+        assert_eq!(
+            one_line("first line\nsecond\tline\r\n"),
+            "first line second line"
+        );
+    }
 }

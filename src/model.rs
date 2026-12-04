@@ -341,15 +341,24 @@ impl Package {
             );
         }
         let marker = if self.is_installed() { "*" } else { " " };
-        let name = pad(&self.name, 30);
+        let name = pad(&truncate(&self.name, 30), 30);
         let source = format!("[{}]", self.source_label());
-        let source = pad(&truncate(&source, 24), 24);
+        // Keep the installation/branch suffix visible; it is what
+        // distinguishes two installed Flatpak refs.
+        let source = pad(&truncate(&source, 40), 40);
         let desc = truncate(&self.description, 88);
         match &self.status {
-            Status::Upgrade { from } => format!(
-                "{} {}  {} → {}  {}  {}",
-                marker, name, from, self.version, source, desc
-            ),
+            Status::Upgrade { from } => {
+                let version = format!("{from} → {}", self.version);
+                format!(
+                    "{} {}  {}  {}  {}",
+                    marker,
+                    name,
+                    pad(&truncate(&version, 28), 28),
+                    source,
+                    desc
+                )
+            }
             _ => {
                 let version = if self.version.is_empty() {
                     "?".to_string()
@@ -360,7 +369,7 @@ impl Package {
                     "{} {}  {}  {}  {}",
                     marker,
                     name,
-                    pad(&version, 16),
+                    pad(&truncate(&version, 28), 28),
                     source,
                     desc
                 )
@@ -559,6 +568,22 @@ mod tests {
         assert!(display.contains("neovim"));
         assert!(display.contains("0.12.5-1 → 0.12.6-1"));
         assert!(display.contains("[extra]"));
+    }
+
+    #[test]
+    fn display_keeps_columns_aligned_for_long_values() {
+        let mut short = sample();
+        short.name = "x".into();
+        short.version = "1".into();
+        let mut long = sample();
+        long.name = "a-very-long-package-name-that-needs-truncation".into();
+        long.version = "1:2.0-1ubuntu1~24.04.1".into();
+        let column = |line: String| {
+            let byte = line.find('[').expect("source column");
+            line[..byte].chars().count()
+        };
+        assert_eq!(column(short.display()), column(long.display()));
+        assert!(long.display().contains("[extra]"));
     }
 
     #[test]
