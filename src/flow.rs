@@ -768,6 +768,16 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             mode.name()
         )));
     }
+    if app.opts.dry_run
+        && action != Action::Install
+        && cache::has_cache_data(mode)
+        && cache::load_current_index(mode).is_none()
+    {
+        app.out.warn(format!(
+            "the {} cache is stale; --dry-run is showing a stale plan",
+            mode.name()
+        ));
+    }
 
     // Keep the pre-refresh lookup as well: a refresh only queries the enabled
     // backends, so the fresh index may not contain evidence that an explicit
@@ -891,6 +901,47 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     }
 
     for request in unresolved {
+        if action != Action::Install
+            && request.name.contains(':')
+            && flatpak_ref_parts(&request.name).is_none()
+        {
+            if action == Action::Update {
+                if let Some(index) = cache::load_current_index(Mode::Updates)
+                    && let Some(mut pkg) = presence_lookup(
+                        &index,
+                        Mode::Updates,
+                        &request.name,
+                        request.backend.as_ref(),
+                    )
+                {
+                    pkg.name = request.name.clone();
+                    resolved.push(pkg);
+                    continue;
+                }
+                let authoritative = cache::load_current_index(Mode::Updates).is_some()
+                    && !app.manager.is_stale(Mode::Updates)
+                    && !app.manager.metadata_is_stale(Mode::Updates);
+                if authoritative {
+                    continue;
+                }
+                return Err(AppError::usage(format!(
+                    "refusing to update '{}': the update cache is stale; run `fzpm cache refresh --mode updates` first",
+                    request.name
+                )));
+            } else if action == Action::Remove
+                && let Some(index) = cache::load_current_index(Mode::Installed)
+                && let Some(mut pkg) = presence_lookup(
+                    &index,
+                    Mode::Installed,
+                    &request.name,
+                    request.backend.as_ref(),
+                )
+            {
+                pkg.name = request.name.clone();
+                resolved.push(pkg);
+                continue;
+            }
+        }
         // The lookup index is filtered to enabled backends. If the name still
         // exists in the pre-refresh index and has no allowed owner, it belongs
         // only to a disabled or unavailable backend: do not silently hand it
@@ -1081,7 +1132,12 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 // managers there is no cached update, so do not present an
                 // installed version as an update target.
                 if pkg.backend == BackendId::Flatpak {
-                    resolved.push(pkg);
+                    let authoritative = cache::load_current_index(Mode::Updates).is_some()
+                        && !app.manager.is_stale(Mode::Updates)
+                        && !app.manager.metadata_is_stale(Mode::Updates);
+                    if !authoritative {
+                        resolved.push(pkg);
+                    }
                 } else if cache::load_current_index(Mode::Updates).is_none()
                     || app.manager.is_stale(Mode::Updates)
                     || app.manager.metadata_is_stale(Mode::Updates)
@@ -1263,6 +1319,33 @@ fn entry_matches_presence(entry: &cache::IndexEntry, name: &str) -> bool {
             && name
                 .rsplit_once(':')
                 .is_some_and(|(base, _)| entry.name == base))
+}
+
+fn presence_lookup(
+    index: &[cache::IndexEntry],
+    mode: Mode,
+    name: &str,
+    backend: Option<&BackendId>,
+) -> Option<Package> {
+    for entry in index {
+        if entry_matches_name(entry, name) || !entry_matches_presence(entry, name) {
+            continue;
+        }
+        let Some(id) = entry
+            .key
+            .split_once(':')
+            .and_then(|(prefix, _)| BackendId::parse(prefix))
+        else {
+            continue;
+        };
+        if backend.is_some_and(|backend| &id != backend) {
+            continue;
+        }
+        if let Some(pkg) = cache::lookup_in_mode(mode, &entry.key) {
+            return Some(pkg);
+        }
+    }
+    None
 }
 
 fn is_runtime_ref(name: &str) -> bool {

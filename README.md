@@ -513,9 +513,9 @@ $XDG_CACHE_HOME/fzpm/v11/
 - `cache clear` removes fzpm's version directories, including older formats,
   but only when they carry fzpm's marker or recognizable cache contents. It
   never deletes unrelated files or arbitrary `vN` directories in a shared
-  `FZPM_CACHE_DIR`. An explicit `--no-refresh` remove/update refuses to act on
-  a generation-stale action cache (exit 2); re-run with `cache refresh` or
-  without `--no-refresh`. A real clear reports `cleared`/`removed` in JSON (human
+  `FZPM_CACHE_DIR`. An explicit `--no-refresh` selective update/remove refuses
+  to act on a generation-stale action cache (exit 2); `update --all` refreshes
+  metadata itself instead. A real clear reports `cleared`/`removed` in JSON (human
   output is `Cache cleared.` on full success). A partial clear reports the
   removed count and failing paths, exits non-zero, and includes an `error`
   field in JSON; the dry-run object includes `error: null`. A partial clear
@@ -540,7 +540,7 @@ fzpm --yes --json install neovim ripgrep
 fzpm --yes --json update --all
 
 # Update only packages that have updates, but show the commands first
-fzpm --yes --dry-run update
+fzpm --yes --dry-run update --all
 
 # Remove a package and parse the result
 fzpm --yes --json remove foo | jq '.success'

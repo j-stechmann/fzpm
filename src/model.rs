@@ -348,7 +348,7 @@ impl Package {
             );
         }
         let marker = if self.is_installed() { "*" } else { " " };
-        let name = pad(&self.name, 30);
+        let name = pad(&truncate(&self.name, 30), 30);
         let source = format!("[{}]", self.source_label());
         // Keep the installation/branch suffix visible; it is what
         // distinguishes two installed Flatpak refs.
@@ -596,11 +596,12 @@ mod tests {
         let mut long = sample();
         long.name = "a-very-long-package-name-that-needs-truncation".into();
         long.version = "1:2.0-1ubuntu1~24.04.1".into();
-        assert!(short.display().contains("[extra]"));
-        assert!(
-            long.display()
-                .contains("a-very-long-package-name-that-needs-truncation")
-        );
+        let column = |line: String| {
+            let byte = line.find('[').expect("source column");
+            line[..byte].chars().count()
+        };
+        assert_eq!(column(short.display()), column(long.display()));
+        assert!(long.display().contains('…'));
         assert!(long.display().contains("[extra]"));
     }
 
