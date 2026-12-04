@@ -53,6 +53,7 @@ pub(super) fn refresh_and_cache(
     // stale instead of hiding the change.
     let generation = cache::generation();
     let generation_stale = cache::generation_is_stale(mode);
+    let started = Instant::now();
     app.out.info(format!(
         "Building {} cache from {}…",
         mode.name(),
@@ -82,7 +83,6 @@ pub(super) fn refresh_and_cache(
         }
     }
 
-    let started = Instant::now();
     let mut result = app.manager.refresh_blocking(mode);
     annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
     for error in &result.errors {
@@ -137,7 +137,7 @@ pub(super) fn refresh_and_cache(
         ));
     } else {
         app.out.info(format!(
-            "Cached {} refreshed in {}ms ({}; {} preserved from backends not refreshed by this invocation).",
+            "Cached {} refreshed in {}ms ({}; {} preserved from failed or unrefreshed backends).",
             crate::util::count_label(fresh, "package", "packages"),
             total_ms,
             mode.name(),

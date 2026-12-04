@@ -518,7 +518,12 @@ fn write_refresh_stream(
         let packages = match write {
             Ok(refreshed) => {
                 outcome.wrote_cache = true;
-                refreshed.packages
+                // Another writer may have replaced the cache immediately
+                // after our write. Reload the coherent snapshot so the fzf
+                // reload matches what the cache now contains.
+                cache::load_coherent(context.mode)
+                    .map(|snapshot| snapshot.packages)
+                    .unwrap_or(refreshed.packages)
             }
             Err(err) => {
                 outcome.errors.push(format!("cache write: {err}"));

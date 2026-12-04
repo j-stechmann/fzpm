@@ -135,6 +135,7 @@ fn warn_stale_view(app: &App, mode: Mode) {
 }
 
 pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
+    let _root_lock = cache::RootLock::acquire(false);
     let mode = kind.mode();
     super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
@@ -159,6 +160,7 @@ pub fn search(
     refresh: bool,
     limit: Option<usize>,
 ) -> Result<i32> {
+    let _root_lock = cache::RootLock::acquire(false);
     let mode = kind.mode();
     super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
@@ -223,6 +225,9 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
         ));
     }
     super::warn_unavailable_backends(app);
+    // Hold the root lock across every requested mode so a concurrent clear
+    // cannot delete a mode between rebuilds.
+    let _root_lock = cache::RootLock::acquire(false);
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     let mut refreshed: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();
@@ -310,6 +315,7 @@ struct ModeInfo {
 }
 
 pub fn cache_info(app: &App) -> Result<i32> {
+    let _root_lock = cache::RootLock::acquire(false);
     super::warn_unavailable_backends(app);
     let view_filtered = app.manager.config.enabled.is_some();
     let view_ids = app.manager.ids();
@@ -432,7 +438,8 @@ pub fn cache_clear(app: &App) -> Result<i32> {
         }
         return Ok(0);
     }
-    let removed = cache::clear()?;
+    let outcome = cache::clear()?;
+    let error = (!outcome.failures.is_empty()).then(|| outcome.failures.join("; "));
     if app.opts.json {
         #[derive(Serialize)]
         struct Cleared {
@@ -440,19 +447,26 @@ pub fn cache_clear(app: &App) -> Result<i32> {
             dry_run: bool,
             removed: usize,
             path: String,
+            error: Option<String>,
         }
         app.out.print_json(&Cleared {
-            cleared: removed > 0,
+            cleared: outcome.removed > 0,
             dry_run: false,
-            removed,
+            removed: outcome.removed,
             path,
+            error: error.clone(),
         })?;
+    } else if let Some(error) = &error {
+        app.out.warn(format!(
+            "cache partially cleared ({} removed): {error}",
+            outcome.removed
+        ));
     } else {
         // Human output stays idempotent; the JSON `cleared`/`removed` fields
         // tell automation whether anything was actually deleted.
         app.out.essential("Cache cleared.");
     }
-    Ok(0)
+    Ok(i32::from(error.is_some()))
 }
 
 pub fn cache_path(app: &App) -> Result<i32> {

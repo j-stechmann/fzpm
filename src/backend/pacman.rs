@@ -112,6 +112,7 @@ pub struct ScratchDb {
     dir: PathBuf,
     #[cfg(unix)]
     _lock: Arc<File>,
+    _root_lock: crate::cache::RootLock,
 }
 
 impl ScratchDb {
@@ -138,6 +139,7 @@ pub fn fresh_sync_db() -> Option<ScratchDb> {
     {
         use std::os::fd::AsRawFd;
 
+        let root_lock = crate::cache::RootLock::acquire(false);
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -152,13 +154,17 @@ pub fn fresh_sync_db() -> Option<ScratchDb> {
             return Some(ScratchDb {
                 dir,
                 _lock: Arc::new(lock),
+                _root_lock: root_lock,
             });
         }
         None
     }
     #[cfg(not(unix))]
     {
-        fresh_sync_db_path().map(|dir| ScratchDb { dir })
+        fresh_sync_db_path().map(|dir| ScratchDb {
+            dir,
+            _root_lock: crate::cache::RootLock::acquire(false),
+        })
     }
 }
 
@@ -234,7 +240,17 @@ impl Pacman {
 
         // Withdraw the marker while the scratch database is rewritten in
         // place, so previews and -Si lookups never trust a half-updated DB.
-        let _ = std::fs::remove_file(&marker);
+        if let Err(err) = std::fs::remove_file(&marker)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return ScratchState {
+                dbpath: None,
+                note: format!(
+                    "cannot withdraw the scratch marker: {err}; using the local sync databases"
+                ),
+                metadata_failed: true,
+            };
+        }
         let mut last_detail = String::new();
         let mut last_status = None;
         for attempt in 0..3 {
@@ -251,7 +267,6 @@ impl Pacman {
                     let _ = std::fs::remove_file(&marker);
                     return ScratchState {
                         dbpath: None,
-                        #[cfg(unix)]
                         note: format!(
                             "checkupdates could not start: {err}; using the local sync databases"
                         ),
@@ -300,7 +315,6 @@ impl Pacman {
         };
         ScratchState {
             dbpath: None,
-            #[cfg(unix)]
             note,
             metadata_failed: true,
         }

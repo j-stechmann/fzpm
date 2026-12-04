@@ -327,7 +327,13 @@ impl Package {
                     format!("apt/{}", self.repo)
                 }
             }
-            BackendId::Dnf => format!("dnf/{}", self.repo),
+            BackendId::Dnf => {
+                if self.repo.is_empty() {
+                    "dnf".to_string()
+                } else {
+                    format!("dnf/{}", self.repo)
+                }
+            }
             BackendId::Custom(_) => self.backend.label().to_string(),
         }
     }

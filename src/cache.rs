@@ -184,12 +184,24 @@ fn process_start_time(_pid: u32) -> Option<u64> {
 
 #[cfg(unix)]
 fn process_is_alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return true;
+    }
+    // EPERM means the process exists but belongs to another user.
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(not(unix))]
 fn process_is_alive(_pid: u32) -> bool {
     true
+}
+
+fn reap_action_marker(path: &Path) {
+    // Bumping the generation makes any snapshot written under the dead
+    // action's token stale, even if the marker is removed below.
+    if bump_generation().is_ok() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn action_in_progress() -> bool {
@@ -208,17 +220,32 @@ fn action_in_progress() -> bool {
         // Markers are written atomically, so an unreadable or malformed file
         // cannot belong to a live writer. Remove it instead of disabling cache
         // freshness forever.
-        let Ok(data) = fs::read_to_string(entry.path()) else {
-            let _ = fs::remove_file(entry.path());
-            continue;
+        let data = match fs::read_to_string(entry.path()) {
+            Ok(data) => data,
+            Err(_) => {
+                if process_is_alive(pid) {
+                    active = true;
+                } else {
+                    reap_action_marker(&entry.path());
+                }
+                continue;
+            }
         };
         let mut fields = data.split_whitespace();
         let Some(recorded_pid) = fields.next().and_then(|pid| pid.parse::<u32>().ok()) else {
-            let _ = fs::remove_file(entry.path());
+            if process_is_alive(pid) {
+                active = true;
+            } else {
+                reap_action_marker(&entry.path());
+            }
             continue;
         };
         if recorded_pid != pid {
-            let _ = fs::remove_file(entry.path());
+            if process_is_alive(pid) {
+                active = true;
+            } else {
+                reap_action_marker(&entry.path());
+            }
             continue;
         }
         let start = fields.next().and_then(|start| start.parse::<u64>().ok());
@@ -238,7 +265,7 @@ fn action_in_progress() -> bool {
         if alive {
             active = true;
         } else {
-            let _ = fs::remove_file(entry.path());
+            reap_action_marker(&entry.path());
         }
     }
     active
@@ -336,6 +363,20 @@ impl RootLock {
                 _ => Err(LockError::Other(err)),
             }
         }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) struct RootLock;
+
+#[cfg(not(unix))]
+impl RootLock {
+    pub(crate) fn acquire(_exclusive: bool) -> Self {
+        Self
+    }
+
+    pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
+        Ok(Self)
     }
 }
 
@@ -815,6 +856,19 @@ fn prune_snapshots_in(dir: &Path) {
     }
 }
 
+/// Load an index only when the snapshot was built under the current
+/// generation. Cross-mode ownership decisions use this so a stale installed
+/// row cannot authorize an install/update after an action.
+pub fn load_current_index(mode: Mode) -> Option<Vec<IndexEntry>> {
+    let _lock = ModeLock::acquire(mode, false);
+    let meta = load_meta(mode)?;
+    let index = load_index_unlocked(mode);
+    if meta.count != index.len() || index_hash(&index) != meta.index_hash {
+        return None;
+    }
+    (meta.generation == generation()).then_some(index)
+}
+
 pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
     let _lock = ModeLock::acquire(mode, false);
     let index = load_index_unlocked(mode);
@@ -1124,8 +1178,31 @@ pub fn write_snapshot(path: &Path, lines: &[String]) -> Result<()> {
     write_lines_atomic(&tmp_path, path, lines)
 }
 
+fn create_temp_file(tmp: &Path) -> Result<(File, PathBuf)> {
+    for attempt in 0..16 {
+        let candidate = if attempt == 0 {
+            tmp.to_path_buf()
+        } else {
+            PathBuf::from(format!("{}.{attempt}", tmp.display()))
+        };
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((file, candidate)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(AppError::new(format!(
+        "could not create a temporary file beside {}",
+        tmp.display()
+    )))
+}
+
 fn write_lines_atomic(tmp: &Path, final_path: &Path, lines: &[String]) -> Result<()> {
-    let file = File::create(tmp)?;
+    let (file, tmp_path) = create_temp_file(tmp)?;
     let mut writer = BufWriter::new(file);
     for line in lines {
         writer.write_all(line.as_bytes())?;
@@ -1133,16 +1210,16 @@ fn write_lines_atomic(tmp: &Path, final_path: &Path, lines: &[String]) -> Result
     }
     writer.flush()?;
     drop(writer);
-    fs::rename(tmp, final_path)?;
+    fs::rename(tmp_path, final_path)?;
     Ok(())
 }
 
 fn write_atomic_bytes(tmp: &Path, final_path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = File::create(tmp)?;
+    let (mut file, tmp_path) = create_temp_file(tmp)?;
     file.write_all(bytes)?;
     file.flush()?;
     drop(file);
-    fs::rename(tmp, final_path)?;
+    fs::rename(tmp_path, final_path)?;
     Ok(())
 }
 
@@ -1338,14 +1415,16 @@ pub fn remove_session_file(path: &Path) {
 /// Validate without deleting, for `--dry-run cache clear`.
 pub fn clear_check() -> Result<()> {
     let cache_root = crate::util::cache_root();
-    if !cache_root.exists() {
-        return Ok(());
-    }
-    if !cache_root.is_dir() {
-        return Err(AppError::new(format!(
-            "cache root {} is not a directory",
-            cache_root.display()
-        )));
+    match fs::metadata(&cache_root) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+        Ok(meta) if !meta.is_dir() => {
+            return Err(AppError::new(format!(
+                "cache root {} is not a directory",
+                cache_root.display()
+            )));
+        }
+        Ok(_) => {}
     }
     match RootLock::try_exclusive() {
         Ok(_lock) => Ok(()),
@@ -1358,16 +1437,28 @@ pub fn clear_check() -> Result<()> {
     }
 }
 
-pub fn clear() -> Result<usize> {
+pub struct ClearOutcome {
+    pub removed: usize,
+    pub failures: Vec<String>,
+}
+
+pub fn clear() -> Result<ClearOutcome> {
     let cache_root = crate::util::cache_root();
-    if !cache_root.exists() {
-        return Ok(0);
-    }
-    if !cache_root.is_dir() {
-        return Err(AppError::new(format!(
-            "cache root {} is not a directory",
-            cache_root.display()
-        )));
+    match fs::metadata(&cache_root) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ClearOutcome {
+                removed: 0,
+                failures: Vec::new(),
+            });
+        }
+        Err(err) => return Err(err.into()),
+        Ok(meta) if !meta.is_dir() => {
+            return Err(AppError::new(format!(
+                "cache root {} is not a directory",
+                cache_root.display()
+            )));
+        }
+        Ok(_) => {}
     }
     let _root_lock = match RootLock::try_exclusive() {
         Ok(lock) => lock,
@@ -1388,10 +1479,18 @@ pub fn clear() -> Result<usize> {
     // FZPM_CACHE_DIR at a shared directory does not delete unrelated data.
     let entries = match fs::read_dir(&cache_root) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ClearOutcome {
+                removed: 0,
+                failures: Vec::new(),
+            });
+        }
         Err(err) => return Err(err.into()),
     };
-    let mut removed = 0;
+    let mut outcome = ClearOutcome {
+        removed: 0,
+        failures: Vec::new(),
+    };
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1405,15 +1504,15 @@ pub fn clear() -> Result<usize> {
         if !path.is_dir() || !looks_like_cache_dir(&path) {
             continue;
         }
-        fs::remove_dir_all(&path).map_err(|err| {
-            AppError::new(format!(
+        match fs::remove_dir_all(&path) {
+            Ok(()) => outcome.removed += 1,
+            Err(err) => outcome.failures.push(format!(
                 "cannot clear {}: {err}; check permissions and retry",
                 path.display()
-            ))
-        })?;
-        removed += 1;
+            )),
+        }
     }
-    Ok(removed)
+    Ok(outcome)
 }
 
 /// Whether a version-shaped directory is recognizably fzpm's.

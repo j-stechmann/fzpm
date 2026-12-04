@@ -2439,8 +2439,14 @@ exit 0
         env.log_contents()
     );
 
-    // A full ref may be installed with no pending update. It must resolve the
-    // installed user scope rather than inventing a system target.
+    // A full ref may be installed with no pending update. Rebuild installed
+    // evidence after the removal action so the update decision is not based on
+    // a generation-stale snapshot.
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&installed);
     env.clear_log();
     let installed_ref = env.run_with_env(
         &[
@@ -6023,6 +6029,20 @@ fn same_size_record_corruption_fails_closed() {
     assert!(
         text.contains("missing or corrupt") && !text.contains("-- foo"),
         "a corrupted record must fail closed instead of planning an action:\n{text}"
+    );
+
+    let pinned = env.run(&[
+        "--no-refresh",
+        "--yes",
+        "--dry-run",
+        "install",
+        "pacman:foo",
+    ]);
+    assert_eq!(pinned.status.code(), Some(2), "{}", stderr(&pinned));
+    assert!(
+        stderr(&pinned).contains("missing or corrupt"),
+        "a pinned request must also fail closed on a corrupt record:\n{}",
+        stderr(&pinned)
     );
 }
 

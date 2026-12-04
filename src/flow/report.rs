@@ -6,7 +6,6 @@ use serde::Serialize;
 
 use crate::backend::Action;
 use crate::model::Package;
-use crate::util::truncate;
 
 #[derive(Debug, Serialize)]
 pub(super) struct JsonPackage {
@@ -118,12 +117,15 @@ impl JsonResult {
 pub(super) fn cap(value: &str) -> String {
     const LIMIT: usize = 32 * 1024;
     if value.len() <= LIMIT {
-        value.to_string()
-    } else {
-        format!(
-            "{}\n… ({} bytes truncated)",
-            truncate(value, LIMIT),
-            value.len() - LIMIT
-        )
+        return value.to_string();
     }
+    let mut end = LIMIT;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n… ({} bytes truncated)",
+        &value[..end],
+        value.len() - end
+    )
 }

@@ -544,7 +544,7 @@ impl Manager {
     /// Start refreshing in the background. Emits `Package` messages as each
     /// backend produces them and a final `Done` per backend and `AllDone`.
     pub fn spawn_refresh(&self, mode: Mode, tx: Sender<RefreshMsg>) -> thread::JoinHandle<()> {
-        self.spawn_refresh_cancellable(mode, tx, CancelToken::new())
+        self.spawn_refresh_inner(mode, tx, None)
     }
 
     /// Start a refresh that can be stopped through `cancel`.
@@ -559,6 +559,15 @@ impl Manager {
         tx: Sender<RefreshMsg>,
         cancel: CancelToken,
     ) -> thread::JoinHandle<()> {
+        self.spawn_refresh_inner(mode, tx, Some(cancel))
+    }
+
+    fn spawn_refresh_inner(
+        &self,
+        mode: Mode,
+        tx: Sender<RefreshMsg>,
+        cancel: Option<CancelToken>,
+    ) -> thread::JoinHandle<()> {
         let backends = self.backends.clone();
         thread::spawn(move || {
             let mut handles = Vec::new();
@@ -568,12 +577,16 @@ impl Manager {
                 handles.push(thread::spawn(move || {
                     let started = Instant::now();
                     let mut count = 0usize;
-                    let result = cancel::with_token(cancel, || {
+                    let collect = |count: &mut usize, tx: &Sender<RefreshMsg>| {
                         backend.list(mode, &mut |pkg| {
-                            count += 1;
+                            *count += 1;
                             let _ = tx.send(RefreshMsg::Package(pkg));
                         })
-                    });
+                    };
+                    let result = match cancel {
+                        Some(token) => cancel::with_token(token, || collect(&mut count, &tx)),
+                        None => collect(&mut count, &tx),
+                    };
                     let (count, error) = match result {
                         Ok(n) => (n, None),
                         Err(err) => (count, Some(err)),
