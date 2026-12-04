@@ -155,7 +155,8 @@ impl ActionGuard {
         let start = process_start_time(pid)
             .map(|start| start.to_string())
             .unwrap_or_default();
-        fs::write(&path, format!("{pid} {start}\n"))?;
+        let tmp = root().join(format!("{ACTION_PREFIX}{pid}.tmp"));
+        write_atomic_bytes(&tmp, &path, format!("{pid} {start}\n").as_bytes())?;
         Ok(Self {
             path,
             _root_lock: root_lock,
@@ -204,25 +205,34 @@ fn action_in_progress() -> bool {
         else {
             continue;
         };
-        let marker = fs::read_to_string(entry.path()).ok().and_then(|data| {
-            let mut fields = data.split_whitespace();
-            let recorded_pid = fields.next()?.parse::<u32>().ok()?;
-            let start = fields.next().and_then(|start| start.parse::<u64>().ok());
-            (recorded_pid == pid).then_some(start)
-        });
-        let alive = match marker {
+        let Ok(data) = fs::read_to_string(entry.path()) else {
+            // A marker that cannot be read might be mid-write or inaccessible;
+            // never treat it as proof that no action is running.
+            active = true;
+            continue;
+        };
+        let mut fields = data.split_whitespace();
+        let Some(recorded_pid) = fields.next().and_then(|pid| pid.parse::<u32>().ok()) else {
+            active = true;
+            continue;
+        };
+        if recorded_pid != pid {
+            active = true;
+            continue;
+        }
+        let start = fields.next().and_then(|start| start.parse::<u64>().ok());
+        let alive = match start {
             // Where a start time is available, require both the PID and its
             // start time to match so a reused PID is not mistaken for a live
             // action.
-            Some(Some(start)) => match process_start_time(pid) {
+            Some(start) => match process_start_time(pid) {
                 Some(actual) => actual == start,
                 None => process_is_alive(pid),
             },
             // Without a start time, fall back to process existence. This may
             // keep a stale marker after PID reuse, but never drops the
             // in-progress invariant.
-            Some(None) => process_is_alive(pid),
-            None => false,
+            None => process_is_alive(pid),
         };
         if alive {
             active = true;
@@ -267,47 +277,45 @@ pub(crate) struct RootLock {
     file: Option<File>,
 }
 
+pub(crate) enum LockError {
+    Busy,
+    Other(std::io::Error),
+}
+
 #[cfg(unix)]
 impl RootLock {
     pub(crate) fn acquire(exclusive: bool) -> Self {
-        Self::acquire_with(exclusive, false)
+        match Self::acquire_result(exclusive, false) {
+            Ok(lock) => lock,
+            Err(_) => Self { file: None },
+        }
     }
 
     /// Try to take the exclusive lock without waiting. Used by `cache clear`
     /// so it reports an in-use cache instead of hanging behind a long refresh.
-    pub(crate) fn try_exclusive() -> Self {
-        Self::acquire_with(true, true)
+    pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
+        Self::acquire_result(true, true)
     }
 
-    fn acquire_with(exclusive: bool, nonblocking: bool) -> Self {
+    fn acquire_result(exclusive: bool, nonblocking: bool) -> std::result::Result<Self, LockError> {
         use std::os::fd::AsRawFd;
 
-        let cache = canonical_cache_root();
-        let parent = cache.parent().unwrap_or_else(|| Path::new("."));
-        let lock_name = format!(
-            ".fzpm-root-{:x}.lock",
-            crate::util::fnv1a(&cache.to_string_lossy())
-        );
-        // Keep the lock out of the cache (so `cache clear` leaves no artifact)
-        // and derive it from a canonical cache path (so a relative path, a
-        // symlink, or a different TMPDIR still reaches the same lock).
-        // A stable absolute location keeps processes together even when
-        // TMPDIR differs and keeps the lock out of the user-visible cache
-        // tree. Sibling and cache-local locations are fallbacks.
-        let shared_dir = Path::new("/tmp").join(".fzpm-locks");
-        let _ = fs::create_dir_all(&shared_dir);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&shared_dir, fs::Permissions::from_mode(0o1777));
+        // Lock the cache directory itself. Its inode is the lock identity, so
+        // a relative path, a symlink, a different TMPDIR or sudo all reach the
+        // same lock without a predictable world-writable file.
+        let cache = crate::util::cache_root();
+        fs::create_dir_all(&cache).map_err(LockError::Other)?;
+        let file = File::open(&cache).map_err(LockError::Other)?;
+        match file.metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(LockError::Other(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("cache root {} is not a directory", cache.display()),
+                )));
+            }
+            Err(err) => return Err(LockError::Other(err)),
         }
-        let shared = shared_dir.join(&lock_name);
-        let candidates = [
-            shared,
-            parent.join(&lock_name),
-            cache.join(".root.lock"),
-            std::env::temp_dir().join(&lock_name),
-        ];
         let mut operation = if exclusive {
             libc::LOCK_EX
         } else {
@@ -316,48 +324,17 @@ impl RootLock {
         if nonblocking {
             operation |= libc::LOCK_NB;
         }
-        for lock in candidates {
-            if let Some(dir) = lock.parent() {
-                let _ = fs::create_dir_all(dir);
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            Ok(Self { file: Some(file) })
+        } else {
+            let err = std::io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN => {
+                    Err(LockError::Busy)
+                }
+                _ => Err(LockError::Other(err)),
             }
-            let Ok(file) = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(lock)
-            else {
-                continue;
-            };
-            // Do not fall through to a different lock file after this one was
-            // opened: that would bypass a lock another process is holding.
-            return if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-                Self { file: Some(file) }
-            } else {
-                Self { file: None }
-            };
         }
-        Self { file: None }
-    }
-
-    pub(crate) fn is_held(&self) -> bool {
-        self.file.is_some()
-    }
-}
-
-#[cfg(unix)]
-fn canonical_cache_root() -> PathBuf {
-    let cache = crate::util::cache_root();
-    if let Ok(canonical) = fs::canonicalize(&cache) {
-        return canonical;
-    }
-    let absolute = std::path::absolute(&cache).unwrap_or(cache);
-    match (absolute.parent(), absolute.file_name()) {
-        (Some(parent), Some(name)) => parent
-            .canonicalize()
-            .map(|parent| parent.join(name))
-            .unwrap_or(absolute),
-        _ => absolute,
     }
 }
 
@@ -369,24 +346,6 @@ impl Drop for RootLock {
         if let Some(file) = &self.file {
             let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         }
-    }
-}
-
-#[cfg(not(unix))]
-pub(crate) struct RootLock;
-
-#[cfg(not(unix))]
-impl RootLock {
-    pub(crate) fn acquire(_exclusive: bool) -> Self {
-        Self
-    }
-
-    pub(crate) fn try_exclusive() -> Self {
-        Self
-    }
-
-    pub(crate) fn is_held(&self) -> bool {
-        true
     }
 }
 
@@ -512,6 +471,42 @@ pub struct SnapshotState {
     pub generation_stale: bool,
     pub meta: Option<CacheMeta>,
     pub index: Vec<IndexEntry>,
+}
+
+pub struct SnapshotReport {
+    pub has_data: bool,
+    pub coherent: bool,
+    pub generation_stale: bool,
+    pub meta: Option<CacheMeta>,
+}
+
+/// Deep single-lock read used by `cache info`: also validates record hashes.
+pub fn snapshot_report(mode: Mode) -> SnapshotReport {
+    let _lock = ModeLock::acquire(mode, false);
+    let meta = load_meta(mode);
+    let index = load_index_unlocked(mode);
+    let (packages, shards_valid) = match &meta {
+        Some(meta) => load_packages_with_manifest(mode, Some(&meta.shards)),
+        None => (Vec::new(), false),
+    };
+    let coherent = meta
+        .as_ref()
+        .is_some_and(|meta| shards_valid && parts_are_coherent(mode, meta, &index, &packages));
+    let has_data = has_cache_data(mode);
+    let current = generation();
+    let generation_stale = if !has_data {
+        false
+    } else {
+        meta.as_ref()
+            .map(|meta| meta.generation != current)
+            .unwrap_or(true)
+    };
+    SnapshotReport {
+        has_data,
+        coherent,
+        generation_stale,
+        meta,
+    }
 }
 
 pub fn snapshot_state(mode: Mode) -> SnapshotState {
@@ -869,7 +864,11 @@ pub fn load_meta(mode: Mode) -> Option<CacheMeta> {
 
 pub fn cache_age_seconds(mode: Mode) -> Option<i64> {
     let meta = load_meta(mode)?;
-    Some((now_secs() - meta.updated_at).max(0))
+    Some(meta_age_seconds(meta.updated_at))
+}
+
+pub fn meta_age_seconds(updated_at: i64) -> i64 {
+    (now_secs() - updated_at).max(0)
 }
 
 fn shard_for(key: &str) -> u64 {
@@ -1347,13 +1346,15 @@ pub fn clear_check() -> Result<()> {
             cache_root.display()
         )));
     }
-    let root_lock = RootLock::try_exclusive();
-    if !root_lock.is_held() {
-        return Err(AppError::new(
+    match RootLock::try_exclusive() {
+        Ok(_lock) => Ok(()),
+        Err(LockError::Busy) => Err(AppError::new(
             "the cache is in use by another fzpm process; retry after it finishes",
-        ));
+        )),
+        Err(LockError::Other(err)) => Err(AppError::new(format!(
+            "could not acquire the fzpm cache lock: {err}"
+        ))),
     }
-    Ok(())
 }
 
 pub fn clear() -> Result<usize> {
@@ -1367,13 +1368,19 @@ pub fn clear() -> Result<usize> {
             cache_root.display()
         )));
     }
-    let root_lock = RootLock::try_exclusive();
-    if !root_lock.is_held() {
-        return Err(AppError::new(
-            "the cache is in use by another fzpm process; retry after it finishes",
-        ));
-    }
-    let _root_lock = root_lock;
+    let _root_lock = match RootLock::try_exclusive() {
+        Ok(lock) => lock,
+        Err(LockError::Busy) => {
+            return Err(AppError::new(
+                "the cache is in use by another fzpm process; retry after it finishes",
+            ));
+        }
+        Err(LockError::Other(err)) => {
+            return Err(AppError::new(format!(
+                "could not acquire the fzpm cache lock: {err}"
+            )));
+        }
+    };
     // Remove every fzpm version directory, including snapshots left by an
     // older cache format. A version-shaped directory is only touched when it
     // carries fzpm's marker or recognizable cache contents, so pointing
@@ -1619,6 +1626,19 @@ mod tests {
         assert!(generation_is_stale(Mode::Available));
         drop(action);
         assert!(generation_is_stale(Mode::Available));
+    }
+
+    #[test]
+    fn exclusive_root_lock_reports_busy_while_shared_is_held() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        let shared = RootLock::acquire(false);
+        assert!(matches!(RootLock::try_exclusive(), Err(LockError::Busy)));
+        drop(shared);
+        assert!(RootLock::try_exclusive().is_ok());
     }
 
     #[test]

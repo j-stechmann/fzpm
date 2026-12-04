@@ -355,14 +355,13 @@ impl Manager {
             .is_some_and(|id| self.allows(&id))
     }
 
-    /// Whether the cache metadata covers every backend this invocation handles.
+    /// Whether every backend this invocation handles has a fresh statistic in
+    /// one coherent snapshot.
     ///
-    /// This is deliberately weaker than freshness: a snapshot can cover a
-    /// backend while still being stale. It answers "was this backend part of
-    /// the snapshot at all", which keeps an empty but successfully refreshed
-    /// cache usable under `--no-refresh`. A failed attempt is not coverage: an
-    /// empty index from a failed backend must be rebuilt or reported as
-    /// missing, not mistaken for a valid empty result.
+    /// This keeps an empty but successfully refreshed cache usable under
+    /// `--no-refresh`. A failed or preserved attempt is not coverage: an empty
+    /// index from a failed backend must be rebuilt or reported as missing, not
+    /// mistaken for a valid empty result.
     pub fn cache_has_backends(&self, mode: Mode) -> bool {
         let state = crate::cache::snapshot_state(mode);
         state.coherent
@@ -393,14 +392,17 @@ impl Manager {
     /// refresh does not count as fresh either, so another invocation retries
     /// it.
     pub fn is_stale(&self, mode: Mode) -> bool {
-        let state = crate::cache::snapshot_state(mode);
+        self.is_stale_report(&crate::cache::snapshot_state(mode))
+    }
+
+    pub(crate) fn is_stale_report(&self, state: &crate::cache::SnapshotState) -> bool {
         if !state.has_data {
             return false;
         }
         if !state.coherent || state.generation_stale {
             return true;
         }
-        let Some(meta) = state.meta else {
+        let Some(meta) = &state.meta else {
             return true;
         };
         let present: std::collections::HashSet<&str> = meta
@@ -410,6 +412,34 @@ impl Manager {
             .map(|stat| stat.backend.as_str())
             .collect();
         self.ids().iter().any(|id| !present.contains(id.as_str()))
+    }
+
+    pub(crate) fn is_stale_report_deep(&self, report: &crate::cache::SnapshotReport) -> bool {
+        if !report.has_data {
+            return false;
+        }
+        if !report.coherent || report.generation_stale {
+            return true;
+        }
+        let Some(meta) = &report.meta else {
+            return true;
+        };
+        let present: std::collections::HashSet<&str> = meta
+            .backends
+            .iter()
+            .filter(|stat| stat.is_fresh())
+            .map(|stat| stat.backend.as_str())
+            .collect();
+        self.ids().iter().any(|id| !present.contains(id.as_str()))
+    }
+
+    pub(crate) fn metadata_is_stale_in(&self, meta: &crate::cache::CacheMeta) -> bool {
+        self.ids().iter().any(|id| {
+            meta.backends
+                .iter()
+                .find(|stat| stat.backend == id.as_str())
+                .is_some_and(BackendStat::metadata_is_stale)
+        })
     }
 
     /// Whether a backend in this view was listed without its required

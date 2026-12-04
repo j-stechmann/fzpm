@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
@@ -22,6 +22,8 @@ use crate::util::{
 #[derive(Clone, Debug)]
 struct ScratchState {
     dbpath: Option<PathBuf>,
+    #[cfg(unix)]
+    _hold: Option<Arc<File>>,
     note: String,
     /// A rootless refresh was attempted but failed, so the listing uses the
     /// system's existing sync databases.
@@ -62,7 +64,7 @@ fn sync_dir_has_dbs(dir: &Path) -> bool {
 /// lock, and retry, multiplying mirror traffic.
 struct ScratchLock {
     #[cfg(unix)]
-    _file: File,
+    file: Arc<File>,
 }
 
 #[cfg(unix)]
@@ -81,7 +83,9 @@ fn lock_scratch(dir: &Path, cancel: &CancelToken) -> Result<ScratchLock, String>
     loop {
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc == 0 {
-            return Ok(ScratchLock { _file: file });
+            return Ok(ScratchLock {
+                file: Arc::new(file),
+            });
         }
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
@@ -110,15 +114,21 @@ fn lock_scratch(_dir: &Path, _cancel: &CancelToken) -> Result<ScratchLock, Strin
 pub struct ScratchDb {
     dir: PathBuf,
     #[cfg(unix)]
-    _lock: File,
+    _lock: Arc<File>,
 }
 
 impl ScratchDb {
     pub fn path(&self) -> &Path {
         &self.dir
     }
+
+    #[cfg(unix)]
+    fn into_file(self) -> Arc<File> {
+        self._lock
+    }
 }
 
+#[cfg(not(unix))]
 fn fresh_sync_db_path() -> Option<PathBuf> {
     let dir = crate::cache::pacman_sync_dir();
     (dir.join("fresh").is_file() && sync_dir_has_dbs(&dir)).then_some(dir)
@@ -147,7 +157,10 @@ pub fn fresh_sync_db() -> Option<ScratchDb> {
             return None;
         }
         if dir.join("fresh").is_file() && sync_dir_has_dbs(&dir) {
-            return Some(ScratchDb { dir, _lock: lock });
+            return Some(ScratchDb {
+                dir,
+                _lock: Arc::new(lock),
+            });
         }
         None
     }
@@ -186,6 +199,8 @@ impl Pacman {
             let _ = std::fs::remove_file(&marker);
             return ScratchState {
                 dbpath: None,
+                #[cfg(unix)]
+                _hold: None,
                 note:
                     "checkupdates (pacman-contrib) is not installed; using the local sync databases"
                         .to_string(),
@@ -199,6 +214,8 @@ impl Pacman {
             let _ = std::fs::remove_file(&marker);
             return ScratchState {
                 dbpath: None,
+                #[cfg(unix)]
+                _hold: None,
                 note: format!(
                     "cannot create {}: {err}; using the local sync databases",
                     dir.display()
@@ -211,14 +228,22 @@ impl Pacman {
         // cross-process lock so only one of them runs `checkupdates`; otherwise
         // they fight over pacman's lock and retry, multiplying mirror traffic.
         let cancel = cancel::current().unwrap_or_default();
-        let _lock = match lock_scratch(&dir, &cancel) {
+        let lock = match lock_scratch(&dir, &cancel) {
             Ok(lock) => lock,
             Err(err) => {
                 // Even a scratch database left by an earlier successful run is
                 // not evidence that this refresh reached the network, so the
                 // listing must not be presented as current metadata.
+                let guard = fresh_sync_db();
+                let dbpath = guard.as_ref().map(|db| db.path().to_path_buf());
+                #[cfg(unix)]
+                let hold = guard.map(ScratchDb::into_file);
+                #[cfg(not(unix))]
+                let _ = guard;
                 return ScratchState {
-                    dbpath: fresh_sync_db_path(),
+                    dbpath,
+                    #[cfg(unix)]
+                    _hold: hold,
                     note: format!("{err}; using the previous scratch database"),
                     metadata_failed: true,
                 };
@@ -244,6 +269,8 @@ impl Pacman {
                     let _ = std::fs::remove_file(&marker);
                     return ScratchState {
                         dbpath: None,
+                        #[cfg(unix)]
+                        _hold: None,
                         note: format!(
                             "checkupdates could not start: {err}; using the local sync databases"
                         ),
@@ -257,8 +284,12 @@ impl Pacman {
                 // removed only if every attempt fails, so a failed refresh can
                 // never leave a half-written scratch database looking fresh.
                 let _ = std::fs::write(&marker, b"ok\n");
+                #[cfg(unix)]
+                let hold = Some(lock.file.clone());
                 return ScratchState {
                     dbpath: Some(dir),
+                    #[cfg(unix)]
+                    _hold: hold,
                     note: if output.status.code() == Some(2) {
                         "no updates (fresh via checkupdates)".to_string()
                     } else {
@@ -284,6 +315,8 @@ impl Pacman {
         };
         ScratchState {
             dbpath: None,
+            #[cfg(unix)]
+            _hold: None,
             note,
             metadata_failed: true,
         }

@@ -44,7 +44,8 @@ $ fzpm remove           # pick installed packages, confirm, remove
    repository/remote, or compare versions itself. Most previews run the
    manager's own info command (`pacman -Sii`, `<helper> -Siia`,
    `flatpak search`, `apt show`, `dnf info`), so the manager decides what is
-   shown; installed/update Flatpak rows use a cached ref summary. The
+   shown; the installed picker and the update view use a cached ref summary
+   for Flatpak, while the available view always runs `flatpak search`. The
    install command lets the manager resolve. Different package managers remain
    separate.
 
@@ -279,10 +280,12 @@ Pressing `ESC` cancels the picker and prints the corresponding
   backend's info command and prints the output verbatim: `pacman -Sii <name>`
   for pacman, `<helper> -Siia <name>` for the AUR, `flatpak search <app>`,
   `apt show <name>` and `dnf info <name>`. The remove picker uses the installed
-  stanza instead (`pacman -Qi` / `<helper> -Qi`). Installed and update Flatpak rows are the
-  exception: their preview is a cache summary of the application ID, version,
-  origin, installation, branch and full ref, because that is what distinguishes
-  two installed branches/installations. The synthetic `ALL` entry is instead a
+  stanza instead (`pacman -Qi` / `<helper> -Qi`). Rows in the installed picker
+  and the update view are the exception: their preview is a cache summary of
+  the application ID, version, origin, installation, branch and full ref,
+  because that is what distinguishes two installed branches/installations. The
+  available view always runs `flatpak search`, even when the app is already
+  installed. The synthetic `ALL` entry is instead a
   short card built on demand from the same plans the action runs, including the
   sudo wrapper when one is needed. fzpm does not colorize either view.
 - Cached lines are written to fzf before the network/backends are touched. New
@@ -294,7 +297,8 @@ Pressing `ESC` cancels the picker and prints the corresponding
   backends/repositories or resolve repository/version itself. Backends store
   `pacman -Slq` names, `paru -Sl` names, flatpak app IDs, `apt list` candidates
   and dnf's latest rows. Most previews ask the manager for its own details;
-  installed and update Flatpak rows show a cached ref summary instead.
+  the installed picker and update view show a cached Flatpak ref summary, while
+  the available view always runs `flatpak search`.
 
 Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
 `ALT-P` toggle the preview, `ALT-K`/`ALT-J` scroll the preview,
@@ -506,9 +510,9 @@ $XDG_CACHE_HOME/fzpm/v11/
   `FZPM_CACHE_DIR`. A real clear reports `cleared`/`removed` in JSON (human
   output stays the idempotent `Cache cleared.`), and `--dry-run cache clear`
   reports that it would clear the cache without deleting anything; it does
-  not enumerate old version directories. A real clear fails with an in-use
-  error instead of waiting when another fzpm process is refreshing or acting
-  on the same cache.
+  not enumerate old version directories. A real or dry-run clear fails with an
+  in-use error instead of waiting when another fzpm process is refreshing or
+  acting on the same cache.
 - Cache version is part of the path (`v11`), so format changes never read
   incompatible files. `meta.json` also records its version and is rejected if
   it does not match.

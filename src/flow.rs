@@ -843,6 +843,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // A pinned request (`pacman:foo`) deliberately targets its backend and
         // must not be rejected because another backend also knows the name.
         let mut allowed_owner: Option<BackendId> = None;
+        let mut available_only = false;
         if request.backend.is_none() {
             // Installed/update evidence is authoritative; only fall back to
             // available rows when it contains no owner at all. This prevents an
@@ -867,17 +868,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 primary
             };
             allowed_owner = scan.allowed;
-            if allowed_owner.is_none() && scan.available_only && action != Action::Install {
-                let operation = if action == Action::Update {
-                    "update"
-                } else {
-                    "remove"
-                };
-                return Err(AppError::usage(format!(
-                    "'{}' is available but not installed; nothing to {operation}",
-                    request.name
-                )));
-            }
+            available_only = scan.available_only;
             if allowed_owner.is_none() {
                 if let Some(id) = scan.disabled {
                     return Err(AppError::usage(format!(
@@ -926,6 +917,17 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             return Err(AppError::usage(format!(
                 "the {} cache is incomplete and cannot identify the owner of '{}'; run `fzpm cache refresh` first",
                 names, request.name
+            )));
+        }
+        if allowed_owner.is_none() && available_only && action != Action::Install {
+            let operation = if action == Action::Update {
+                "update"
+            } else {
+                "remove"
+            };
+            return Err(AppError::usage(format!(
+                "'{}' is available but not installed; nothing to {operation}",
+                request.name
             )));
         }
         if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {

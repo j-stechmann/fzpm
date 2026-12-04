@@ -316,11 +316,9 @@ pub fn cache_info(app: &App) -> Result<i32> {
     let no_view_backend = view_filtered && view_ids.is_empty();
     let mut infos = Vec::new();
     for mode in Mode::all() {
-        let meta = cache::load_meta(mode);
-        let mut backends = meta
-            .as_ref()
-            .map(|meta| meta.backends.clone())
-            .unwrap_or_default();
+        let report = cache::snapshot_report(mode);
+        let meta = report.meta.as_ref();
+        let mut backends = meta.map(|meta| meta.backends.clone()).unwrap_or_default();
         if view_filtered {
             backends.retain(|stat| view_ids.iter().any(|id| id.as_str() == stat.backend));
         }
@@ -328,14 +326,13 @@ pub fn cache_info(app: &App) -> Result<i32> {
         let count = if view_filtered {
             backends.iter().map(|stat| stat.count).sum()
         } else {
-            meta.as_ref().map(|meta| meta.count).unwrap_or(0)
+            meta.map(|meta| meta.count).unwrap_or(0)
         };
         let updated_at = if view_empty {
             None
         } else {
-            meta.as_ref().map(|meta| meta.updated_at)
+            meta.map(|meta| meta.updated_at)
         };
-        let coherent = cache::load_coherent(mode).is_some();
         infos.push(ModeInfo {
             mode: mode.name().to_string(),
             count,
@@ -344,14 +341,14 @@ pub fn cache_info(app: &App) -> Result<i32> {
             age_seconds: if view_empty {
                 None
             } else {
-                cache::cache_age_seconds(mode)
+                updated_at.map(cache::meta_age_seconds)
             },
             stale: no_view_backend
-                || (cache::has_cache_data(mode) && !coherent)
-                || app.manager.is_stale(mode),
-            metadata_stale: app.manager.metadata_is_stale(mode),
-            coherent,
-            missing: !cache::has_cache_data(mode) || view_empty,
+                || (report.has_data && !report.coherent)
+                || app.manager.is_stale_report_deep(&report),
+            metadata_stale: meta.is_some_and(|meta| app.manager.metadata_is_stale_in(meta)),
+            coherent: report.coherent,
+            missing: !report.has_data || view_empty,
             backends,
         });
     }
