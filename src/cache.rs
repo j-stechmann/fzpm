@@ -1491,9 +1491,23 @@ pub fn clear() -> Result<ClearOutcome> {
     let pending: Vec<PathBuf> = fs::read_to_string(&pending_path)
         .unwrap_or_default()
         .lines()
-        .map(PathBuf::from)
-        .filter(|path| path.starts_with(&cache_root) && path.is_dir())
-        .filter(|path| looks_like_cache_dir(path) || is_empty_dir(path))
+        .filter_map(|name| {
+            // Persist only direct version-directory names, never arbitrary
+            // paths, so `..` or the cache root itself cannot be targeted.
+            let version_dir = name.strip_prefix('v').is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+            });
+            if !version_dir
+                || name.contains('/')
+                || name.contains('\\')
+                || name == "."
+                || name == ".."
+            {
+                return None;
+            }
+            let path = cache_root.join(name);
+            (path.is_dir() && (looks_like_cache_dir(&path) || is_empty_dir(&path))).then_some(path)
+        })
         .collect();
     let mut candidates = pending;
     for entry in entries {
@@ -1533,7 +1547,10 @@ pub fn clear() -> Result<ClearOutcome> {
     } else {
         let lines: Vec<String> = failed_paths
             .iter()
-            .map(|path| path.display().to_string())
+            .filter_map(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+            })
             .collect();
         let tmp = cache_root.join(".clear-pending.tmp");
         let _ = write_atomic_bytes(&tmp, &pending_path, (lines.join("\n") + "\n").as_bytes());
@@ -1777,6 +1794,27 @@ mod tests {
             meta.generation
         );
         assert!(!root().join(".action-999999").exists());
+    }
+
+    #[test]
+    fn pending_clear_names_cannot_escape_the_cache_root() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(cache.join("v11")).unwrap();
+        fs::write(cache.join("v11/.fzpm-cache"), b"fzpm\n").unwrap();
+        let victim = dir.path().join("victim");
+        fs::create_dir_all(&victim).unwrap();
+        fs::write(victim.join("keep"), b"keep").unwrap();
+        fs::write(cache.join(".clear-pending"), b"../victim\n").unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", &cache);
+        }
+        clear().unwrap();
+        assert!(
+            victim.join("keep").exists(),
+            "pending clear escaped the cache root"
+        );
     }
 
     #[test]

@@ -507,12 +507,16 @@ $XDG_CACHE_HOME/fzpm/v11/
 - `cache clear` removes fzpm's version directories, including older formats,
   but only when they carry fzpm's marker or recognizable cache contents. It
   never deletes unrelated files or arbitrary `vN` directories in a shared
-  `FZPM_CACHE_DIR`. A real clear reports `cleared`/`removed` in JSON (human
+  `FZPM_CACHE_DIR`. An explicit `--no-refresh` remove/update refuses to act on
+  a generation-stale action cache (exit 2); re-run with `cache refresh` or
+  without `--no-refresh`. A real clear reports `cleared`/`removed` in JSON (human
   output is `Cache cleared.` on full success). A partial clear reports the
   removed count and failing paths, exits non-zero, and includes an `error`
-  field in JSON; the dry-run object includes `error: null`. `--dry-run cache
-  clear` reports that it would clear the cache without deleting anything; it
-  does not enumerate old version directories. A real or dry-run clear fails with an
+  field in JSON; the dry-run object includes `error: null`. A partial clear
+  records the remaining version-directory names in `<cache>/.clear-pending`
+  and retries them on the next clear. `--dry-run cache clear` reports that it
+  would clear the cache without deleting anything; it does not enumerate old
+  version directories. A real or dry-run clear fails with an
   in-use error instead of waiting when another fzpm process is refreshing or
   acting on the same cache. Dry-run validates the root type and lock state; it
   does not preflight every version directory's removal permissions.

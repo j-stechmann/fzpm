@@ -749,7 +749,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     }
 
     if action != Action::Install
-        && (app.opts.no_refresh || app.opts.dry_run)
+        && app.opts.no_refresh
         && cache::has_cache_data(mode)
         && cache::load_current_index(mode).is_none()
     {
