@@ -502,7 +502,9 @@ $XDG_CACHE_HOME/fzpm/v11/
   `FZPM_CACHE_DIR`. A real clear reports `cleared`/`removed` in JSON (human
   output stays the idempotent `Cache cleared.`), and `--dry-run cache clear`
   reports that it would clear the cache without deleting anything; it does
-  not enumerate old version directories.
+  not enumerate old version directories. A real clear fails with an in-use
+  error instead of waiting when another fzpm process is refreshing or acting
+  on the same cache.
 - Cache version is part of the path (`v11`), so format changes never read
   incompatible files. `meta.json` also records its version and is rejected if
   it does not match.

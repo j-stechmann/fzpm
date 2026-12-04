@@ -270,6 +270,16 @@ pub(crate) struct RootLock {
 #[cfg(unix)]
 impl RootLock {
     pub(crate) fn acquire(exclusive: bool) -> Self {
+        Self::acquire_with(exclusive, false)
+    }
+
+    /// Try to take the exclusive lock without waiting. Used by `cache clear`
+    /// so it reports an in-use cache instead of hanging behind a long refresh.
+    pub(crate) fn try_exclusive() -> Self {
+        Self::acquire_with(true, true)
+    }
+
+    fn acquire_with(exclusive: bool, nonblocking: bool) -> Self {
         use std::os::fd::AsRawFd;
 
         let cache = canonical_cache_root();
@@ -286,11 +296,14 @@ impl RootLock {
             cache.join(".root.lock"),
             std::env::temp_dir().join(&lock_name),
         ];
-        let operation = if exclusive {
+        let mut operation = if exclusive {
             libc::LOCK_EX
         } else {
             libc::LOCK_SH
         };
+        if nonblocking {
+            operation |= libc::LOCK_NB;
+        }
         for lock in candidates {
             let Ok(file) = OpenOptions::new()
                 .create(true)
@@ -301,9 +314,13 @@ impl RootLock {
             else {
                 continue;
             };
-            if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-                return Self { file: Some(file) };
-            }
+            // Do not fall through to a different lock file after this one was
+            // opened: that would bypass a lock another process is holding.
+            return if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+                Self { file: Some(file) }
+            } else {
+                Self { file: None }
+            };
         }
         Self { file: None }
     }
@@ -346,6 +363,10 @@ pub(crate) struct RootLock;
 #[cfg(not(unix))]
 impl RootLock {
     pub(crate) fn acquire(_exclusive: bool) -> Self {
+        Self
+    }
+
+    pub(crate) fn try_exclusive() -> Self {
         Self
     }
 
@@ -1310,10 +1331,10 @@ pub fn clear() -> Result<usize> {
             cache_root.display()
         )));
     }
-    let root_lock = RootLock::acquire(true);
+    let root_lock = RootLock::try_exclusive();
     if !root_lock.is_held() {
         return Err(AppError::new(
-            "could not acquire the fzpm cache lock; check permissions and retry",
+            "the cache is in use by another fzpm process; retry after it finishes",
         ));
     }
     let _root_lock = root_lock;
