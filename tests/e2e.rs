@@ -7165,6 +7165,16 @@ fn update_of_an_available_only_package_fails_closed() {
         text.contains("available but not installed") && !text.contains("pacman -S"),
         "an available-only package must not be installed by update:\n{text}"
     );
+
+    for action in ["update", "remove"] {
+        let pinned = env.run(&["--no-refresh", "--yes", "--dry-run", action, "pacman:foo"]);
+        assert_eq!(pinned.status.code(), Some(2), "{}", stderr(&pinned));
+        let text = format!("{}{}", stdout(&pinned), stderr(&pinned));
+        assert!(
+            text.contains("available but not installed") && !text.contains("pacman -S"),
+            "a pinned available-only package must not be {action}d:\n{text}"
+        );
+    }
 }
 
 #[test]

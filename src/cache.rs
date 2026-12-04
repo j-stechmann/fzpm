@@ -205,19 +205,20 @@ fn action_in_progress() -> bool {
         else {
             continue;
         };
+        // Markers are written atomically, so an unreadable or malformed file
+        // cannot belong to a live writer. Remove it instead of disabling cache
+        // freshness forever.
         let Ok(data) = fs::read_to_string(entry.path()) else {
-            // A marker that cannot be read might be mid-write or inaccessible;
-            // never treat it as proof that no action is running.
-            active = true;
+            let _ = fs::remove_file(entry.path());
             continue;
         };
         let mut fields = data.split_whitespace();
         let Some(recorded_pid) = fields.next().and_then(|pid| pid.parse::<u32>().ok()) else {
-            active = true;
+            let _ = fs::remove_file(entry.path());
             continue;
         };
         if recorded_pid != pid {
-            active = true;
+            let _ = fs::remove_file(entry.path());
             continue;
         }
         let start = fields.next().and_then(|start| start.parse::<u64>().ok());
@@ -1626,6 +1627,25 @@ mod tests {
         assert!(generation_is_stale(Mode::Available));
         drop(action);
         assert!(generation_is_stale(Mode::Available));
+    }
+
+    #[test]
+    fn malformed_action_marker_is_removed() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        fs::create_dir_all(root()).unwrap();
+        fs::write(root().join(".action-999999"), b"garbage\n").unwrap();
+        write_cache_at(Mode::Available, &[pkg("foo", "extra")], &[], "active").unwrap();
+        let meta = load_meta(Mode::Available).expect("meta");
+        assert!(
+            !meta.generation.ends_with(":in-progress"),
+            "{}",
+            meta.generation
+        );
+        assert!(!root().join(".action-999999").exists());
     }
 
     #[test]

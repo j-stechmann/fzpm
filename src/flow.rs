@@ -887,6 +887,60 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 }
             }
         }
+        if action != Action::Install
+            && let Some(backend) = request.backend.as_ref()
+        {
+            let mut available_match = false;
+            let mut installed_evidence = false;
+            for entry in &available_evidence {
+                if !key_matches_name(&entry.key, &request.name) {
+                    continue;
+                }
+                let Some(id) = entry
+                    .key
+                    .split_once(':')
+                    .and_then(|(prefix, _)| BackendId::parse(prefix))
+                else {
+                    continue;
+                };
+                if &id != backend {
+                    continue;
+                }
+                let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
+                    return Err(AppError::usage(format!(
+                        "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                        entry.key
+                    )));
+                };
+                available_match = true;
+                if pkg.is_installed() {
+                    installed_evidence = true;
+                }
+            }
+            if available_match {
+                installed_evidence |= full_index.iter().any(|(mode, entry)| {
+                    *mode != Mode::Available
+                        && key_matches_name(&entry.key, &request.name)
+                        && entry
+                            .key
+                            .split_once(':')
+                            .and_then(|(prefix, _)| BackendId::parse(prefix))
+                            .as_ref()
+                            == Some(backend)
+                });
+            }
+            if available_match && !installed_evidence {
+                let operation = if action == Action::Update {
+                    "update"
+                } else {
+                    "remove"
+                };
+                return Err(AppError::usage(format!(
+                    "'{}' is available but not installed; nothing to {operation}",
+                    request.name
+                )));
+            }
+        }
         if action == Action::Update {
             let installed_index: Vec<cache::IndexEntry> = cache::load_index(Mode::Installed)
                 .into_iter()

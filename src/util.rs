@@ -126,7 +126,11 @@ pub fn sanitize_field(value: &str) -> String {
 /// Collapse tabs, newlines and repeated whitespace so a multi-line manager
 /// error stays on one output line.
 pub fn one_line(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
+    let cleaned: String = value
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn truncate(value: &str, max_chars: usize) -> String {
@@ -406,6 +410,14 @@ mod extra_tests {
         let empty: &[usize] = &[];
         assert!(parallel_map(empty, |value| *value).is_empty());
         assert_eq!(parallel_map(&[7], |value| *value + 1), vec![8]);
+    }
+
+    #[test]
+    fn one_line_strips_control_characters() {
+        assert_eq!(
+            one_line("a\u{1b}[31mred\u{1b}[0m\tb\nc"),
+            "a [31mred [0m b c"
+        );
     }
 
     #[test]

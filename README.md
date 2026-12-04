@@ -512,7 +512,8 @@ $XDG_CACHE_HOME/fzpm/v11/
   reports that it would clear the cache without deleting anything; it does
   not enumerate old version directories. A real or dry-run clear fails with an
   in-use error instead of waiting when another fzpm process is refreshing or
-  acting on the same cache.
+  acting on the same cache. Dry-run validates the root type and lock state; it
+  does not preflight every version directory's removal permissions.
 - Cache version is part of the path (`v11`), so format changes never read
   incompatible files. `meta.json` also records its version and is rejected if
   it does not match.
