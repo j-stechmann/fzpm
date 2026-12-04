@@ -272,30 +272,60 @@ impl RootLock {
     pub(crate) fn acquire(exclusive: bool) -> Self {
         use std::os::fd::AsRawFd;
 
-        let cache = crate::util::cache_root();
-        let lock = std::env::temp_dir().join(format!(
-            "fzpm-root-{:x}.lock",
+        let cache = canonical_cache_root();
+        let parent = cache.parent().unwrap_or_else(|| Path::new("."));
+        let lock_name = format!(
+            ".fzpm-root-{:x}.lock",
             crate::util::fnv1a(&cache.to_string_lossy())
-        ));
-        let Ok(file) = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock)
-        else {
-            return Self { file: None };
-        };
+        );
+        // Keep the lock out of the cache (so `cache clear` leaves no artifact)
+        // and derive it from a canonical cache path (so a relative path, a
+        // symlink, or a different TMPDIR still reaches the same lock).
+        let candidates = [
+            parent.join(&lock_name),
+            cache.join(".root.lock"),
+            std::env::temp_dir().join(&lock_name),
+        ];
         let operation = if exclusive {
             libc::LOCK_EX
         } else {
             libc::LOCK_SH
         };
-        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-            Self { file: Some(file) }
-        } else {
-            Self { file: None }
+        for lock in candidates {
+            let Ok(file) = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(lock)
+            else {
+                continue;
+            };
+            if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+                return Self { file: Some(file) };
+            }
         }
+        Self { file: None }
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+#[cfg(unix)]
+fn canonical_cache_root() -> PathBuf {
+    let cache = crate::util::cache_root();
+    if let Ok(canonical) = fs::canonicalize(&cache) {
+        return canonical;
+    }
+    let absolute = std::path::absolute(&cache).unwrap_or(cache);
+    match (absolute.parent(), absolute.file_name()) {
+        (Some(parent), Some(name)) => parent
+            .canonicalize()
+            .map(|parent| parent.join(name))
+            .unwrap_or(absolute),
+        _ => absolute,
     }
 }
 
@@ -317,6 +347,10 @@ pub(crate) struct RootLock;
 impl RootLock {
     pub(crate) fn acquire(_exclusive: bool) -> Self {
         Self
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        true
     }
 }
 
@@ -431,19 +465,60 @@ pub fn is_coherent(mode: Mode) -> bool {
     is_coherent_unlocked(mode)
 }
 
+/// One locked read of the mutable snapshot state.
+///
+/// Callers that need the coherence verdict, the generation check and the
+/// backend statistics must use this instead of combining separate reads: a
+/// writer can otherwise change the files between those reads.
+pub struct SnapshotState {
+    pub has_data: bool,
+    pub coherent: bool,
+    pub generation_stale: bool,
+    pub meta: Option<CacheMeta>,
+    pub index: Vec<IndexEntry>,
+}
+
+pub fn snapshot_state(mode: Mode) -> SnapshotState {
+    let _lock = ModeLock::acquire(mode, false);
+    let meta = load_meta(mode);
+    let index = load_index_unlocked(mode);
+    let coherent = meta
+        .as_ref()
+        .is_some_and(|meta| meta_is_coherent(mode, meta, &index));
+    let has_data = has_cache_data(mode);
+    let current = generation();
+    let generation_stale = if !has_data {
+        false
+    } else {
+        meta.as_ref()
+            .map(|meta| meta.generation != current)
+            .unwrap_or(true)
+    };
+    SnapshotState {
+        has_data,
+        coherent,
+        generation_stale,
+        meta,
+        index,
+    }
+}
+
 fn is_coherent_unlocked(mode: Mode) -> bool {
     let Some(meta) = load_meta(mode) else {
         return false;
     };
-    let index = load_index_unlocked(mode);
-    if meta.count != index.len() || unique_key_count(&index) != index.len() {
+    meta_is_coherent(mode, &meta, &load_index_unlocked(mode))
+}
+
+fn meta_is_coherent(mode: Mode, meta: &CacheMeta, index: &[IndexEntry]) -> bool {
+    if meta.count != index.len() || unique_key_count(index) != index.len() {
         return false;
     }
     let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
     if backend_total != meta.count {
         return false;
     }
-    index_hash(&index) == meta.index_hash && shard_manifest_matches(mode, &meta.shards)
+    index_hash(index) == meta.index_hash && shard_manifest_matches(mode, &meta.shards)
 }
 
 fn index_hash(index: &[IndexEntry]) -> u64 {
@@ -1235,7 +1310,13 @@ pub fn clear() -> Result<usize> {
             cache_root.display()
         )));
     }
-    let _root_lock = RootLock::acquire(true);
+    let root_lock = RootLock::acquire(true);
+    if !root_lock.is_held() {
+        return Err(AppError::new(
+            "could not acquire the fzpm cache lock; check permissions and retry",
+        ));
+    }
+    let _root_lock = root_lock;
     // Remove every fzpm version directory, including snapshots left by an
     // older cache format. A version-shaped directory is only touched when it
     // carries fzpm's marker or recognizable cache contents, so pointing
@@ -1481,6 +1562,26 @@ mod tests {
         assert!(generation_is_stale(Mode::Available));
         drop(action);
         assert!(generation_is_stale(Mode::Available));
+    }
+
+    #[test]
+    fn marker_without_start_time_is_treated_as_alive() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        fs::create_dir_all(root()).unwrap();
+        let pid = std::process::id();
+        fs::write(root().join(format!(".action-{pid}")), format!("{pid}\n")).unwrap();
+        write_cache_at(Mode::Available, &[pkg("foo", "extra")], &[], "active").unwrap();
+        let meta = load_meta(Mode::Available).expect("meta");
+        assert!(
+            meta.generation.ends_with(":in-progress"),
+            "{}",
+            meta.generation
+        );
+        let _ = fs::remove_file(root().join(format!(".action-{pid}")));
     }
 
     #[test]

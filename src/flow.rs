@@ -199,10 +199,18 @@ pub(super) fn warn_unavailable_backends(app: &App) {
 /// with rows only from disabled or unavailable backends is not usable for a
 /// different view even though the file exists.
 fn cache_is_usable(app: &App, mode: Mode) -> bool {
-    // Keep the picker/list startup gate cheap. The data path performs the deep
-    // checked read and rebuilds once if the records turn out to be corrupt.
-    cache::is_coherent(mode)
-        && (!visible_index(app, mode).is_empty() || app.manager.cache_has_backends(mode))
+    // One locked snapshot read keeps the coherence verdict, index and backend
+    // statistics from different writers from being combined.
+    let state = cache::snapshot_state(mode);
+    let visible_empty = !state
+        .index
+        .iter()
+        .any(|entry| app.manager.allows_key(&entry.key));
+    let fresh = state
+        .meta
+        .as_ref()
+        .is_some_and(|meta| app.manager.backends_are_fresh(meta));
+    state.coherent && (!visible_empty || fresh)
 }
 
 /// Explain why an empty view cannot be presented as a current result.
@@ -791,6 +799,29 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     if !unresolved.is_empty() && !app.opts.no_refresh && !app.opts.dry_run && !already_refreshed {
         refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
         let index = visible_index(app, mode);
+        full_index = cache::load_index(mode)
+            .into_iter()
+            .map(|entry| (mode, entry))
+            .collect();
+        if mode != Mode::Installed {
+            full_index.extend(
+                cache::load_index(Mode::Installed)
+                    .into_iter()
+                    .map(|entry| (Mode::Installed, entry)),
+            );
+        }
+        if mode != Mode::Updates {
+            full_index.extend(
+                cache::load_index(Mode::Updates)
+                    .into_iter()
+                    .map(|entry| (Mode::Updates, entry)),
+            );
+        }
+        available_evidence = if mode != Mode::Available {
+            cache::load_index(Mode::Available)
+        } else {
+            Vec::new()
+        };
         let mut still_unresolved = Vec::new();
         for request in unresolved {
             match best_match(mode, &index, &request.name, request.backend.clone())? {

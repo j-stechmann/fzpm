@@ -6941,3 +6941,164 @@ exit 0
         env.log_contents()
     );
 }
+
+#[test]
+fn partial_picker_selection_fails_closed() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    refresh(&env, "available");
+    let list = env.run(&["--no-refresh", "list", "--available", "--json"]);
+    assert_success(&list);
+    let json = json_array(&list);
+    let key = json[0]["key"].as_str().expect("available key");
+    let fzf = env.script(
+        "fzf-partial",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\t%s\\n' pkg '{key}' unknown 'unknown:::key'\n"
+        ),
+    );
+    env.clear_log();
+    let output = env.run_with_env(
+        &["--no-refresh", "install"],
+        &[("FZPM_FZF_CMD", fzf.to_str().unwrap())],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("unknown:::key") && err.contains("could not be resolved from the cache"),
+        "a partially unresolved selection must fail closed:\n{err}"
+    );
+    assert!(
+        !env.log_contents().contains("pacman -S "),
+        "no partial action may run:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn retry_refresh_reloads_ownership_evidence() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    let aur_with_foo = env.script(
+        "paru-retry-owner",
+        r#"#!/bin/sh
+echo "paru $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  -Sl) echo "aur foo 1.0" ;;
+  -Qua) exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur_with_foo.to_str().unwrap()),
+    ];
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &both,
+    );
+    assert_success(&primed);
+
+    // Corrupt foo's record without changing its size, so best_match fails but
+    // the index still names the AUR owner and triggers the retry refresh.
+    let records = env.cache.join("v11/available/records");
+    for entry in fs::read_dir(&records).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("tsv") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let edited: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let mut fields: Vec<&str> = line.split('\t').collect();
+                if fields.first() == Some(&"aur:aur::foo") && fields.len() > 1 {
+                    fields[1] = "boo";
+                    fields.join("\t")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        fs::write(&path, edited.join("\n") + "\n").unwrap();
+    }
+
+    let aur_without_foo = env.script(
+        "paru-retry-owner",
+        r#"#!/bin/sh
+echo "paru $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  -Sl) exit 0 ;;
+  -Qua) exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur_without_foo.to_str().unwrap()),
+    ];
+    env.clear_log();
+    let output = env.run_with_env(&["--yes", "install", "foo"], &both);
+    assert_success(&output);
+    assert!(
+        !env.log_contents().contains("paru -S "),
+        "the retry refresh reused a stale AUR owner:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn available_installed_flatpak_preview_runs_the_remote_search() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-available-preview",
+        r#"#!/bin/sh
+echo "flatpak $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  remote-ls)
+    printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n'
+    ;;
+  list)
+    case " $* " in
+      *" --app "*) printf 'org.example.App\tExample\t\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'user\n' ;;
+    esac
+    ;;
+  search) printf 'SEARCH-ROW\n' ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &envs,
+    );
+    assert_success(&refreshed);
+    let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &envs);
+    assert_success(&list);
+    let json = json_array(&list);
+    let key = json[0]["key"].as_str().expect("available key");
+    env.clear_log();
+    let preview = env.run_with_env(
+        &["__preview", key],
+        &[envs[0], envs[1], ("FZPM_PICKER_MODE", "available")],
+    );
+    assert_success(&preview);
+    assert!(
+        stdout(&preview).contains("SEARCH-ROW"),
+        "an available installed Flatpak row must still use the remote preview:\n{}",
+        stdout(&preview)
+    );
+    assert!(
+        env.log_contents().contains("flatpak search"),
+        "the available preview did not run flatpak search:\n{}",
+        env.log_contents()
+    );
+}

@@ -313,14 +313,20 @@ const AVAILABLE_COLUMNS: &str = "application,name,version,origin,branch,arch";
 /// Whether the first line is a header whose field order differs from the one we
 /// requested. A compatibility implementation that ignores `--columns` would
 /// otherwise shift every value into the wrong field.
+fn normalize_header_field(field: &str) -> String {
+    let field = field.trim().to_ascii_lowercase();
+    if field == "application id" {
+        "application".to_string()
+    } else {
+        field
+    }
+}
+
 fn unexpected_header(output: &str, expected: &str) -> bool {
     let Some(line) = output.lines().find(|line| !line.trim().is_empty()) else {
         return false;
     };
-    let lower: Vec<String> = line
-        .split('\t')
-        .map(|field| field.trim().to_ascii_lowercase())
-        .collect();
+    let lower: Vec<String> = line.split('\t').map(normalize_header_field).collect();
     let known = [
         "application",
         "application id",
@@ -345,7 +351,7 @@ fn unexpected_header(output: &str, expected: &str) -> bool {
 fn expected_header(fields: &[&str], expected: &str) -> bool {
     fields
         .iter()
-        .map(|field| field.trim().to_ascii_lowercase())
+        .map(|field| normalize_header_field(field))
         .collect::<Vec<_>>()
         .join(",")
         == expected
@@ -922,6 +928,9 @@ mod tests {
         assert!(!unexpected_header(expected, INSTALLED_COLUMNS));
         let origin_named_app = "org.example.App\tOrigin\t1.0\tflathub\tsystem\tstable\tx86_64\n";
         assert!(!unexpected_header(origin_named_app, INSTALLED_COLUMNS));
+        let canonical = "Application ID\tName\tVersion\tOrigin\tInstallation\tBranch\tArch\n";
+        assert!(!unexpected_header(canonical, INSTALLED_COLUMNS));
+        assert_eq!(data_line_count(canonical, INSTALLED_COLUMNS), 0);
 
         let json = r#"[{"application_id":"org.example.App","name":"Example","version":"1.0","origin":"flathub","installation":"user","branch":"stable","arch":"x86_64"}]"#;
         let apps = parse_installed_apps_json(json).unwrap();

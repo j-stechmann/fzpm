@@ -54,17 +54,24 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
 /// Like omarchy, install/update previews use the sync stanza (`-Sii`) while
 /// the remove picker shows what is installed (`-Qi`).
 fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
-    if pkg.backend == BackendId::Flatpak && pkg.is_installed() {
+    if pkg.backend == BackendId::Flatpak
+        && (installed || matches!(pkg.status, crate::model::Status::Upgrade { .. }))
+    {
         print_installed_flatpak(pkg);
         return;
     }
+    let scratch = if pkg.backend == BackendId::Pacman && !installed {
+        crate::backend::pacman::fresh_sync_db()
+    } else {
+        None
+    };
     let name = pkg.name.clone();
     let (program, args) = match pkg.backend {
         BackendId::Pacman => {
             let mut args = vec![if installed { "-Qi" } else { "-Sii" }.to_string()];
-            if !installed && let Some(dbpath) = crate::backend::pacman::fresh_sync_db() {
+            if let Some(dbpath) = &scratch {
                 args.push("--dbpath".into());
-                args.push(dbpath.display().to_string());
+                args.push(dbpath.path().display().to_string());
             }
             args.push(name);
             (cfg.pacman_cmd.clone(), args)

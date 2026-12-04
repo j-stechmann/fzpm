@@ -364,21 +364,23 @@ impl Manager {
     /// empty index from a failed backend must be rebuilt or reported as
     /// missing, not mistaken for a valid empty result.
     pub fn cache_has_backends(&self, mode: Mode) -> bool {
+        let state = crate::cache::snapshot_state(mode);
+        state.coherent
+            && state
+                .meta
+                .as_ref()
+                .is_some_and(|meta| self.backends_are_fresh(meta))
+    }
+
+    /// Whether every enabled backend has a fresh statistic in this snapshot.
+    pub(crate) fn backends_are_fresh(&self, meta: &crate::cache::CacheMeta) -> bool {
         let ids = self.ids();
-        if ids.is_empty() {
-            return false;
-        }
-        if !crate::cache::is_coherent(mode) {
-            return false;
-        }
-        let Some(meta) = crate::cache::load_meta(mode) else {
-            return false;
-        };
-        ids.iter().all(|id| {
-            meta.backends
-                .iter()
-                .any(|stat| stat.backend == id.as_str() && stat.is_fresh())
-        })
+        !ids.is_empty()
+            && ids.iter().all(|id| {
+                meta.backends
+                    .iter()
+                    .any(|stat| stat.backend == id.as_str() && stat.is_fresh())
+            })
     }
 
     /// Whether cached data for this invocation's backends was refreshed under
@@ -391,13 +393,14 @@ impl Manager {
     /// refresh does not count as fresh either, so another invocation retries
     /// it.
     pub fn is_stale(&self, mode: Mode) -> bool {
-        if !crate::cache::has_cache_data(mode) {
+        let state = crate::cache::snapshot_state(mode);
+        if !state.has_data {
             return false;
         }
-        if !crate::cache::is_coherent(mode) || crate::cache::generation_is_stale(mode) {
+        if !state.coherent || state.generation_stale {
             return true;
         }
-        let Some(meta) = crate::cache::load_meta(mode) else {
+        let Some(meta) = state.meta else {
             return true;
         };
         let present: std::collections::HashSet<&str> = meta

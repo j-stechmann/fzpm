@@ -205,7 +205,6 @@ pub fn pick(
     let (initial, pipe_open, all_initial) =
         write_initial_list(stdin, &cached_all, options.show_all);
 
-    let _root_lock = options.refresh.then(|| cache::RootLock::acquire(false));
     let (tx, rx) = mpsc::channel::<RefreshMsg>();
     let cancel = CancelToken::new();
     let refresh_handle = if options.refresh {
@@ -387,6 +386,9 @@ fn write_refresh_stream(
     mut context: RefreshWriter,
 ) -> WriterOutcome {
     let mut outcome = WriterOutcome::default();
+    // Serialize the refresh against `cache clear` only while the refresh and
+    // its cache write are running, not for the whole interactive session.
+    let _root_lock = context.do_refresh.then(|| cache::RootLock::acquire(false));
     let mut writer = context
         .initial
         .take()

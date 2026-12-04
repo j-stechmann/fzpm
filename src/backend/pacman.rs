@@ -104,12 +104,57 @@ fn lock_scratch(_dir: &Path, _cancel: &CancelToken) -> Result<ScratchLock, Strin
     Ok(ScratchLock {})
 }
 
-/// The scratch database populated by the last successful `checkupdates` run,
-/// if it is safe to use. Previews and detail lookups use this so they show the
-/// same fresh versions as the list instead of the system's stale sync DBs.
-pub fn fresh_sync_db() -> Option<PathBuf> {
+/// A held shared lock on the scratch database. Readers keep this alive while
+/// the pacman child runs, so a concurrent re-sync cannot replace the DBs under
+/// them.
+pub struct ScratchDb {
+    dir: PathBuf,
+    #[cfg(unix)]
+    _lock: File,
+}
+
+impl ScratchDb {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+fn fresh_sync_db_path() -> Option<PathBuf> {
     let dir = crate::cache::pacman_sync_dir();
     (dir.join("fresh").is_file() && sync_dir_has_dbs(&dir)).then_some(dir)
+}
+
+/// The scratch database populated by the last successful `checkupdates` run,
+/// if it is safe to use. Previews and detail lookups hold the returned guard so
+/// the re-sync marker cannot be withdrawn underneath an in-flight reader.
+pub fn fresh_sync_db() -> Option<ScratchDb> {
+    let dir = crate::cache::pacman_sync_dir();
+    if !dir.join("fresh").is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("checkupdates.lock"))
+            .ok()?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+            return None;
+        }
+        if dir.join("fresh").is_file() && sync_dir_has_dbs(&dir) {
+            return Some(ScratchDb { dir, _lock: lock });
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        fresh_sync_db_path().map(|dir| ScratchDb { dir })
+    }
 }
 
 pub struct Pacman {
@@ -173,7 +218,7 @@ impl Pacman {
                 // not evidence that this refresh reached the network, so the
                 // listing must not be presented as current metadata.
                 return ScratchState {
-                    dbpath: fresh_sync_db(),
+                    dbpath: fresh_sync_db_path(),
                     note: format!("{err}; using the previous scratch database"),
                     metadata_failed: true,
                 };

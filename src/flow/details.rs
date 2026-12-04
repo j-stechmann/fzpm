@@ -43,7 +43,7 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
         let mut args = vec!["-Si".to_string()];
         if let Some(dbpath) = &dbpath {
             args.push("--dbpath".into());
-            args.push(dbpath.display().to_string());
+            args.push(dbpath.path().display().to_string());
         }
         args.extend(batch.iter().cloned());
         let Ok(output) = run_capture_env(
