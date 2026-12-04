@@ -194,8 +194,14 @@ impl Pacman {
     fn sync_scratch(&self) -> ScratchState {
         let dir = crate::cache::pacman_sync_dir();
         let marker = dir.join("fresh");
+        let cancel = cancel::current().unwrap_or_default();
 
         if !command_exists(&self.cfg.checkupdates_cmd) {
+            if dir.is_dir()
+                && let Ok(_lock) = lock_scratch(&dir, &cancel)
+            {
+                let _ = std::fs::remove_file(&marker);
+            }
             return ScratchState {
                 dbpath: None,
                 note:
@@ -208,6 +214,11 @@ impl Pacman {
         // must not leave an unrecognizable version directory behind.
         let _ = crate::cache::mark_cache_root();
         if let Err(err) = std::fs::create_dir_all(&dir) {
+            if dir.is_dir()
+                && let Ok(_lock) = lock_scratch(&dir, &cancel)
+            {
+                let _ = std::fs::remove_file(&marker);
+            }
             return ScratchState {
                 dbpath: None,
                 note: format!(
@@ -221,7 +232,6 @@ impl Pacman {
         // Several fzpm instances can share this scratch database. Hold a
         // cross-process lock so only one of them runs `checkupdates`; otherwise
         // they fight over pacman's lock and retry, multiplying mirror traffic.
-        let cancel = cancel::current().unwrap_or_default();
         let _lock = match lock_scratch(&dir, &cancel) {
             Ok(lock) => lock,
             Err(err) => {

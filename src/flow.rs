@@ -1073,12 +1073,16 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 // installed version as an update target.
                 if pkg.backend == BackendId::Flatpak {
                     resolved.push(pkg);
-                } else if !app.opts.yes {
+                } else if app.manager.is_stale(Mode::Updates)
+                    || app.manager.metadata_is_stale(Mode::Updates)
+                {
                     return Err(AppError::usage(format!(
-                        "refusing to update '{}': no cached update is available; run `fzpm cache refresh --mode updates` first",
+                        "refusing to update '{}': the update cache is stale; run `fzpm cache refresh --mode updates` first",
                         request.name
                     )));
                 }
+                // A current empty update cache means the package is already up
+                // to date; leave it out of the plan.
                 continue;
             }
         }

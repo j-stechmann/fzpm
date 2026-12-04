@@ -10,10 +10,10 @@ use crate::util::{render_argv, run_capture};
 
 /// Render the fzf preview for `key` to stdout.
 ///
-/// The preview is the package manager's own stanza (`pacman -Sii`,
-/// `yay -Siia`, `flatpak search`, `apt show`, `dnf info`) printed verbatim, the
-/// same way the omarchy package pickers do it. The manager decides what to
-/// show and colors are left to fzf and the terminal theme.
+/// Most previews are the package manager's own stanza (`pacman -Sii`,
+/// `yay -Siia`, `flatpak search`, `apt show`, `dnf info`) printed verbatim.
+/// Flatpak rows in the installed picker and update view are synthesized from
+/// cached ref fields, and the synthetic `ALL` entry is a generated plan card.
 pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     if key == "__all__" {
         // Build the card lazily in the preview process. Keeping this out of

@@ -642,7 +642,11 @@ pub fn selection_table(packages: &[Package]) -> String {
         .iter()
         .map(|pkg| match &pkg.status {
             crate::model::Status::Upgrade { from } if !from.is_empty() => {
-                format!("{from} → {}", pkg.version)
+                if pkg.version.is_empty() {
+                    from.clone()
+                } else {
+                    format!("{from} → {}", pkg.version)
+                }
             }
             _ => {
                 if pkg.version.is_empty() {

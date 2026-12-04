@@ -358,6 +358,8 @@ impl Package {
             Status::Upgrade { from } => {
                 let version = if from.is_empty() {
                     self.version.clone()
+                } else if self.version.is_empty() {
+                    from.clone()
                 } else {
                     format!("{from} → {}", self.version)
                 };
