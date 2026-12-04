@@ -145,7 +145,14 @@ pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> R
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))
         .collect();
-    packages.sort_by_key(|pkg| pkg.name.to_lowercase());
+    packages.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.backend.cmp(&b.backend))
+            .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.version.cmp(&b.version))
+    });
     if let Some(limit) = limit {
         packages.truncate(limit);
     }
@@ -188,6 +195,7 @@ pub fn search(
             .then_with(|| a_name.cmp(b_name))
             .then_with(|| a.backend.cmp(&b.backend))
             .then_with(|| a.repo.cmp(&b.repo))
+            .then_with(|| a.version.cmp(&b.version))
     });
     let mut packages: Vec<Package> = matches.into_iter().map(|(pkg, _)| pkg).collect();
     let matched = packages.len();
@@ -328,6 +336,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
         if view_filtered {
             backends.retain(|stat| view_ids.iter().any(|id| id.as_str() == stat.backend));
         }
+        backends.sort_by(|a, b| a.backend.cmp(&b.backend));
         let view_empty = view_filtered && meta.is_some() && backends.is_empty();
         let count = if view_filtered {
             backends.iter().map(|stat| stat.count).sum()

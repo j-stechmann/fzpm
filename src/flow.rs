@@ -437,7 +437,7 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
             mode.name()
         ));
     }
-    if options.refresh && !outcome.cache_written {
+    if options.refresh && !outcome.cache_written && !outcome.cancelled {
         app.out
             .warn("the cache refresh did not finish; the previous cache will be reused");
     }
@@ -778,8 +778,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // Installed rows are ownership evidence even when the current view
         // (available or updates) does not contain the name.
         full_index.extend(
-            cache::load_current_index(Mode::Installed)
-                .unwrap_or_default()
+            cache::load_index(Mode::Installed)
                 .into_iter()
                 .map(|entry| (Mode::Installed, entry)),
         );
@@ -795,8 +794,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         // Pending updates also prove the package is installed and carry its
         // Flatpak scope/ref.
         full_index.extend(
-            cache::load_current_index(Mode::Updates)
-                .unwrap_or_default()
+            cache::load_index(Mode::Updates)
                 .into_iter()
                 .map(|entry| (Mode::Updates, entry)),
         );
@@ -1037,7 +1035,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                             entry.key
                         )));
                     };
-                    if pkg.is_installed() {
+                    if pkg.is_installed() && !cache::generation_is_stale(*mode) {
                         installed_evidence = true;
                     }
                 }
@@ -1075,7 +1073,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 // installed version as an update target.
                 if pkg.backend == BackendId::Flatpak {
                     resolved.push(pkg);
-                } else {
+                } else if !app.opts.yes {
                     return Err(AppError::usage(format!(
                         "refusing to update '{}': no cached update is available; run `fzpm cache refresh --mode updates` first",
                         request.name
@@ -1113,6 +1111,34 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 "'{}' is available but not installed; nothing to {operation}",
                 request.name
             )));
+        }
+        if action != Action::Install
+            && request.backend.is_none()
+            && installed_evidence_ready(app)
+            && flatpak_ref_parts(&request.name).is_none()
+        {
+            let installed_has = cache::load_current_index(Mode::Installed).is_some_and(|index| {
+                index
+                    .iter()
+                    .any(|entry| key_matches_name(&entry.key, &request.name))
+            });
+            let updates_has = action == Action::Update
+                && cache::load_current_index(Mode::Updates).is_some_and(|index| {
+                    index
+                        .iter()
+                        .any(|entry| key_matches_name(&entry.key, &request.name))
+                });
+            if !installed_has && !updates_has {
+                let operation = if action == Action::Update {
+                    "update"
+                } else {
+                    "remove"
+                };
+                return Err(AppError::usage(format!(
+                    "'{}' is not installed; nothing to {operation}",
+                    request.name
+                )));
+            }
         }
         if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {
             if !app.manager.config.allows(&BackendId::Flatpak) {

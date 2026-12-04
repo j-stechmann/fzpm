@@ -338,6 +338,9 @@ impl Pacman {
             return (None, None);
         }
         let guard = fresh_sync_db();
+        if guard.is_some() {
+            self.scratch_fallback.store(false, Ordering::SeqCst);
+        }
         if guard.is_none() {
             // Our own sync succeeded, but another process is rewriting the
             // scratch DB (or removed its marker) before we could read it.

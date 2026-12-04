@@ -1506,7 +1506,7 @@ pub fn clear() -> Result<ClearOutcome> {
                 return None;
             }
             let path = cache_root.join(name);
-            (path.is_dir() && (looks_like_cache_dir(&path) || is_empty_dir(&path))).then_some(path)
+            path.is_dir().then_some(path)
         })
         .collect();
     let mut candidates = pending;
@@ -1525,6 +1525,8 @@ pub fn clear() -> Result<ClearOutcome> {
         }
         candidates.push(path);
     }
+    candidates.sort();
+    candidates.dedup();
     let mut outcome = ClearOutcome {
         removed: 0,
         failures: Vec::new(),
@@ -1533,6 +1535,7 @@ pub fn clear() -> Result<ClearOutcome> {
     for path in candidates {
         match fs::remove_dir_all(&path) {
             Ok(()) => outcome.removed += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => outcome.removed += 1,
             Err(err) => {
                 outcome.failures.push(format!(
                     "cannot clear {}: {err}; check permissions and retry",
@@ -1564,12 +1567,6 @@ pub fn clear() -> Result<ClearOutcome> {
 /// `FZPM_CACHE_DIR` could contain unrelated data with those names. Require the
 /// marker written by current versions or a `meta.json` with a numeric version
 /// and one of fzpm's modes.
-fn is_empty_dir(path: &Path) -> bool {
-    fs::read_dir(path)
-        .map(|mut entries| entries.next().is_none())
-        .unwrap_or(false)
-}
-
 fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;

@@ -161,6 +161,9 @@ pub fn pick(
     options: &PickerOptions,
     cached_all: Vec<cache::IndexEntry>,
 ) -> Result<PickOutcome> {
+    // Hold the shared root lock for the whole interactive session so
+    // `cache clear` treats an open picker as in use (and fails immediately).
+    let _picker_root_lock = cache::RootLock::acquire(false);
     // The caller already validated and filtered this index through the same
     // manager visibility predicate.
 
