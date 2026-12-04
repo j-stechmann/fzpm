@@ -424,7 +424,7 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
     };
     let outcome = picker::pick(&app.manager, &options, prepared.index)?;
     for error in &outcome.errors {
-        app.out.warn(error);
+        app.out.warn(crate::util::one_line(error));
     }
     if app.manager.is_stale(mode) {
         app.out.warn(format!(

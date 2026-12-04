@@ -280,8 +280,8 @@ Pressing `ESC` cancels the picker and prints the corresponding
   backend's info command and prints the output verbatim: `pacman -Sii <name>`
   for pacman, `<helper> -Siia <name>` for the AUR, `flatpak search <app>`,
   `apt show <name>` and `dnf info <name>`. The remove picker uses the installed
-  stanza instead (`pacman -Qi` / `<helper> -Qi`). Rows in the installed picker
-  and the update view are the exception: their preview is a cache summary of
+  stanza instead (`pacman -Qi` / `<helper> -Qi`). Flatpak rows in the installed
+  picker and the update view are the exception: their preview is a cache summary of
   the application ID, version, origin, installation, branch and full ref,
   because that is what distinguishes two installed branches/installations. The
   available view always runs `flatpak search`, even when the app is already

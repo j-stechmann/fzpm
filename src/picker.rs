@@ -454,7 +454,11 @@ fn write_refresh_stream(
                     continue;
                 }
                 if let Some(err) = &error {
-                    outcome.errors.push(format!("{}: {}", backend.label(), err));
+                    outcome.errors.push(format!(
+                        "{}: {}",
+                        backend.label(),
+                        crate::util::one_line(err)
+                    ));
                 }
                 let backend_name = backend.as_str().to_string();
                 let backend_note = context.manager.metadata_note(&backend, context.mode);

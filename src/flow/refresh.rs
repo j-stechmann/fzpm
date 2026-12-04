@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use crate::backend::RefreshRequest;
 use crate::cache::{self, Mode};
@@ -81,10 +82,11 @@ pub(super) fn refresh_and_cache(
         }
     }
 
+    let started = Instant::now();
     let mut result = app.manager.refresh_blocking(mode);
     annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
     for error in &result.errors {
-        app.out.warn(error);
+        app.out.warn(crate::util::one_line(error));
     }
     let failed: HashSet<String> = result
         .stats
@@ -124,7 +126,7 @@ pub(super) fn refresh_and_cache(
         &generation,
     )?
     .total;
-    let total_ms: u64 = result.stats.iter().map(|stat| stat.duration_ms).sum();
+    let total_ms = started.elapsed().as_millis() as u64;
     let preserved = total.saturating_sub(fresh);
     if preserved == 0 {
         app.out.info(format!(

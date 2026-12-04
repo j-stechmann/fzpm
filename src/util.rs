@@ -123,6 +123,12 @@ pub fn sanitize_field(value: &str) -> String {
     out.trim().to_string()
 }
 
+/// Collapse tabs, newlines and repeated whitespace so a multi-line manager
+/// error stays on one output line.
+pub fn one_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn truncate(value: &str, max_chars: usize) -> String {
     if value.chars().count() <= max_chars {
         return value.to_string();

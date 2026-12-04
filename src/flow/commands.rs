@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::cache::{self, Mode};
 use crate::error::{AppError, Result};
 use crate::model::{BackendStat, Package};
-use crate::util::{count_label, format_timestamp, truncate};
+use crate::util::{count_label, format_timestamp, one_line, truncate};
 
 use super::refresh::{no_backend_error, no_cache_error, refresh_and_cache};
 use super::report::JsonPackage;
@@ -383,6 +383,11 @@ pub fn cache_info(app: &App) -> Result<i32> {
         );
         for backend in &info.backends {
             let status = match &backend.error {
+                Some(err) if backend.count > 0 => format!(
+                    "{} (cached), error: {}",
+                    count_label(backend.count, "package", "packages"),
+                    truncate(&one_line(err), 80)
+                ),
                 Some(err) => format!("error: {}", truncate(&one_line(err), 80)),
                 None => count_label(backend.count, "package", "packages"),
             };
@@ -401,12 +406,6 @@ pub fn cache_info(app: &App) -> Result<i32> {
         }
     }
     Ok(0)
-}
-
-/// Collapse backend stderr/notes to one line so the per-backend table stays
-/// aligned when a manager emits multi-line errors.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn cache_clear(app: &App) -> Result<i32> {
@@ -468,17 +467,4 @@ pub fn cache_path(app: &App) -> Result<i32> {
         crate::outln!("{path}");
     }
     Ok(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::one_line;
-
-    #[test]
-    fn backend_errors_and_notes_stay_on_one_line() {
-        assert_eq!(
-            one_line("first line\nsecond\tline\r\n"),
-            "first line second line"
-        );
-    }
 }

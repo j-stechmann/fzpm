@@ -858,8 +858,9 @@ pub fn read_installed(db: &Path) -> std::result::Result<Vec<Package>, String> {
         let Some(version) = parsed.get_one("VERSION") else {
             continue;
         };
-        let mut pkg = Package::new(BackendId::Pacman, "local", "", name, version);
+        let mut pkg = Package::new(BackendId::Pacman, "local", "", name, &version);
         pkg.status = Status::Installed;
+        pkg.installed_version = Some(version);
         pkg.description = parsed.get_one("DESC").unwrap_or_default();
         pkg.url = parsed.get_one("URL").unwrap_or_default();
         pkg.installed_size = parsed.get_u64("SIZE");

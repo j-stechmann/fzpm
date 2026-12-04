@@ -7203,3 +7203,15 @@ fn empty_flatpak_update_view_names_runtime_updates() {
         "an empty Flatpak application update view must mention runtime updates: {result}"
     );
 }
+
+#[test]
+fn pacman_installed_rows_report_their_installed_version() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_installed("foo", "1.2.3-1", "foo");
+    refresh(&env, "installed");
+    let list = env.run(&["--no-refresh", "list", "--installed", "--json"]);
+    assert_success(&list);
+    let json = json_array(&list);
+    assert_eq!(json[0]["installed_version"], "1.2.3-1", "{json}");
+}

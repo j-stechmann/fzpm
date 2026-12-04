@@ -184,7 +184,8 @@ impl Status {
         match self {
             Status::Available => "available".to_string(),
             Status::Installed => "installed".to_string(),
-            Status::Upgrade { from } => format!("update:{from}"),
+            Status::Upgrade { from } if !from.is_empty() => format!("update:{from}"),
+            Status::Upgrade { .. } => "update".to_string(),
             Status::Marker => "all".to_string(),
         }
     }
@@ -349,7 +350,16 @@ impl Package {
         let desc = truncate(&self.description, 88);
         match &self.status {
             Status::Upgrade { from } => {
-                let version = format!("{from} → {}", self.version);
+                let version = if from.is_empty() {
+                    self.version.clone()
+                } else {
+                    format!("{from} → {}", self.version)
+                };
+                let version = if version.is_empty() {
+                    "?".to_string()
+                } else {
+                    version
+                };
                 format!(
                     "{} {}  {}  {}  {}",
                     marker,
@@ -584,6 +594,19 @@ mod tests {
         };
         assert_eq!(column(short.display()), column(long.display()));
         assert!(long.display().contains("[extra]"));
+    }
+
+    #[test]
+    fn unknown_update_source_has_a_valid_label_and_no_dangling_arrow() {
+        let mut pkg = sample();
+        pkg.status = Status::Upgrade {
+            from: String::new(),
+        };
+        pkg.version = "2.0".into();
+        assert_eq!(pkg.status.json_label(), "update");
+        let display = pkg.display();
+        assert!(!display.contains('→'), "{display}");
+        assert!(display.contains("2.0"), "{display}");
     }
 
     #[test]
