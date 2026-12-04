@@ -13,15 +13,51 @@ pub const LIST_SEP: char = '\u{1f}';
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackendStat {
     pub backend: String,
+    /// Rows currently cached for this backend, including preserved rows from
+    /// a previous snapshot when `preserved` is true.
     pub count: usize,
     #[serde(default)]
     pub duration_ms: u64,
     #[serde(default)]
     pub error: Option<String>,
     /// How fresh this backend's data is, e.g. "fresh via checkupdates" or
-    /// "metadata not refreshed (needs sudo)".
+    /// "metadata not refreshed (needs sudo or failed)".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The rows were carried over from a previous snapshot because the
+    /// backend was not part of this refresh. Preserved statistics never count
+    /// as fresh coverage.
+    #[serde(default)]
+    pub preserved: bool,
+    /// The backend was listed, but its metadata refresh was skipped or failed
+    /// (privileged or rootless). Its rows may miss updates, so an empty update
+    /// view is not trusted as current.
+    #[serde(default)]
+    pub metadata_stale: bool,
+}
+
+impl BackendStat {
+    /// Whether this statistic proves that the backend was listed in the
+    /// current snapshot. Preserved and failed statistics do not.
+    ///
+    /// Privileged metadata freshness is tracked separately by
+    /// `metadata_stale`: a rootless rebuild may still display cached rows, but
+    /// must not turn an empty update result into a current answer.
+    pub fn is_fresh(&self) -> bool {
+        !self.preserved && self.error.is_none()
+    }
+
+    /// Whether this statistic's metadata is known not to be current.
+    ///
+    /// Older snapshots in the current cache format can carry the evidence only
+    /// in a note, so keep recognising that wording when preserving one.
+    pub fn metadata_is_stale(&self) -> bool {
+        self.metadata_stale
+            || self
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("metadata not refreshed"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,6 +90,22 @@ impl BackendId {
             "apt" | "apt-get" | "debian" => Some(BackendId::Apt),
             "dnf" | "rpm" | "fedora" => Some(BackendId::Dnf),
             other if !other.is_empty() => Some(BackendId::Custom(other.to_string())),
+            _ => None,
+        }
+    }
+
+    /// Parse only the canonical backend names used as package-name prefixes.
+    ///
+    /// Aliases such as `rpm` or `debian` stay available for `--backend` and
+    /// `FZPM_BACKENDS`, but a package name like `rpm:amd64` is an apt
+    /// architecture qualifier, not a request to pin the dnf backend.
+    pub fn parse_canonical(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pacman" => Some(BackendId::Pacman),
+            "aur" => Some(BackendId::Aur),
+            "flatpak" => Some(BackendId::Flatpak),
+            "apt" => Some(BackendId::Apt),
+            "dnf" => Some(BackendId::Dnf),
             _ => None,
         }
     }
@@ -132,7 +184,8 @@ impl Status {
         match self {
             Status::Available => "available".to_string(),
             Status::Installed => "installed".to_string(),
-            Status::Upgrade { from } => format!("update:{from}"),
+            Status::Upgrade { from } if !from.is_empty() => format!("update:{from}"),
+            Status::Upgrade { .. } => "update".to_string(),
             Status::Marker => "all".to_string(),
         }
     }
@@ -246,10 +299,25 @@ impl Package {
             }
             BackendId::Aur => "AUR".to_string(),
             BackendId::Flatpak => {
-                if self.repo.is_empty() {
+                let base = if self.repo.is_empty() {
                     "flatpak".to_string()
                 } else {
                     format!("flatpak/{}", self.repo)
+                };
+                if self.scope.is_empty() {
+                    base
+                } else {
+                    let branch = self
+                        .extra
+                        .iter()
+                        .find(|(key, _)| key == "Branch")
+                        .map(|(_, value)| value.as_str())
+                        .unwrap_or("");
+                    if branch.is_empty() {
+                        format!("{base} ({})", self.scope)
+                    } else {
+                        format!("{base} ({}, {branch})", self.scope)
+                    }
                 }
             }
             BackendId::Apt => {
@@ -259,7 +327,13 @@ impl Package {
                     format!("apt/{}", self.repo)
                 }
             }
-            BackendId::Dnf => format!("dnf/{}", self.repo),
+            BackendId::Dnf => {
+                if self.repo.is_empty() {
+                    "dnf".to_string()
+                } else {
+                    format!("dnf/{}", self.repo)
+                }
+            }
             BackendId::Custom(_) => self.backend.label().to_string(),
         }
     }
@@ -274,15 +348,35 @@ impl Package {
             );
         }
         let marker = if self.is_installed() { "*" } else { " " };
-        let name = pad(&self.name, 30);
+        let name = pad(&truncate(&self.name, 30), 30);
         let source = format!("[{}]", self.source_label());
-        let source = pad(&source, 24);
+        // Keep the installation/branch suffix visible; it is what
+        // distinguishes two installed Flatpak refs.
+        let source = pad(&truncate(&source, 40), 40);
         let desc = truncate(&self.description, 88);
         match &self.status {
-            Status::Upgrade { from } => format!(
-                "{} {}  {} → {}  {}  {}",
-                marker, name, from, self.version, source, desc
-            ),
+            Status::Upgrade { from } => {
+                let version = if from.is_empty() {
+                    self.version.clone()
+                } else if self.version.is_empty() {
+                    from.clone()
+                } else {
+                    format!("{from} → {}", self.version)
+                };
+                let version = if version.is_empty() {
+                    "?".to_string()
+                } else {
+                    version
+                };
+                format!(
+                    "{} {}  {}  {}  {}",
+                    marker,
+                    name,
+                    pad(&truncate(&version, 28), 28),
+                    source,
+                    desc
+                )
+            }
             _ => {
                 let version = if self.version.is_empty() {
                     "?".to_string()
@@ -293,7 +387,7 @@ impl Package {
                     "{} {}  {}  {}  {}",
                     marker,
                     name,
-                    pad(&version, 16),
+                    pad(&truncate(&version, 28), 28),
                     source,
                     desc
                 )
@@ -495,6 +589,36 @@ mod tests {
     }
 
     #[test]
+    fn display_keeps_columns_aligned_for_long_values() {
+        let mut short = sample();
+        short.name = "x".into();
+        short.version = "1".into();
+        let mut long = sample();
+        long.name = "a-very-long-package-name-that-needs-truncation".into();
+        long.version = "1:2.0-1ubuntu1~24.04.1".into();
+        let column = |line: String| {
+            let byte = line.find('[').expect("source column");
+            line[..byte].chars().count()
+        };
+        assert_eq!(column(short.display()), column(long.display()));
+        assert!(long.display().contains('…'));
+        assert!(long.display().contains("[extra]"));
+    }
+
+    #[test]
+    fn unknown_update_source_has_a_valid_label_and_no_dangling_arrow() {
+        let mut pkg = sample();
+        pkg.status = Status::Upgrade {
+            from: String::new(),
+        };
+        pkg.version = "2.0".into();
+        assert_eq!(pkg.status.json_label(), "update");
+        let display = pkg.display();
+        assert!(!display.contains('→'), "{display}");
+        assert!(display.contains("2.0"), "{display}");
+    }
+
+    #[test]
     fn builtin_backends_are_distinct_from_custom_names() {
         assert!(BackendId::Pacman.is_builtin());
         assert!(BackendId::Aur.is_builtin());
@@ -504,6 +628,24 @@ mod tests {
         assert!(!BackendId::Custom("nix".into()).is_builtin());
         assert!(!BackendId::parse("nix").unwrap().is_builtin());
         assert!(BackendId::parse("debian").unwrap().is_builtin());
+    }
+
+    #[test]
+    fn only_canonical_prefixes_pin_a_backend() {
+        assert_eq!(
+            BackendId::parse_canonical("pacman"),
+            Some(BackendId::Pacman)
+        );
+        assert_eq!(BackendId::parse_canonical("aur"), Some(BackendId::Aur));
+        assert_eq!(
+            BackendId::parse_canonical("flatpak"),
+            Some(BackendId::Flatpak)
+        );
+        assert_eq!(BackendId::parse_canonical("apt"), Some(BackendId::Apt));
+        assert_eq!(BackendId::parse_canonical("dnf"), Some(BackendId::Dnf));
+        assert_eq!(BackendId::parse_canonical("rpm"), None);
+        assert_eq!(BackendId::parse_canonical("debian"), None);
+        assert_eq!(BackendId::parse_canonical("AMD64"), None);
     }
 
     #[test]

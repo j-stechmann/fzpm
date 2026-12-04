@@ -13,17 +13,109 @@ use fzpm::outln;
 use fzpm::{flow, preview};
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            let json = json_requested();
+            // Help/version are not failures and keep clap's usual output,
+            // except that --version can also be requested as JSON.
+            if matches!(err.kind(), clap::error::ErrorKind::DisplayVersion) && json {
+                outln!(
+                    "{{\"version\":{}}}",
+                    serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+                );
+                std::process::exit(0);
+            }
+            if matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                err.exit();
+            }
+            if json {
+                let code = if err.exit_code() == 0 {
+                    2
+                } else {
+                    err.exit_code()
+                };
+                let error = AppError {
+                    message: clap_error_message(&err),
+                    code,
+                };
+                std::process::exit(report_error(&error, true));
+            }
+            err.exit();
+        }
+    };
+    let json = cli.json;
     let code = match run(cli) {
         Ok(code) => code,
-        Err(err) => report_error(&err),
+        Err(err) => report_error(&err, json),
     };
     std::process::exit(code);
 }
 
-fn report_error(err: &AppError) -> i32 {
+/// Whether `--json` was requested before the argument separator. Positional
+/// package names after `--` must not turn human output into JSON.
+fn json_requested() -> bool {
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--" {
+            return false;
+        }
+        if arg == "--json" {
+            return true;
+        }
+    }
+    false
+}
+
+fn first_positional_is_cache() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let value = arg.to_string_lossy();
+        if value == "--" {
+            return false;
+        }
+        if value == "--backend" || value == "--refresh-timeout" {
+            args.next();
+            continue;
+        }
+        if value.starts_with('-') {
+            continue;
+        }
+        return value == "cache";
+    }
+    false
+}
+
+/// The first line of a clap error without its `error:` prefix. The full usage
+/// text (which can mention the hidden preview command) is left to the human
+/// path and is not placed in the machine-readable field.
+fn clap_error_message(err: &clap::Error) -> String {
+    if matches!(
+        err.kind(),
+        clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            | clap::error::ErrorKind::MissingSubcommand
+    ) {
+        let cache = first_positional_is_cache();
+        return if cache {
+            "`fzpm cache` requires a subcommand: refresh, info, clear or path".to_string()
+        } else {
+            "a subcommand is required; run `fzpm --help` for usage".to_string()
+        };
+    }
+    err.to_string()
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .map(|line| line.strip_prefix("error: ").unwrap_or(line))
+        .unwrap_or("invalid arguments")
+        .to_string()
+}
+
+fn report_error(err: &AppError, json: bool) -> i32 {
     // JSON error object on stdout so scripts can still parse output.
-    if std::env::args().any(|arg| arg == "--json") {
+    if json {
         #[derive(Serialize)]
         struct JsonError<'a> {
             success: bool,
@@ -38,16 +130,17 @@ fn report_error(err: &AppError) -> i32 {
         outln!("{}", serde_json::to_string(&value).unwrap_or_default());
     }
     if err.code != 130 {
-        eprintln!("fzpm: {}", err.message);
+        eprintln!("fzpm: {}", fzpm::util::one_line(&err.message));
     }
     err.code
 }
 
 fn run(cli: Cli) -> Result<i32> {
-    // The internal preview command must not be affected by global option
-    // parsing surprises; it only needs the runtime configuration.
+    // The internal preview command bypasses the normal picker setup; it only
+    // needs the runtime configuration plus any explicit backend filter.
     if let Cmd::Preview { key } = &cli.command {
-        let config = Config::from_env();
+        let mut config = Config::from_env()?;
+        apply_backend_filter(&cli.backend, &mut config)?;
         return match preview::render(&config, key) {
             Ok(()) => Ok(0),
             Err(err) => {
@@ -57,7 +150,7 @@ fn run(cli: Cli) -> Result<i32> {
         };
     }
 
-    let mut config = Config::from_env();
+    let mut config = Config::from_env()?;
     apply_backend_filter(&cli.backend, &mut config)?;
 
     let app = App::new(config, options_from_cli(&cli));
@@ -99,10 +192,7 @@ fn run(cli: Cli) -> Result<i32> {
             }
             CacheCmd::Info => flow::cache_info(&app),
             CacheCmd::Clear => flow::cache_clear(&app),
-            CacheCmd::Path => {
-                outln!("{}", flow::cache_root_path());
-                Ok(0)
-            }
+            CacheCmd::Path => flow::cache_path(&app),
         },
         Cmd::Preview { .. } => unreachable!("the preview command is handled before backend setup"),
     }
@@ -129,6 +219,10 @@ fn apply_backend_filter(values: &[String], config: &mut Config) -> Result<()> {
     }
     let mut ids = Vec::new();
     for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
         match BackendId::parse(value).filter(|id| id.is_builtin()) {
             Some(id) => ids.push(id),
             None => {
@@ -167,7 +261,11 @@ fn search_kind(installed: bool, updates: bool) -> Result<ListKind> {
 fn cache_modes(values: &[String]) -> Result<Vec<Mode>> {
     let mut modes = Vec::new();
     for value in values {
-        match value.as_str() {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match value {
             "all" => modes.extend(Mode::all()),
             "available" | "install" => modes.push(Mode::Available),
             "installed" | "remove" => modes.push(Mode::Installed),
@@ -178,6 +276,11 @@ fn cache_modes(values: &[String]) -> Result<Vec<Mode>> {
                 )));
             }
         }
+    }
+    if modes.is_empty() {
+        return Err(AppError::usage(
+            "at least one cache mode is required (available, installed, updates or all)",
+        ));
     }
     modes.sort_by_key(|mode| mode.name());
     modes.dedup_by_key(|mode| mode.name());

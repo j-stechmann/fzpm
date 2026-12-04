@@ -1,14 +1,16 @@
 # fzpm test suite
 
-The suite has six layers, each runnable on its own:
+The suite has eight layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |
 | Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
+| Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
+| Visual UX | `tests/visual/run.sh` | Drives the real picker on Arch, Debian sid, Ubuntu 26.10 and Fedora; captures layout, preview, colors, search, confirmation and cancellation (run in parallel) |
 | Packaging | `tests/packaging.sh` | Builds and installs the native Arch, AUR `fzpm-git`, Debian/Ubuntu and Fedora packages in containers, and builds and runs the Flatpak in its sandbox |
 
 ## Run everything locally
@@ -19,9 +21,9 @@ FZPM_FUZZ_SECONDS=600 tests/suite.sh
 
 `tests/suite.sh` runs the formatting, lint and
 `cargo test --locked --all-targets` phases in order, then runs coverage,
-fuzzing, the Podman matrix and the packaging builds concurrently (each layer
-already has its own build tree). It prints a summary and exits non-zero if any
-layer failed; logs go to
+fuzzing, the Podman matrix, the visual UX matrix and the packaging builds
+concurrently (each layer already has its own build tree). It prints a summary
+and exits non-zero if any layer failed; logs go to
 `target/suite-logs/`. Use `FZPM_SUITE_PARALLEL=0` to serialize the layers, or
 run a single layer:
 
@@ -29,15 +31,23 @@ run a single layer:
 tests/coverage.sh
 tests/fuzz.sh                  # needs cargo-fuzz on a nightly toolchain
 tests/podman/run.sh            # needs podman and network access
+tests/visual/run.sh            # needs cargo + the x86_64-unknown-linux-gnu target, podman and network access
 tests/packaging.sh             # needs podman and network access
 ```
 
-`tests/fuzz.sh`, `tests/podman/run.sh` and `tests/packaging.sh` never install
-tools on the host. The Podman runner builds a statically linked fzpm binary so
-the same artifact runs on older glibc distros; package installs happen only
-inside the disposable containers. The runners execute their targets
-concurrently and accept a jobs cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`,
+`tests/fuzz.sh`, `tests/podman/run.sh`, `tests/visual/run.sh` and
+`tests/packaging.sh` never install tools on the host. The Podman and visual
+runners build a statically linked fzpm binary so the same artifact runs on
+older glibc distros; package installs happen only inside the disposable
+containers. The runners execute their targets concurrently and accept a jobs
+cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`, `FZPM_VISUAL_JOBS`,
 `FZPM_PACKAGING_JOBS`).
+
+`.github/workflows/ci.yml` runs the Podman and visual matrices on the same
+pull requests and branch pushes as the Rust checks, installs Podman on the
+runner, and uploads `target/podman-logs/` and the visual logs and captures as
+workflow artifacts. Coverage and fuzzing remain local-only because they need
+LLVM tooling and nightly `cargo-fuzz`.
 
 ## Fuzzing
 
@@ -84,10 +94,32 @@ synthesis) is defensive and not covered by design.
 - Add a distro to `tests/podman/run.sh` with
   `FZPM_PODMAN_DISTROS="..."` and teach `tests/podman/container-test.sh` how
   to detect its package manager and preview stanza.
+- Add the same distro to the visual matrix by adding it to the default
+  `distros` list in `tests/visual/run.sh` (`FZPM_VISUAL_DISTROS` is only a
+  one-off override), teach `tests/visual/container-test.sh` how to install its
+  `fzf`/`tmux` and set its `MANAGER`, `KNOWN`, `PREVIEW_RE`, `ALL_PRESENT` and
+  `ALL_ABSENT` case variables, and keep the matrix in
+  `tests/visual/README.md` in sync.
 - Add a packaging target to `tests/packaging.sh` with
   `FZPM_PACKAGING_TARGETS="..."` and teach the target script how to build and
   install that ecosystem's package. Every new backend and every new package
   must keep this matrix in sync with `packaging/README.md`.
+
+## Visual UX
+
+`tests/visual/run.sh` runs the same static binary on Arch Linux, Debian sid,
+Ubuntu 26.10 and Fedora, installs each distro's own `fzf` and `tmux`, and drives
+the real picker through a pty. It checks the full-screen layout, name-only
+list, below-the-list preview with the manager's stanza, bottom key-hint label,
+inherited `FZF_DEFAULT_OPTS` foreground color, search and no-match states, `alt-p`
+preview toggling, the confirmation table, cancellation exit codes, the update
+`ALL` card, and an 80x24 terminal. Plain-text and ANSI screen captures are
+written to `target/visual-artifacts/<slug>/` (for example
+`target/visual-artifacts/archlinux_latest/`); see `tests/visual/README.md` for
+the matrix and the slug rule. The update view is synthesized from the
+available view only when a fresh container has no real updates and none of the
+three refreshes reported a backend error or a rootless metadata fallback, so
+the `ALL` layout is always exercised without masking a failure.
 
 ## Packaging
 

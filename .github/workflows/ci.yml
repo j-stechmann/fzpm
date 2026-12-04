@@ -66,3 +66,58 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --all-targets
+
+  # Build the same static binary on the host and run the real package managers
+  # inside disposable containers. Run the scripts through sudo so Podman uses
+  # rootful storage, matching the packaging workflow and avoiding the
+  # unprivileged-userns restrictions on newer Ubuntu runners.
+  distro:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Podman matrix
+            layer: podman
+            script: tests/podman/run.sh
+            jobs_env: FZPM_PODMAN_JOBS
+            artifacts: |
+              target/podman-logs
+          - name: Visual UX matrix
+            layer: visual
+            script: tests/visual/run.sh
+            jobs_env: FZPM_VISUAL_JOBS
+            artifacts: |
+              target/visual-logs
+              target/visual-artifacts
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Run ${{ matrix.name }}
+        run: |
+          sudo env \
+            HOME="$HOME" \
+            PATH="$PATH" \
+            CARGO_HOME="$RUNNER_TEMP/cargo-home" \
+            RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            "${{ matrix.jobs_env }}=4" \
+            "${{ matrix.script }}"
+      - name: Restore workspace ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" target || true
+      - name: Upload ${{ matrix.name }} artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.layer }}-artifacts
+          path: ${{ matrix.artifacts }}
+          if-no-files-found: warn
+          retention-days: 7

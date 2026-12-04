@@ -9,7 +9,7 @@ use std::io::Read;
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, parallel_map, run_capture};
+use crate::util::{count_label, parallel_map, run_capture_env};
 
 pub struct Apt {
     cfg: Config,
@@ -64,13 +64,19 @@ impl Apt {
     /// The candidate version for every package, as selected by apt itself.
     /// `apt list` prints one row per package using apt's pin/candidate policy.
     fn candidates(&self) -> std::result::Result<HashMap<String, (String, String)>, String> {
-        let output = run_capture(
+        let output = run_capture_env(
             &self.cfg.apt_list,
             &["list".into(), "-o".into(), "APT::Color=0".into()],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            return Err(super::command_failure(
+                &self.cfg.apt_list,
+                &["list"],
+                &output.status,
+                &output.stderr,
+            ));
         }
         Ok(parse_candidates(&String::from_utf8_lossy(&output.stdout)))
     }
@@ -212,7 +218,7 @@ impl Apt {
     }
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        let output = run_capture(
+        let output = run_capture_env(
             &self.cfg.apt_list,
             &[
                 "list".into(),
@@ -220,10 +226,16 @@ impl Apt {
                 "-o".into(),
                 "APT::Color=0".into(),
             ],
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
         )
         .map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            return Err(super::command_failure(
+                &self.cfg.apt_list,
+                &["list", "--upgradable"],
+                &output.status,
+                &output.stderr,
+            ));
         }
         let packages = parse_updates(&String::from_utf8_lossy(&output.stdout));
         let count = packages.len();
@@ -553,15 +565,13 @@ pub fn parse_updates(text: &str) -> Vec<Package> {
         let Some(new_version) = parts.next() else {
             continue;
         };
-        let (name, repo) = match first.split_once('/') {
-            Some((name, repo)) => (name, repo),
-            None => (first, "apt"),
+        let Some((name, repo)) = first.split_once('/') else {
+            continue;
         };
         let from = line
-            .split('[')
-            .nth(1)
-            .and_then(|rest| rest.split(':').nth(1))
-            .map(|v| v.trim().trim_end_matches(']').to_string())
+            .split_once('[')
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map(|(_, value)| value.trim().trim_end_matches(']').trim().to_string())
             .unwrap_or_default();
         let mut pkg = Package::new(BackendId::Apt, repo, "", name, new_version);
         pkg.status = Status::Upgrade { from: from.clone() };
@@ -570,4 +580,27 @@ pub fn parse_updates(text: &str) -> Vec<Package> {
         packages.insert(name.to_string(), pkg);
     }
     packages.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_rows_keep_epoch_versions() {
+        let packages = parse_updates("foo/stable 1:2.1 amd64 [upgradable from: 1:2.0-1]\n");
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].version, "1:2.1");
+        assert_eq!(packages[0].installed_version.as_deref(), Some("1:2.0-1"));
+    }
+
+    #[test]
+    fn localized_update_rows_are_understood() {
+        let packages = parse_updates(
+            "Auflistung... Fertig\nfoo/stable 1:2.1 amd64 [aktualisierbar von: 1:2.0-1]\n",
+        );
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "foo");
+        assert_eq!(packages[0].installed_version.as_deref(), Some("1:2.0-1"));
+    }
 }

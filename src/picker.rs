@@ -54,12 +54,23 @@ struct RefreshWriter {
     socket_path: Option<PathBuf>,
     mode: Mode,
     show_all: bool,
+    /// The same manager that built the initial list; its predicate decides
+    /// which refreshed rows are visible.
+    manager: Manager,
+    /// Whether the filtered initial list already shows the synthetic ALL row.
+    all_initial: bool,
     do_refresh: bool,
-    cache_was_stale: bool,
+    /// The snapshot predates an action that started a command. This is intentionally not
+    /// view-aware: incomplete coverage from another backend must not discard
+    /// a failed backend's otherwise current rows.
+    cache_generation_stale: bool,
     generation: String,
     done: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     cancel: CancelToken,
+    /// Held from before the backend threads start until the refresh and cache
+    /// write finish, so `cache clear` cannot interleave with either.
+    _root_lock: Option<cache::RootLock>,
 }
 
 fn fzf_binary() -> String {
@@ -130,6 +141,7 @@ fn post_reload(socket: &Path) -> std::io::Result<()> {
 struct PickerCleanup {
     snapshot: PathBuf,
     socket: Option<PathBuf>,
+    session: Option<PathBuf>,
 }
 
 impl Drop for PickerCleanup {
@@ -138,25 +150,40 @@ impl Drop for PickerCleanup {
         if let Some(socket) = &self.socket {
             let _ = std::fs::remove_file(socket);
         }
+        if let Some(session) = &self.session {
+            let _ = std::fs::remove_file(session);
+        }
     }
 }
 
-pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
-    let cached = cache::load_index(options.mode);
-    let cache_was_stale = cache::is_stale(options.mode);
+pub fn pick(
+    manager: &Manager,
+    options: &PickerOptions,
+    cached_all: Vec<cache::IndexEntry>,
+) -> Result<PickOutcome> {
+    // Hold the shared root lock for the whole interactive session so
+    // `cache clear` treats an open picker as in use (and fails immediately).
+    let _picker_root_lock = cache::RootLock::acquire(false);
+    // The caller already validated and filtered this index through the same
+    // manager visibility predicate.
+
+    let cache_generation_stale = cache::generation_is_stale(options.mode);
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
     let socket_path = reload_socket();
-    let _cleanup = PickerCleanup {
+    let mut cleanup = PickerCleanup {
         snapshot: snapshot_path.clone(),
         socket: socket_path.clone(),
+        session: None,
     };
 
     let (session_file_path, session_file) = cache::create_session_file()?;
+    cleanup.session = Some(session_file_path.clone());
     let session_index = session_file_path.to_string_lossy().to_string();
     cache::prune_snapshots();
 
     let mut command = picker_command(
+        manager,
         options,
         socket_path.as_deref(),
         &snapshot_path,
@@ -181,8 +208,10 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
     // Send the pre-built snapshot before starting the backend refreshes. fzf
     // can ingest the full cached list without competing with package-manager
     // parsing/network work, which keeps the initial view complete and snappy.
-    let (initial, pipe_open) = write_initial_list(stdin, &cached, options.show_all);
+    let (initial, pipe_open, all_initial) =
+        write_initial_list(stdin, &cached_all, options.show_all);
 
+    let root_lock = options.refresh.then(|| cache::RootLock::acquire(false));
     let (tx, rx) = mpsc::channel::<RefreshMsg>();
     let cancel = CancelToken::new();
     let refresh_handle = if options.refresh {
@@ -199,19 +228,24 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
         RefreshWriter {
             initial: Some(initial),
             pipe_open,
-            cached_keys: cached.iter().map(|entry| entry.key.clone()).collect(),
-            cached_lines: cached.into_iter().map(|entry| entry.line).collect(),
+            cached_keys: cached_all.iter().map(|entry| entry.key.clone()).collect(),
+            // Only the filtered lines are actually displayed; keeping the
+            // disabled ones here would force a reload on every filtered run.
+            cached_lines: cached_all.iter().map(|entry| entry.line.clone()).collect(),
+            manager: manager.clone(),
             session_file,
             snapshot_path,
             socket_path,
             mode: options.mode,
             show_all: options.show_all,
+            all_initial,
             do_refresh: options.refresh,
-            cache_was_stale,
+            cache_generation_stale,
             generation,
             done: done.clone(),
             closed: closed.clone(),
             cancel: cancel.clone(),
+            _root_lock: root_lock,
         },
     );
 
@@ -258,6 +292,7 @@ pub fn pick(manager: &Manager, options: &PickerOptions) -> Result<PickOutcome> {
 /// Build the fzf invocation. The preview command receives the cache key from
 /// fzf's second tab-separated field.
 fn picker_command(
+    manager: &Manager,
     options: &PickerOptions,
     socket_path: Option<&Path>,
     snapshot_path: &Path,
@@ -277,7 +312,7 @@ fn picker_command(
         .arg("--tiebreak=begin,index")
         .arg("--preview")
         .arg(&preview_cmd)
-        .arg("--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select")
+        .arg("--preview-label=alt-p: toggle preview, alt-j/k/u/d: scroll, tab: multi-select")
         .arg("--preview-label-pos=bottom")
         .arg("--preview-window=down:50%:wrap")
         .arg("--bind=alt-p:toggle-preview")
@@ -290,6 +325,18 @@ fn picker_command(
         .env("FZPM_PICKER_MODE", options.mode.name())
         .env("FZPM_CACHE_DIR", cache_root());
 
+    // The preview is a new `fzpm __preview` process, so it only sees the
+    // enabled backends through the environment. Forward an explicit
+    // `--backend`/`FZPM_BACKENDS` filter so the ALL card cannot advertise a
+    // manager the action excluded.
+    if let Some(enabled) = &manager.config.enabled {
+        let value = enabled
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        command.env("FZPM_BACKENDS", value);
+    }
     if let Some(socket) = socket_path {
         command
             .arg(format!("--listen={}", socket.display()))
@@ -299,19 +346,22 @@ fn picker_command(
     command
 }
 
-/// Write the cached rows to fzf and report whether its input pipe stayed open.
+/// Write the cached rows to fzf and report whether its input pipe stayed open
+/// and whether the synthetic ALL row was part of the initial list.
 fn write_initial_list(
     stdin: std::process::ChildStdin,
     cached: &[cache::IndexEntry],
     show_all: bool,
-) -> (BufWriter<std::process::ChildStdin>, bool) {
+) -> (BufWriter<std::process::ChildStdin>, bool, bool) {
     let mut initial = BufWriter::new(stdin);
     let mut pipe_open = true;
-    if show_all
-        && !cached.is_empty()
-        && writeln!(initial, "{}", Package::all_marker().index_line()).is_err()
-    {
-        pipe_open = false;
+    let mut all_written = false;
+    if show_all && !cached.is_empty() {
+        if writeln!(initial, "{}", Package::all_marker().index_line()).is_err() {
+            pipe_open = false;
+        } else {
+            all_written = true;
+        }
     }
     if pipe_open {
         for entry in cached {
@@ -322,7 +372,7 @@ fn write_initial_list(
         }
     }
     let _ = initial.flush();
-    (initial, pipe_open)
+    (initial, pipe_open, all_written)
 }
 
 fn read_selection_lines(stdout: std::process::ChildStdout) -> Vec<String> {
@@ -351,11 +401,24 @@ fn write_refresh_stream(
     let mut seen = std::mem::take(&mut context.cached_keys);
     let mut displayed: HashSet<String> = context.cached_lines.drain(..).collect();
     let all_line = Package::all_marker().index_line();
-    let mut all_displayed = context.show_all && !displayed.is_empty();
+    // `all_initial` is based on the filtered list actually written to fzf,
+    // not the unfiltered cache rows used for change detection.
+    let mut all_displayed = context.all_initial;
     if all_displayed {
         displayed.insert(all_line.clone());
     }
     let mut pipe_open = context.pipe_open;
+    // A picker refresh never runs privileged metadata refreshes. Any backend
+    // whose freshness depends on `root_refresh` therefore keeps a stale
+    // metadata statistic on every picker refresh, exactly like the synchronous
+    // automatic policy. Backends whose `list` refreshes metadata itself
+    // (flatpak, AUR, pacman via `checkupdates`) clear an old flag on success.
+    let root_refresh_required: HashSet<String> = context
+        .manager
+        .root_refreshes(context.mode)
+        .into_iter()
+        .map(|request| request.backend.as_str().to_string())
+        .collect();
 
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -394,14 +457,36 @@ fn write_refresh_stream(
                     continue;
                 }
                 if let Some(err) = &error {
-                    outcome.errors.push(format!("{}: {}", backend.label(), err));
+                    outcome.errors.push(format!(
+                        "{}: {}",
+                        backend.label(),
+                        crate::util::one_line(err)
+                    ));
                 }
+                let backend_name = backend.as_str().to_string();
+                let backend_note = context.manager.metadata_note(&backend, context.mode);
+                let metadata_failed = context.manager.metadata_failed(&backend, context.mode);
+                let needs_root_refresh = root_refresh_required.contains(&backend_name);
+                let metadata_was_stale = metadata_failed || needs_root_refresh;
+                let note = if metadata_failed {
+                    backend_note.or_else(|| Some("metadata not refreshed (failed)".to_string()))
+                } else if metadata_was_stale {
+                    let suffix = "metadata not refreshed (needs sudo or failed)";
+                    Some(match backend_note {
+                        Some(existing) => format!("{existing}; {suffix}"),
+                        None => suffix.to_string(),
+                    })
+                } else {
+                    backend_note
+                };
                 outcome.stats.push(BackendStat {
                     backend: backend.as_str().to_string(),
                     count,
                     duration_ms,
                     error,
-                    note: None,
+                    note,
+                    preserved: false,
+                    metadata_stale: metadata_was_stale,
                 });
             }
             RefreshMsg::AllDone => break,
@@ -414,34 +499,54 @@ fn write_refresh_stream(
         let mut packages: Vec<Package> = outcome.packages.values().cloned().collect();
         // Preserve the previous snapshot for backends that failed, so a
         // transient network problem does not wipe their cached data. Do not do
-        // that for a stale update cache: its rows predate a successful action
+        // that for a stale update cache: its rows predate an action that started a command
         // and would keep showing updates that are gone.
-        let failed: HashSet<&str> = outcome
+        let failed: HashSet<String> = outcome
             .stats
             .iter()
             .filter(|stat| stat.error.is_some())
-            .map(|stat| stat.backend.as_str())
+            .map(|stat| stat.backend.clone())
             .collect();
-        let keep_old =
-            !failed.is_empty() && !(context.cache_was_stale && context.mode == Mode::Updates);
-        if keep_old {
-            for old in cache::load_packages(context.mode) {
-                if failed.contains(old.backend.as_str()) {
-                    packages.push(old);
-                }
+        let keep_old = !failed.is_empty()
+            && !(context.cache_generation_stale && context.mode == Mode::Updates);
+        let write = cache::write_refreshed(
+            context.mode,
+            std::mem::take(&mut packages),
+            &failed,
+            keep_old,
+            |pkg| !context.manager.allows(&pkg.backend),
+            &outcome.stats,
+            &context.generation,
+        );
+        let packages = match write {
+            Ok(refreshed) => {
+                outcome.wrote_cache = true;
+                // Another writer may have replaced the cache immediately
+                // after our write. Reload the coherent snapshot so the fzf
+                // reload matches what the cache now contains.
+                cache::load_coherent(context.mode)
+                    .map(|snapshot| snapshot.packages)
+                    .unwrap_or(refreshed.packages)
             }
-        }
-        match cache::write_cache_at(context.mode, &packages, &outcome.stats, &context.generation) {
-            Ok(_) => outcome.wrote_cache = true,
-            Err(err) => outcome.errors.push(format!("cache write: {err}")),
-        }
+            Err(err) => {
+                outcome.errors.push(format!("cache write: {err}"));
+                outcome.packages.values().cloned().collect()
+            }
+        };
+        // Rows from disabled or unavailable backends may be kept in the cache,
+        // but they must not enter the list fzf reloads.
+        let visible: Vec<Package> = packages
+            .iter()
+            .filter(|pkg| context.manager.allows(&pkg.backend))
+            .cloned()
+            .collect();
 
         // The streamed list can only grow, so rows that disappeared from the
         // fresh snapshot (for example packages we just updated) would stay
         // visible forever. Replace fzf's input with the authoritative snapshot
         // when that happened. Only reload data built under the current
-        // generation: a successful action may have superseded it.
-        let lines = cache::snapshot_lines(&packages, context.show_all);
+        // generation: an action that started a command may have superseded it.
+        let lines = cache::snapshot_lines(&visible, context.show_all);
         let fresh: HashSet<&str> = lines.iter().map(String::as_str).collect();
         let shown: HashSet<&str> = displayed.iter().map(String::as_str).collect();
         if fresh != shown
@@ -537,7 +642,11 @@ pub fn selection_table(packages: &[Package]) -> String {
         .iter()
         .map(|pkg| match &pkg.status {
             crate::model::Status::Upgrade { from } if !from.is_empty() => {
-                format!("{from} → {}", pkg.version)
+                if pkg.version.is_empty() {
+                    from.clone()
+                } else {
+                    format!("{from} → {}", pkg.version)
+                }
             }
             _ => {
                 if pkg.version.is_empty() {
@@ -598,6 +707,46 @@ mod tests {
         let (keys, all) = parse_selection(&lines);
         assert_eq!(keys, vec!["pacman:::foo"]);
         assert!(all);
+    }
+
+    #[test]
+    fn picker_forwards_the_backend_filter_to_preview() {
+        let config = crate::backend::Config {
+            pacman_db: PathBuf::from("/tmp"),
+            pacman_cmd: "pacman".into(),
+            checkupdates_cmd: "checkupdates".into(),
+            aur_helper: None,
+            flatpak_cmd: "flatpak".into(),
+            apt_get: "apt-get".into(),
+            apt_list: "apt".into(),
+            apt_lists: PathBuf::from("/tmp"),
+            dpkg_status: PathBuf::from("/tmp/status"),
+            dnf_cmd: "dnf".into(),
+            no_sudo: false,
+            enabled: Some(vec![
+                crate::model::BackendId::Pacman,
+                crate::model::BackendId::Apt,
+            ]),
+        };
+        let manager = Manager::detect(config);
+        let options = PickerOptions {
+            mode: Mode::Updates,
+            show_all: true,
+            refresh: false,
+            refresh_timeout: 1,
+        };
+        let command = picker_command(
+            &manager,
+            &options,
+            None,
+            Path::new("/tmp/snapshot"),
+            "/tmp/session",
+        );
+        let forwarded = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("FZPM_BACKENDS"))
+            .and_then(|(_, value)| value);
+        assert_eq!(forwarded, Some(std::ffi::OsStr::new("pacman,apt")));
     }
 
     #[test]

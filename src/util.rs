@@ -123,6 +123,16 @@ pub fn sanitize_field(value: &str) -> String {
     out.trim().to_string()
 }
 
+/// Collapse tabs, newlines and repeated whitespace so a multi-line manager
+/// error stays on one output line.
+pub fn one_line(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn truncate(value: &str, max_chars: usize) -> String {
     if value.chars().count() <= max_chars {
         return value.to_string();
@@ -162,16 +172,22 @@ pub fn env_flag(name: &str) -> bool {
 }
 
 pub fn cache_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("FZPM_CACHE_DIR") {
-        return PathBuf::from(dir);
+    if let Some(dir) = non_empty_env("FZPM_CACHE_DIR") {
+        return dir;
     }
-    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(dir).join("fzpm");
+    if let Some(dir) = non_empty_env("XDG_CACHE_HOME") {
+        return dir.join("fzpm");
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".cache").join("fzpm");
+    if let Some(home) = non_empty_env("HOME") {
+        return home.join(".cache").join("fzpm");
     }
     std::env::temp_dir().join(format!("fzpm-cache-{}", current_uid()))
+}
+
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 #[cfg(unix)]
@@ -400,6 +416,14 @@ mod extra_tests {
         let empty: &[usize] = &[];
         assert!(parallel_map(empty, |value| *value).is_empty());
         assert_eq!(parallel_map(&[7], |value| *value + 1), vec![8]);
+    }
+
+    #[test]
+    fn one_line_strips_control_characters() {
+        assert_eq!(
+            one_line("a\u{1b}[31mred\u{1b}[0m\tb\nc"),
+            "a [31mred [0m b c"
+        );
     }
 
     #[test]

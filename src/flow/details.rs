@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::App;
 use crate::model::{BackendId, Package};
-use crate::util::run_capture;
+use crate::util::{run_capture, run_capture_env};
 
 /// Fill in the version and source the manager would actually use.
 ///
@@ -36,17 +36,21 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
         return;
     }
 
-    let dbpath = crate::backend::pacman::fresh_sync_db();
+    let dbpath = crate::backend::pacman::fresh_sync_db(&app.config.checkupdates_cmd);
     let mut resolved: HashMap<String, (String, String)> = HashMap::new();
     // Keep well below common ARG_MAX limits even for long package names.
     for batch in names.chunks(50) {
         let mut args = vec!["-Si".to_string()];
         if let Some(dbpath) = &dbpath {
             args.push("--dbpath".into());
-            args.push(dbpath.display().to_string());
+            args.push(dbpath.path().display().to_string());
         }
         args.extend(batch.iter().cloned());
-        let Ok(output) = run_capture(&app.config.pacman_cmd, &args) else {
+        let Ok(output) = run_capture_env(
+            &app.config.pacman_cmd,
+            &args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        ) else {
             continue;
         };
         // `-Si` can print valid stanzas and still exit non-zero when one name
@@ -55,7 +59,9 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
             continue;
         }
         for (name, repo, version) in parse_info_stanzas(&String::from_utf8_lossy(&output.stdout)) {
-            resolved.insert(name, (repo, version));
+            // pacman installs the first matching repository (the highest
+            // priority one); keep that stanza instead of the last.
+            resolved.entry(name).or_insert((repo, version));
         }
     }
 
@@ -75,8 +81,8 @@ fn resolve_pacman(app: &App, packages: &mut [Package]) {
 /// Parse the `Key : Value` stanzas printed by `pacman -Si`.
 ///
 /// Returns `(name, repository, version)` for every complete stanza. When a
-/// name occurs in more than one repository, the last stanza wins, matching
-/// the old per-name behavior.
+/// name occurs in more than one repository, callers keep the first stanza,
+/// matching pacman's repository priority.
 fn parse_info_stanzas(output: &str) -> Vec<(String, String, String)> {
     let mut resolved = Vec::new();
     let mut name = None;
@@ -111,10 +117,12 @@ fn parse_info_stanzas(output: &str) -> Vec<(String, String, String)> {
     resolved
 }
 
-/// Ask Flatpak to resolve a bare app ID to its current version and remote.
+/// Ask Flatpak to resolve an install candidate to its current version and
+/// remote. A cached installed version must not be reused for an install: the
+/// manager may fetch a different remote candidate.
 fn resolve_flatpak(app: &App, packages: &mut [Package]) {
     for pkg in packages.iter_mut() {
-        if pkg.backend != BackendId::Flatpak || !pkg.version.is_empty() {
+        if pkg.backend != BackendId::Flatpak {
             continue;
         }
         let args = vec![
@@ -132,9 +140,34 @@ fn resolve_flatpak(app: &App, packages: &mut [Package]) {
             let fields: Vec<&str> = line.split('\t').collect();
             if fields.len() >= 5 && fields[0] == pkg.name {
                 pkg.version = fields[2].to_string();
-                pkg.repo = fields[4].to_string();
+                // flatpak search returns all remotes comma-joined; a remote
+                // argument must be exactly one name.
+                let remotes: Vec<&str> = fields[4]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|remote| !remote.is_empty())
+                    .collect();
+                pkg.repo = if remotes.len() == 1 {
+                    remotes[0].to_string()
+                } else {
+                    String::new()
+                };
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_info_stanzas;
+
+    #[test]
+    fn multiple_repositories_keep_the_first_stanza() {
+        let output = "Repository      : cachyos-extra-znver4\nName            : 0ad\nVersion         : 0.28.0-3.1\n\nRepository      : extra\nName            : 0ad\nVersion         : 0.28.0-3\n\n";
+        let stanzas = parse_info_stanzas(output);
+        assert_eq!(stanzas.len(), 2);
+        assert_eq!(stanzas[0].1, "cachyos-extra-znver4");
+        assert_eq!(stanzas[0].2, "0.28.0-3.1");
     }
 }

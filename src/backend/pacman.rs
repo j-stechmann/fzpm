@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
@@ -23,6 +24,9 @@ use crate::util::{
 struct ScratchState {
     dbpath: Option<PathBuf>,
     note: String,
+    /// A rootless refresh was attempted but failed, so the listing uses the
+    /// system's existing sync databases.
+    metadata_failed: bool,
 }
 
 /// All active sync databases. This is only used to look up metadata for the
@@ -96,22 +100,99 @@ fn lock_scratch(dir: &Path, cancel: &CancelToken) -> Result<ScratchLock, String>
     }
 }
 
+#[cfg(unix)]
+fn try_lock_scratch(dir: &Path) -> Option<ScratchLock> {
+    use std::os::fd::AsRawFd;
+
+    let path = dir.join("checkupdates.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0)
+        .then_some(ScratchLock { _file: file })
+}
+
 #[cfg(not(unix))]
 fn lock_scratch(_dir: &Path, _cancel: &CancelToken) -> Result<ScratchLock, String> {
     Ok(ScratchLock {})
 }
 
-/// The scratch database populated by the last successful `checkupdates` run,
-/// if it is safe to use. Previews and detail lookups use this so they show the
-/// same fresh versions as the list instead of the system's stale sync DBs.
-pub fn fresh_sync_db() -> Option<PathBuf> {
+#[cfg(not(unix))]
+fn try_lock_scratch(_dir: &Path) -> Option<ScratchLock> {
+    None
+}
+
+/// A held shared lock on the scratch database. Readers keep this alive while
+/// the pacman child runs, so a concurrent re-sync cannot replace the DBs under
+/// them.
+pub struct ScratchDb {
+    dir: PathBuf,
+    #[cfg(unix)]
+    _lock: Arc<File>,
+    _root_lock: crate::cache::RootLock,
+}
+
+impl ScratchDb {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+#[cfg(not(unix))]
+fn fresh_sync_db_path() -> Option<PathBuf> {
     let dir = crate::cache::pacman_sync_dir();
     (dir.join("fresh").is_file() && sync_dir_has_dbs(&dir)).then_some(dir)
+}
+
+/// The scratch database populated by the last successful `checkupdates` run,
+/// if it is safe to use. Previews and detail lookups hold the returned guard so
+/// the re-sync marker cannot be withdrawn underneath an in-flight reader.
+pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
+    let dir = crate::cache::pacman_sync_dir();
+    if !command_exists(checkupdates_cmd) || !dir.join("fresh").is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+
+        let root_lock = crate::cache::RootLock::acquire(false);
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("checkupdates.lock"))
+            .ok()?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+            return None;
+        }
+        if dir.join("fresh").is_file() && sync_dir_has_dbs(&dir) {
+            return Some(ScratchDb {
+                dir,
+                _lock: Arc::new(lock),
+                _root_lock: root_lock,
+            });
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        fresh_sync_db_path().map(|dir| ScratchDb {
+            dir,
+            _root_lock: crate::cache::RootLock::acquire(false),
+        })
+    }
 }
 
 pub struct Pacman {
     cfg: Config,
     scratch: OnceLock<ScratchState>,
+    scratch_fallback: Arc<AtomicBool>,
 }
 
 impl Pacman {
@@ -119,6 +200,7 @@ impl Pacman {
         Self {
             cfg,
             scratch: OnceLock::new(),
+            scratch_fallback: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -133,42 +215,71 @@ impl Pacman {
     fn sync_scratch(&self) -> ScratchState {
         let dir = crate::cache::pacman_sync_dir();
         let marker = dir.join("fresh");
+        let cancel = cancel::current().unwrap_or_default();
 
         if !command_exists(&self.cfg.checkupdates_cmd) {
-            let _ = std::fs::remove_file(&marker);
+            if dir.is_dir()
+                && let Some(_lock) = try_lock_scratch(&dir)
+            {
+                let _ = std::fs::remove_file(&marker);
+            }
             return ScratchState {
                 dbpath: None,
                 note:
                     "checkupdates (pacman-contrib) is not installed; using the local sync databases"
                         .to_string(),
+                metadata_failed: false,
             };
         }
+        // Mark before creating the scratch directory: a crash in this window
+        // must not leave an unrecognizable version directory behind.
+        let _ = crate::cache::mark_cache_root();
         if let Err(err) = std::fs::create_dir_all(&dir) {
-            let _ = std::fs::remove_file(&marker);
+            if dir.is_dir()
+                && let Some(_lock) = try_lock_scratch(&dir)
+            {
+                let _ = std::fs::remove_file(&marker);
+            }
             return ScratchState {
                 dbpath: None,
                 note: format!(
                     "cannot create {}: {err}; using the local sync databases",
                     dir.display()
                 ),
+                metadata_failed: true,
             };
         }
 
         // Several fzpm instances can share this scratch database. Hold a
         // cross-process lock so only one of them runs `checkupdates`; otherwise
         // they fight over pacman's lock and retry, multiplying mirror traffic.
-        let cancel = cancel::current().unwrap_or_default();
         let _lock = match lock_scratch(&dir, &cancel) {
             Ok(lock) => lock,
             Err(err) => {
-                let dbpath = fresh_sync_db();
+                // Even a scratch database left by an earlier successful run is
+                // not evidence that this refresh reached the network, so the
+                // listing must not be presented as current metadata.
                 return ScratchState {
-                    dbpath,
-                    note: format!("{err}; using the previous scratch database"),
+                    dbpath: None,
+                    note: format!("{err}; using the local sync databases"),
+                    metadata_failed: true,
                 };
             }
         };
 
+        // Withdraw the marker while the scratch database is rewritten in
+        // place, so previews and -Si lookups never trust a half-updated DB.
+        if let Err(err) = std::fs::remove_file(&marker)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return ScratchState {
+                dbpath: None,
+                note: format!(
+                    "cannot withdraw the scratch marker: {err}; using the local sync databases"
+                ),
+                metadata_failed: true,
+            };
+        }
         let mut last_detail = String::new();
         let mut last_status = None;
         for attempt in 0..3 {
@@ -188,6 +299,7 @@ impl Pacman {
                         note: format!(
                             "checkupdates could not start: {err}; using the local sync databases"
                         ),
+                        metadata_failed: true,
                     };
                 }
             };
@@ -196,7 +308,15 @@ impl Pacman {
                 // The marker is what previews and -Si lookups trust. It is
                 // removed only if every attempt fails, so a failed refresh can
                 // never leave a half-written scratch database looking fresh.
-                let _ = std::fs::write(&marker, b"ok\n");
+                if let Err(err) = std::fs::write(&marker, b"ok\n") {
+                    return ScratchState {
+                        dbpath: None,
+                        note: format!(
+                            "checkupdates succeeded but the scratch marker could not be written: {err}; using the local sync databases"
+                        ),
+                        metadata_failed: true,
+                    };
+                }
                 return ScratchState {
                     dbpath: Some(dir),
                     note: if output.status.code() == Some(2) {
@@ -204,6 +324,7 @@ impl Pacman {
                     } else {
                         "fresh via checkupdates".to_string()
                     },
+                    metadata_failed: false,
                 };
             }
             last_detail = truncate(String::from_utf8_lossy(&output.stderr).trim(), 160);
@@ -221,16 +342,42 @@ impl Pacman {
         } else {
             "checkupdates produced no sync databases; using the local sync databases".to_string()
         };
-        ScratchState { dbpath: None, note }
+        ScratchState {
+            dbpath: None,
+            note,
+            metadata_failed: true,
+        }
     }
 
-    fn with_dbpath(&self, args: &[&str]) -> Vec<String> {
+    fn with_dbpath(&self, args: &[&str], dbpath: Option<&Path>) -> Vec<String> {
         let mut argv: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        if let Some(dbpath) = &self.scratch().dbpath {
+        if let Some(dbpath) = dbpath {
             argv.push("--dbpath".into());
             argv.push(dbpath.display().to_string());
         }
         argv
+    }
+
+    /// Ensure the scratch DB exists, then hold a shared reader lock for the
+    /// duration of one listing. If another process is re-syncing, fall back to
+    /// the local sync databases instead of reading a half-written scratch DB.
+    fn scratch_for_read(&self) -> (Option<PathBuf>, Option<ScratchDb>) {
+        let scratch = self.scratch();
+        if scratch.dbpath.is_none() {
+            return (None, None);
+        }
+        let guard = fresh_sync_db(&self.cfg.checkupdates_cmd);
+        if guard.is_some() {
+            self.scratch_fallback.store(false, Ordering::SeqCst);
+        }
+        if guard.is_none() {
+            // Our own sync succeeded, but another process is rewriting the
+            // scratch DB (or removed its marker) before we could read it.
+            // Record that this listing used the local metadata.
+            self.scratch_fallback.store(true, Ordering::SeqCst);
+        }
+        let path = guard.as_ref().map(|db| db.path().to_path_buf());
+        (path, guard)
     }
 
     fn sync_plan(&self) -> Plan {
@@ -249,11 +396,11 @@ impl Pacman {
     /// Metadata from the sync databases in use (the fresh scratch DB when
     /// available), keyed by package name. The first repository wins, matching
     /// the cache's one-row-per-name view.
-    fn sync_entries(&self) -> (HashMap<String, (String, DescEntry)>, Vec<String>) {
-        let scratch = self.scratch();
-        let sync_dir = scratch
-            .dbpath
-            .as_ref()
+    fn sync_entries(
+        &self,
+        dbpath: Option<&Path>,
+    ) -> (HashMap<String, (String, DescEntry)>, Vec<String>) {
+        let sync_dir = dbpath
             .map(|dbpath| dbpath.join("sync"))
             .unwrap_or_else(|| self.cfg.pacman_db.join("sync"));
         let dbs = sync_dbs_in(&sync_dir);
@@ -297,13 +444,15 @@ impl Pacman {
         // `pacman -Slq` gives pacman's package names (repeated per repository).
         // The package identity is the name; cache one row per name. Repository
         // resolution is left to pacman and is shown on demand with -Sp.
-        let args = self.with_dbpath(&["-Slq"]);
+        let (dbpath, _guard) = self.scratch_for_read();
+        let args = self.with_dbpath(&["-Slq"], dbpath.as_deref());
         let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(format!(
-                "{} -Slq failed: {}",
-                self.cfg.pacman_cmd,
-                String::from_utf8_lossy(&output.stderr).trim()
+            return Err(super::command_failure(
+                &self.cfg.pacman_cmd,
+                &["-Slq"],
+                &output.status,
+                &output.stderr,
             ));
         }
         let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
@@ -316,7 +465,7 @@ impl Pacman {
 
         // Descriptive metadata for the list/cache. The confirmation table and
         // preview ask the same scratch database with `-Si`/`-Sii`.
-        let (mut entries, errors) = self.sync_entries();
+        let (mut entries, errors) = self.sync_entries(dbpath.as_deref());
 
         let installed = self.installed_packages().unwrap_or_default();
         let installed_map: HashMap<String, String> =
@@ -361,14 +510,28 @@ impl Pacman {
         // `pacman -Qu` is pacman's authoritative update answer. We do not
         // compare repository versions ourselves. When checkupdates synced a
         // scratch database, ask pacman against that database instead.
-        let args = self.with_dbpath(&["-Qu"]);
-        let output = run_capture(&self.cfg.pacman_cmd, &args).map_err(|e| e.to_string())?;
-        // pacman exits 1 when there are no updates.
-        if !output.status.success() && output.status.code() != Some(1) {
-            return Err(format!(
-                "{} -Qu failed: {}",
-                self.cfg.pacman_cmd,
-                String::from_utf8_lossy(&output.stderr).trim()
+        let (dbpath, _guard) = self.scratch_for_read();
+        let args = self.with_dbpath(&["-Qu"], dbpath.as_deref());
+        let output = run_capture_env(
+            &self.cfg.pacman_cmd,
+            &args,
+            &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+        )
+        .map_err(|e| e.to_string())?;
+        // pacman exits 1 with no output when there are no updates. A status-1
+        // failure that printed anything is a real error, not an empty answer.
+        if !output.status.success() {
+            if output.status.code() == Some(1)
+                && output.stdout.is_empty()
+                && super::stderr_is_benign(&output.stderr)
+            {
+                return Ok(0);
+            }
+            return Err(super::command_failure(
+                &self.cfg.pacman_cmd,
+                &["-Qu"],
+                &output.status,
+                &output.stderr,
             ));
         }
 
@@ -380,7 +543,7 @@ impl Pacman {
         // Fill the repository for the confirmation table from the same sync
         // databases pacman used. This avoids a `pacman -Si` per update just to
         // label its source; the version still comes from `-Qu`.
-        let (sync_entries, _) = self.sync_entries();
+        let (sync_entries, _) = self.sync_entries(dbpath.as_deref());
         let installed = self.installed_packages().unwrap_or_default();
         let mut packages = Vec::new();
         for entry in updates {
@@ -526,7 +689,32 @@ impl Backend for Pacman {
         if !matches!(mode, Mode::Available | Mode::Updates) {
             return None;
         }
-        self.scratch.get().map(|scratch| scratch.note.clone())
+        self.scratch.get().map(|scratch| {
+            if self.scratch_fallback.load(Ordering::SeqCst) {
+                format!(
+                    "{}; scratch database was busy, so local metadata was used",
+                    scratch.note
+                )
+            } else {
+                scratch.note.clone()
+            }
+        })
+    }
+
+    fn metadata_failed(&self, mode: Mode) -> bool {
+        if !matches!(mode, Mode::Available | Mode::Updates) {
+            return false;
+        }
+        // A missing `checkupdates` is not a failed rootless refresh: the
+        // privileged `pacman -Sy` path may have refreshed the real database,
+        // and the refresh policy records whether that happened. A failed
+        // `checkupdates` (or an unusable scratch directory) leaves no fresh
+        // scratch database, so the listing fell back to local metadata.
+        self.scratch_fallback.load(Ordering::SeqCst)
+            || self
+                .scratch
+                .get()
+                .is_some_and(|scratch| scratch.metadata_failed)
     }
 }
 
@@ -744,8 +932,9 @@ pub fn read_installed(db: &Path) -> std::result::Result<Vec<Package>, String> {
         let Some(version) = parsed.get_one("VERSION") else {
             continue;
         };
-        let mut pkg = Package::new(BackendId::Pacman, "local", "", name, version);
+        let mut pkg = Package::new(BackendId::Pacman, "local", "", name, &version);
         pkg.status = Status::Installed;
+        pkg.installed_version = Some(version);
         pkg.description = parsed.get_one("DESC").unwrap_or_default();
         pkg.url = parsed.get_one("URL").unwrap_or_default();
         pkg.installed_size = parsed.get_u64("SIZE");

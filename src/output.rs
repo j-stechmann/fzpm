@@ -28,6 +28,16 @@ impl Out {
         }
     }
 
+    /// Human-facing content that must survive `--quiet` because it is the
+    /// operation's actual result or confirmation evidence.
+    pub fn essential(&self, message: impl AsRef<str>) {
+        if self.json {
+            eprintln!("{}", message.as_ref());
+        } else {
+            crate::outln!("{}", message.as_ref());
+        }
+    }
+
     pub fn warn(&self, message: impl AsRef<str>) {
         eprintln!("warning: {}", message.as_ref());
     }

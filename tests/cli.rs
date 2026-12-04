@@ -17,7 +17,7 @@ fn refresh(env: &TestEnv, mode: &str) -> String {
 
 fn snapshot_files(env: &TestEnv) -> Vec<std::path::PathBuf> {
     let mut snapshots = Vec::new();
-    let dir = env.cache.join("v8");
+    let dir = env.cache.join("v11");
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -169,6 +169,9 @@ exit 0
 fn updates_come_from_pacman_qu() {
     let env = TestEnv::new();
     env.pacman_script();
+    // Provide the rootless fresh-metadata path so an empty update snapshot is
+    // genuinely current rather than a skipped-sudo result.
+    env.checkupdates_script("2");
     env.add_installed("foo", "1.0-1", "Installed foo");
     env.add_sync("extra", "foo", "2.0-1", "Foo from extra");
 
@@ -185,7 +188,7 @@ fn updates_come_from_pacman_qu() {
     let all = env.run(&["--yes", "update", "--all"]);
     assert_success(&all);
     assert!(
-        stdout(&all).contains("No cached updates; running a full upgrade"),
+        stdout(&all).contains("Running a full upgrade so the package managers"),
         "{}",
         stdout(&all)
     );
@@ -351,6 +354,11 @@ fn automatic_refresh_does_not_ask_for_sudo() {
     // No cache and no --refresh: this is an implicit rebuild.
     let output = env.run(&["list", "--updates", "--json"]);
     assert_success(&output);
+    let text = stderr(&output);
+    assert!(
+        text.contains("FZPM_NO_SUDO"),
+        "the automatic refresh must name the disabled-sudo blocker:\n{text}"
+    );
     let log = env.log_contents();
     assert!(!log.contains("sudo -n true"), "log:\n{log}");
     assert!(!log.contains("pacman -Sy"), "log:\n{log}");
@@ -530,6 +538,28 @@ fn only_updatable_packages_are_listed_and_update_works() {
         env.log_contents()
     );
 
+    // `name:arch` is an apt qualifier, not a pacman name. A cached pacman
+    // base row must not make it look installed or hand it to pacman.
+    refresh(&env, "installed");
+    env.clear_log();
+    let qualified = env.run(&["--dry-run", "update", "foo:amd64"]);
+    assert_eq!(
+        qualified.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&qualified)
+    );
+    assert!(
+        stderr(&qualified).contains("not installed"),
+        "stderr: {}",
+        stderr(&qualified)
+    );
+    assert!(
+        env.log_contents().is_empty(),
+        "a pacman base row must not be planned for an apt qualifier: {}",
+        env.log_contents()
+    );
+
     env.clear_log();
     let all = env.run(&["--yes", "update", "--all"]);
     assert_success(&all);
@@ -602,7 +632,7 @@ fn picker_launches_instantly_and_streams_late_results() {
     assert!(
         log.contains("--preview-window=down:50%:wrap")
             && log.contains(
-                "--preview-label=alt-p: toggle description, alt-j/k: scroll, tab: multi-select"
+                "--preview-label=alt-p: toggle preview, alt-j/k/u/d: scroll, tab: multi-select"
             )
             && log.contains("--preview-label-pos=bottom")
             && log.contains("--bind=alt-p:toggle-preview")
@@ -712,6 +742,17 @@ fn successful_action_marks_caches_stale() {
     let install = env.run(&["--yes", "install", "foo"]);
     assert_success(&install);
 
+    // A stale cache is still authoritative enough to resolve an explicit name
+    // without asking for a refresh; --no-refresh must not turn it into a
+    // pass-through warning.
+    let stale_install = env.run(&["--no-refresh", "--yes", "install", "foo"]);
+    assert_success(&stale_install);
+    assert!(
+        !stderr(&stale_install).contains("passing it directly"),
+        "a stale cache lost its index entries:\n{}",
+        stderr(&stale_install)
+    );
+
     let info = env.run(&["cache", "info", "--json"]);
     assert_success(&info);
     let json = json_array(&info);
@@ -760,7 +801,7 @@ fn successful_action_marks_caches_stale() {
 }
 
 #[test]
-fn picker_reload_drops_entries_that_disappeared() {
+fn picker_filters_disabled_rows_and_preserves_their_cache() {
     let env = TestEnv::new();
     env.pacman_script();
     let aur = env.aur_script();
@@ -768,17 +809,19 @@ fn picker_reload_drops_entries_that_disappeared() {
     env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
 
     // Prime the cache with both backends, as an earlier run would have done.
+    let both = [
+        ("FZPM_BACKENDS", "pacman,aur"),
+        ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
+    ];
     let primed = env.run_with_env(
         &["cache", "refresh", "--mode", "available", "--json"],
-        &[
-            ("FZPM_BACKENDS", "pacman,aur"),
-            ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
-        ],
+        &both,
     );
     assert_success(&primed);
 
-    // Now refresh only pacman. The picker starts from a cache that still has
-    // slow-aur, but the fresh snapshot does not; fzf must be told to reload.
+    // Now run with only pacman enabled. The disabled AUR row must never reach
+    // fzf, so no reload snapshot is needed, and the background refresh must
+    // not erase the AUR rows from the shared cache.
     let input_path = env.dir.path().join("fzf-input.tsv");
     fs::write(&input_path, "").unwrap();
     let snapshot_copy = env.dir.path().join("snapshot-copy.tsv");
@@ -794,19 +837,35 @@ fn picker_reload_drops_entries_that_disappeared() {
     );
     assert_success(&output);
 
-    let contents =
-        fs::read_to_string(&snapshot_copy).expect("fake fzf captured the reload snapshot");
+    let listed = fs::read_to_string(&input_path).unwrap();
     assert!(
-        contents.contains("neovim\tpacman:::neovim"),
-        "snapshot must keep the live entry: {contents}"
+        listed.contains("neovim"),
+        "the enabled row must be listed: {listed}"
     );
     assert!(
-        !contents.contains("slow-aur"),
-        "snapshot must drop entries the refresh no longer reports: {contents}"
+        !listed.contains("slow-aur"),
+        "the picker listed a disabled row: {listed}"
+    );
+    assert!(
+        !snapshot_copy.exists(),
+        "the initial list already matched the fresh view; no reload was needed"
     );
     assert!(
         snapshot_files(&env).is_empty(),
         "the picker must remove its own snapshot after exiting"
+    );
+
+    let cached = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &both);
+    assert_success(&cached);
+    let names: Vec<String> = json_array(&cached)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pkg| pkg["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "slow-aur"),
+        "the filtered refresh erased disabled-backend rows: {names:?}"
     );
 }
 
@@ -968,6 +1027,9 @@ fn update_picker_all_option_updates_everything() {
 fn no_updates_exits_cleanly_without_a_picker() {
     let env = TestEnv::new();
     env.pacman_script();
+    // A fresh rootless checkupdates path avoids a skipped sudo metadata
+    // refresh; this test is about a genuinely current empty update view.
+    env.checkupdates_script("2");
     env.add_installed("foo", "1.0-1", "Up to date package");
     env.add_sync("extra", "foo", "1.0-1", "Up to date package");
     env.fake_fzf_script();
@@ -991,6 +1053,11 @@ fn no_updates_exits_cleanly_without_a_picker() {
     assert!(
         stdout(&output).contains("No updates available."),
         "{}",
+        stdout(&output)
+    );
+    assert!(
+        !stdout(&output).contains("Nothing to do."),
+        "the empty update flow printed a second, redundant completion message:\n{}",
         stdout(&output)
     );
     let log = env.log_contents();
@@ -1250,9 +1317,9 @@ exit 0
     assert_success(&install);
     let log = env.log_contents();
     assert!(
-        log.contains("flatpak install -y --noninteractive --system flathub org.example.App")
-            || log.contains("flatpak install -y --noninteractive --system org.example.App"),
-        "log:\n{log}"
+        log.contains("flatpak install -y --noninteractive org.example.App")
+            && !log.contains("--system"),
+        "available rows must let Flatpak choose the installation:\n{log}"
     );
 
     let installed = run(&["cache", "refresh", "--mode", "installed", "--json"], &[]);
@@ -1333,6 +1400,22 @@ exit 0
         &extra,
     );
     assert_success(&refreshed);
+
+    // The ALL card must show apt's full sudo/env wrapper, not just the command.
+    let mut sudo_envs = extra.to_vec();
+    sudo_envs.push(("FZPM_NO_SUDO", ""));
+    let card = env.run_with_env(&["__preview", "__all__"], &sudo_envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("sudo '--preserve-env=DEBIAN_FRONTEND,APT_LISTCHANGES_FRONTEND' --"),
+        "the ALL card must show apt's sudo/env wrapper:\n{card_text}"
+    );
+    assert!(
+        card_text.contains("apt-get update") && card_text.contains("apt-get upgrade -y"),
+        "the ALL card must show the full apt plan:\n{card_text}"
+    );
+
     let list = env.run_with_env(&["--no-refresh", "list", "--available", "--json"], &extra);
     assert_success(&list);
     let json = json_array(&list);
@@ -1366,6 +1449,18 @@ exit 0
         "the apt-get update plan must run first:\n{log}"
     );
 
+    // `rpm:amd64` is an apt architecture-qualified package name, not a pin to
+    // the dnf backend (which is not available in this environment).
+    env.clear_log();
+    let arch_qualified = env.run_with_env(&["--yes", "install", "rpm:amd64"], &extra);
+    assert_success(&arch_qualified);
+    assert!(
+        env.log_contents()
+            .contains("apt-get install -y -- rpm:amd64"),
+        "an apt arch qualifier was rejected or sent to the wrong backend:\n{}",
+        env.log_contents()
+    );
+
     env.clear_log();
     let updates = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &extra);
     assert_success(&updates);
@@ -1384,6 +1479,39 @@ exit 0
             .contains("apt-get install -y --only-upgrade -- foo"),
         "log:\n{}",
         env.log_contents()
+    );
+
+    // An arch-qualified name that is only present as a base cache row is
+    // passed through to the manager. Its plan must name the requested variant,
+    // not reuse the base row's identity.
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &extra,
+    );
+    assert_success(&installed);
+    env.clear_log();
+    let qualified = env.run_with_env(&["--yes", "update", "foo:amd64"], &extra);
+    assert_success(&qualified);
+    assert!(
+        env.log_contents()
+            .contains("apt-get install -y --only-upgrade -- foo:amd64"),
+        "an arch-qualified update must keep the requested name:\n{}",
+        env.log_contents()
+    );
+
+    // A current update cache must not turn an unknown qualified name into a
+    // silent success just because no exact row matched.
+    let missing = env.run_with_env(&["--yes", "update", "missing:amd64"], &extra);
+    assert_eq!(
+        missing.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&missing)
+    );
+    assert!(
+        stderr(&missing).contains("not installed"),
+        "stderr: {}",
+        stderr(&missing)
     );
 }
 

@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           fzpm
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Instant, automation-friendly fzf frontend for package managers
 License:        GPL-2.0-only
@@ -63,6 +63,9 @@ install -Dm644 assets/desktop/fzpm.png \
 %doc README.md
 
 %changelog
+* Fri Dec 04 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.3.0-1
+- Release 0.3.0 with CI distro matrices and cache/action hardening.
+
 * Wed Dec 02 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.2.0-1
 - Release 0.2.0 with native packaging for Arch/AUR, Debian/Ubuntu, Fedora and Flatpak.
 
