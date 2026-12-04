@@ -425,12 +425,14 @@ pub fn cache_clear(app: &App) -> Result<i32> {
                 dry_run: bool,
                 removed: usize,
                 path: String,
+                error: Option<String>,
             }
             app.out.print_json(&Cleared {
                 cleared: false,
                 dry_run: true,
                 removed: 0,
                 path,
+                error: None,
             })?;
         } else {
             app.out

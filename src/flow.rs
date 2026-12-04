@@ -1070,10 +1070,17 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 &request.name,
                 request.backend.clone(),
             )? {
-                // The update snapshot only contains pending updates. An
-                // installed row still carries the version, source and (for
-                // Flatpak) the scope/ref needed to update that package.
-                resolved.push(pkg);
+                // Flatpak needs the installed row for its scope/ref. For other
+                // managers there is no cached update, so do not present an
+                // installed version as an update target.
+                if pkg.backend == BackendId::Flatpak {
+                    resolved.push(pkg);
+                } else {
+                    return Err(AppError::usage(format!(
+                        "refusing to update '{}': no cached update is available; run `fzpm cache refresh --mode updates` first",
+                        request.name
+                    )));
+                }
                 continue;
             }
         }

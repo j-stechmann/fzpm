@@ -1493,6 +1493,7 @@ pub fn clear() -> Result<ClearOutcome> {
         .lines()
         .map(PathBuf::from)
         .filter(|path| path.starts_with(&cache_root) && path.is_dir())
+        .filter(|path| looks_like_cache_dir(path) || is_empty_dir(path))
         .collect();
     let mut candidates = pending;
     for entry in entries {
@@ -1534,7 +1535,8 @@ pub fn clear() -> Result<ClearOutcome> {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        let _ = fs::write(&pending_path, lines.join("\n") + "\n");
+        let tmp = cache_root.join(".clear-pending.tmp");
+        let _ = write_atomic_bytes(&tmp, &pending_path, (lines.join("\n") + "\n").as_bytes());
     }
     Ok(outcome)
 }
@@ -1545,6 +1547,12 @@ pub fn clear() -> Result<ClearOutcome> {
 /// `FZPM_CACHE_DIR` could contain unrelated data with those names. Require the
 /// marker written by current versions or a `meta.json` with a numeric version
 /// and one of fzpm's modes.
+fn is_empty_dir(path: &Path) -> bool {
+    fs::read_dir(path)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+}
+
 fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;

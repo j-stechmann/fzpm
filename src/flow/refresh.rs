@@ -237,6 +237,9 @@ fn annotate_stats(
                 None => note.to_string(),
             });
         }
+        if stat.error.is_some() {
+            stat.note = None;
+        }
     }
 }
 
