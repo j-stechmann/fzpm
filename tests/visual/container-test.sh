@@ -374,7 +374,7 @@ cache_reports_backend_error() {
 # run fails if that setup fails.
 cache_reports_metadata_fallback() {
     [ -f "$mode_dir/$1/meta.json" ] &&
-        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|checkupdates \(pacman-contrib\) is not installed|cannot create|cannot lock|cannot open|timed out waiting for another fzpm checkupdates|using the previous scratch database|using the cached paru package list)' \
+        grep -Eq '"note"[[:space:]]*:[[:space:]]*"(checkupdates failed|checkupdates could not start|checkupdates produced no sync databases|checkupdates \(pacman-contrib\) is not installed|cannot create|cannot lock|cannot open|timed out waiting for another fzpm checkupdates|scratch database was busy|scratch marker could not be written|cannot withdraw the scratch marker|using the cached paru package list)' \
             "$mode_dir/$1/meta.json"
 }
 

@@ -78,6 +78,8 @@ pub struct CacheMeta {
 
 #[derive(Clone, Debug)]
 pub struct IndexEntry {
+    /// The package name before the tab.
+    pub name: String,
     /// The complete fzf input line: `name<TAB>key`.
     pub line: String,
     pub key: String,
@@ -325,6 +327,10 @@ impl RootLock {
         Self::acquire_result(true, true)
     }
 
+    pub(crate) fn is_locked(&self) -> bool {
+        self.file.is_some()
+    }
+
     fn acquire_result(exclusive: bool, nonblocking: bool) -> std::result::Result<Self, LockError> {
         use std::os::fd::AsRawFd;
 
@@ -377,6 +383,10 @@ impl RootLock {
 
     pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
         Ok(Self)
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        true
     }
 }
 
@@ -901,11 +911,12 @@ pub fn parse_index_line(line: &str) -> Option<IndexEntry> {
     if line.is_empty() {
         return None;
     }
-    let (_, key) = line.rsplit_once('\t')?;
-    if key.is_empty() {
+    let (name, key) = line.rsplit_once('\t')?;
+    if key.is_empty() || name.is_empty() {
         return None;
     }
     Some(IndexEntry {
+        name: name.to_string(),
         line: line.to_string(),
         key: key.to_string(),
     })
@@ -1506,7 +1517,7 @@ pub fn clear() -> Result<ClearOutcome> {
                 return None;
             }
             let path = cache_root.join(name);
-            path.is_dir().then_some(path)
+            (path.is_dir() && (looks_like_cache_dir(&path) || is_empty_dir(&path))).then_some(path)
         })
         .collect();
     let mut candidates = pending;
@@ -1567,6 +1578,12 @@ pub fn clear() -> Result<ClearOutcome> {
 /// `FZPM_CACHE_DIR` could contain unrelated data with those names. Require the
 /// marker written by current versions or a `meta.json` with a numeric version
 /// and one of fzpm's modes.
+fn is_empty_dir(path: &Path) -> bool {
+    fs::read_dir(path)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+}
+
 fn looks_like_cache_dir(path: &Path) -> bool {
     if path.join(CACHE_MARKER).is_file() {
         return true;

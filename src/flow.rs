@@ -624,7 +624,7 @@ fn scan_owners<'a>(
         available_allowed: false,
     };
     for (entry, evidence_mode, require_installed) in entries {
-        if !key_matches_name(&entry.key, name) {
+        if !entry_matches_name(entry, name) {
             continue;
         }
         // Ownership evidence must come from a verified record. A same-size
@@ -942,7 +942,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             // installed state. Verify every matching record before falling
             // through to a synthetic pass-through.
             for (evidence_mode, entry) in &full_index {
-                if !key_matches_name(&entry.key, &request.name) {
+                if !entry_matches_name(entry, &request.name) {
                     continue;
                 }
                 if entry
@@ -963,7 +963,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 }
             }
             for entry in &available_evidence {
-                if !key_matches_name(&entry.key, &request.name) {
+                if !entry_matches_name(entry, &request.name) {
                     continue;
                 }
                 if entry
@@ -989,7 +989,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             let mut available_match = false;
             let mut installed_evidence = false;
             for entry in &available_evidence {
-                if !key_matches_name(&entry.key, &request.name) {
+                if !entry_matches_name(entry, &request.name) {
                     continue;
                 }
                 let Some(id) = entry
@@ -1015,7 +1015,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             }
             if available_match {
                 for (mode, entry) in &full_index {
-                    if *mode == Mode::Available || !key_matches_name(&entry.key, &request.name) {
+                    if *mode == Mode::Available || !entry_matches_name(entry, &request.name) {
                         continue;
                     }
                     let Some(id) = entry
@@ -1120,13 +1120,13 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             let installed_has = cache::load_current_index(Mode::Installed).is_some_and(|index| {
                 index
                     .iter()
-                    .any(|entry| key_matches_name(&entry.key, &request.name))
+                    .any(|entry| entry_matches_name(entry, &request.name))
             });
             let updates_has = action == Action::Update
                 && cache::load_current_index(Mode::Updates).is_some_and(|index| {
                     index
                         .iter()
-                        .any(|entry| key_matches_name(&entry.key, &request.name))
+                        .any(|entry| entry_matches_name(entry, &request.name))
                 });
             if !installed_has && !updates_has {
                 let operation = if action == Action::Update {
@@ -1226,6 +1226,14 @@ fn key_matches_name(key: &str, name: &str) -> bool {
     key.splitn(4, ':').nth(3) == Some(name)
 }
 
+fn entry_matches_name(entry: &cache::IndexEntry, name: &str) -> bool {
+    if entry.key.starts_with("flatpak:") {
+        key_matches_name(&entry.key, name)
+    } else {
+        entry.name == name
+    }
+}
+
 fn is_runtime_ref(name: &str) -> bool {
     let parts: Vec<&str> = name.split('/').collect();
     parts.len() == 4 && parts[0] == "runtime"
@@ -1267,7 +1275,7 @@ fn best_match(
 ) -> Result<Option<Package>> {
     let matching: Vec<&cache::IndexEntry> = index
         .iter()
-        .filter(|entry| key_matches_name(&entry.key, name))
+        .filter(|entry| entry_matches_name(entry, name))
         .collect();
     let flatpak_keys: Vec<&str> = matching
         .iter()

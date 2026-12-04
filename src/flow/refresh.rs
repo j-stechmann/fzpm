@@ -47,7 +47,13 @@ pub(super) fn refresh_and_cache(
     }
     // Hold the root shared lock for the whole refresh so `cache clear` cannot
     // delete the version directory between the backend queries and the write.
-    let _root_lock = crate::cache::RootLock::acquire(false);
+    let root_lock = crate::cache::RootLock::acquire(false);
+    if !root_lock.is_locked() {
+        return Err(AppError::new(
+            "could not acquire the fzpm cache lock; check permissions and retry",
+        ));
+    }
+    let _root_lock = root_lock;
     // Record the generation this refresh observed. If an action that started a command
     // bumps it while the refresh is in flight, the snapshot is stored as
     // stale instead of hiding the change.

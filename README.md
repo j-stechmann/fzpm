@@ -185,7 +185,9 @@ the selected backends. An explicit name that the cache identifies as belonging
 only to a disabled backend, or that is pinned to a backend that is not
 available, is rejected with an explanation instead of being handed to a
 different manager. A name the cache has never seen is still passed to the
-remaining manager. The AUR helper's
+remaining manager for installs. For update/remove, when current installed
+evidence exists and does not contain the name, fzpm refuses instead of
+assuming the package is installed. The AUR helper's
 full sysupgrade always includes repository packages, so an AUR-filtered
 `update --all` still updates both, as the `ALL` card explains.
 Package names may be prefixed with a backend to disambiguate duplicates:

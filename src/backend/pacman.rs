@@ -196,7 +196,6 @@ impl Pacman {
         let marker = dir.join("fresh");
 
         if !command_exists(&self.cfg.checkupdates_cmd) {
-            let _ = std::fs::remove_file(&marker);
             return ScratchState {
                 dbpath: None,
                 note:
@@ -209,7 +208,6 @@ impl Pacman {
         // must not leave an unrecognizable version directory behind.
         let _ = crate::cache::mark_cache_root();
         if let Err(err) = std::fs::create_dir_all(&dir) {
-            let _ = std::fs::remove_file(&marker);
             return ScratchState {
                 dbpath: None,
                 note: format!(
