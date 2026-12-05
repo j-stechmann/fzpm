@@ -43,6 +43,38 @@ fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
     child.wait_with_output().expect("wait for script")
 }
 
+/// Like `pty_run`, but writes a single key and keeps stdin open so the hold
+/// prompt must return without Enter or EOF.
+fn pty_run_any_key(env: &TestEnv, args: &str, key: &str) -> std::process::Output {
+    let exe = env!("CARGO_BIN_EXE_fzpm");
+    let mut command = Command::new("script");
+    command
+        .arg("-qec")
+        .arg(format!("{exe} {args}"))
+        .arg("/dev/null")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    env.apply_env(&mut command);
+    let mut child = command.spawn().expect("spawn script");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(key.as_bytes()).unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if child.try_wait().expect("try_wait").is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("fzpm --hold did not exit after a single key");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(stdin);
+    child.wait_with_output().expect("wait for script")
+}
+
 fn fake_fzf(env: &TestEnv, body: &str) -> std::path::PathBuf {
     env.script("fake-fzf", body)
 }
@@ -1217,6 +1249,19 @@ fn pty_decline_and_accept_update_and_remove() {
         "{}",
         env.log_contents()
     );
+}
+
+#[test]
+fn pty_hold_exits_on_any_key() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+    let output = pty_run_any_key(&env, "--hold cache path", "x");
+    assert_success(&output);
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(text.contains("Press any key to close."), "{text}");
 }
 
 #[test]

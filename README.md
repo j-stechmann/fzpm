@@ -92,7 +92,8 @@ has no terminal it opens one itself, using `$TERMINAL` (or an exact
 terminals (ghostty, kitty, alacritty, foot, wezterm, konsole, …). The resolved
 terminal is cached under `$XDG_CACHE_HOME/fzpm`, and each launch refreshes that
 cache and notifies you if the configured terminal changed. The window stays
-open until Enter so the picker result and manager output stay readable; set
+open until a key is pressed so the picker result and manager output stay
+readable; set
 `--hold` on any interactive run. Keep `~/.local/bin` on your session `PATH`, or
 use an absolute path in the `Exec=` lines. Most desktops pick up the icon
 immediately; run `gtk-update-icon-cache ~/.local/share/icons/hicolor` if yours
