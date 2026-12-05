@@ -90,8 +90,10 @@ The launchers run the normal interactive flows (`fzpm install`, `fzpm update`,
 `fzpm remove`) in a terminal. `fzpm-launch` reuses the current terminal when it
 is started from a shell; otherwise it tries `$TERMINAL`, `xdg-terminal-exec`,
 then common terminals (ghostty, kitty, alacritty, foot, wezterm, konsole, …).
-The window stays open until Enter so the picker result and manager output stay
-readable; set `FZPM_LAUNCH_NO_PAUSE=1` to close it immediately, or `FZPM_BIN`
+The window stays open until a key is pressed after fzpm finishes, so successful
+output and error messages stay readable. Ctrl+C while fzpm is running
+interrupts it normally and closes the window without waiting. Set
+`FZPM_LAUNCH_NO_PAUSE=1` to close it immediately, or `FZPM_BIN`
 to use a specific `fzpm` binary. Keep `~/.local/bin` on your session `PATH`, or
 replace `fzpm-launch` in the `Exec=` lines with its absolute path. Most desktops
 pick up the icon immediately; run `gtk-update-icon-cache ~/.local/share/icons/hicolor`

@@ -43,6 +43,40 @@ fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
     child.wait_with_output().expect("wait for script")
 }
 
+fn launcher_pty(
+    env: &TestEnv,
+    fzpm_body: &str,
+    input: &[u8],
+    delay: std::time::Duration,
+) -> std::process::Output {
+    let fake = env.script("fake-launcher-fzpm", fzpm_body);
+    let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/desktop/fzpm-launch");
+    let mut command = Command::new("script");
+    command
+        .arg("-qec")
+        .arg(format!("'{launcher}' install"))
+        .arg("/dev/null")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("FZPM_LAUNCH_INNER", "1")
+        .env("FZPM_BIN", &fake)
+        .env_remove("FZPM_LAUNCH_NO_PAUSE");
+    env.apply_env(&mut command);
+    let mut child = command.spawn().expect("spawn script");
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input)
+        .unwrap();
+    drop(child.stdin.take());
+    child.wait_with_output().expect("wait for script")
+}
+
 fn fake_fzf(env: &TestEnv, body: &str) -> std::path::PathBuf {
     env.script("fake-fzf", body)
 }
@@ -1216,6 +1250,110 @@ fn pty_decline_and_accept_update_and_remove() {
         env.log_contents().contains("pacman -R --noconfirm -- foo"),
         "{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn desktop_launcher_pauses_after_a_key_and_on_errors() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+
+    let success = launcher_pty(&env, "#!/bin/sh\nexit 0\n", b"x", std::time::Duration::ZERO);
+    assert_eq!(success.status.code(), Some(0), "{}", stderr(&success));
+    let text = format!("{}{}", stdout(&success), stderr(&success));
+    assert!(text.contains("Press any key to close."), "{text}");
+
+    let failure = launcher_pty(
+        &env,
+        "#!/bin/sh\nprintf 'launcher failure\\n' >&2\nexit 1\n",
+        b"x",
+        std::time::Duration::ZERO,
+    );
+    assert_eq!(failure.status.code(), Some(1), "{}", stderr(&failure));
+    let text = format!("{}{}", stdout(&failure), stderr(&failure));
+    assert!(text.contains("launcher failure"), "{text}");
+    assert!(text.contains("Press any key to close."), "{text}");
+}
+
+#[test]
+fn desktop_launcher_skips_pause_when_cancelled_or_interrupted() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+
+    let cancelled = launcher_pty(
+        &env,
+        "#!/bin/sh\nexit 130\n",
+        b"",
+        std::time::Duration::ZERO,
+    );
+    assert_eq!(cancelled.status.code(), Some(130), "{}", stderr(&cancelled));
+    let text = format!("{}{}", stdout(&cancelled), stderr(&cancelled));
+    assert!(
+        !text.contains("Press any key to close."),
+        "a cancelled picker must not wait for a key: {text}"
+    );
+
+    let interrupted = launcher_pty(
+        &env,
+        "#!/bin/sh\nsleep 5\nexit 0\n",
+        b"\x03",
+        std::time::Duration::from_secs(1),
+    );
+    assert_eq!(
+        interrupted.status.code(),
+        Some(130),
+        "{}",
+        stderr(&interrupted)
+    );
+    let text = format!("{}{}", stdout(&interrupted), stderr(&interrupted));
+    assert!(
+        !text.contains("Press any key to close."),
+        "an interrupted run must not wait for a key: {text}"
+    );
+}
+
+#[test]
+fn desktop_launcher_pause_treats_ctrl_c_as_a_key() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+    let output = launcher_pty(
+        &env,
+        "#!/bin/sh\nexit 0\n",
+        b"\x03",
+        std::time::Duration::from_secs(1),
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(text.contains("Press any key to close."), "{text}");
+}
+
+#[test]
+fn desktop_launcher_does_not_wait_without_a_terminal() {
+    let env = TestEnv::new();
+    let fake = env.script("fake-launcher-fzpm", "#!/bin/sh\nexit 0\n");
+    let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/desktop/fzpm-launch");
+    let output = Command::new(launcher)
+        .arg("install")
+        .env("FZPM_LAUNCH_INNER", "1")
+        .env("FZPM_BIN", &fake)
+        .env_remove("FZPM_LAUNCH_NO_PAUSE")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run fzpm-launch");
+    assert_success(&output);
+    assert!(
+        stderr(&output).is_empty(),
+        "a non-interactive launch must not prompt: {}",
+        stderr(&output)
     );
 }
 

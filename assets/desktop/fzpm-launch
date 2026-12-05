@@ -8,9 +8,11 @@
 # Install this script somewhere on PATH (for example ~/.local/bin) and point
 # the .desktop files in this directory at it. When started from a shell it
 # reuses that terminal; otherwise it tries $TERMINAL, xdg-terminal-exec and
-# then a list of common terminals. The spawned window stays open until Enter
-# so the picker result is readable; set FZPM_LAUNCH_NO_PAUSE=1 to close it as
-# soon as fzpm exits.
+# then a list of common terminals. The spawned window stays open until a key
+# is pressed after fzpm finishes, so successful output and error messages stay
+# readable. Ctrl+C while fzpm is running interrupts it normally and closes the
+# window without waiting. Set FZPM_LAUNCH_NO_PAUSE=1 to close it as soon as fzpm
+# exits.
 
 set -u
 
@@ -51,24 +53,63 @@ find_fzpm() {
 }
 
 pause() {
-	printf '\nPress Enter to close. ' >&2
-	read -r _ || true
+	# This runs only after fzpm has exited. Refuse to block when there is no
+	# terminal (for example, a non-interactive launch with redirected stdin).
+	[ -t 0 ] || return
+	saved=$(stty -g 2>/dev/null) || return
+
+	restore() { stty "$saved" 2>/dev/null || true; }
+	trap restore EXIT
+	trap 'restore; exit 129' HUP
+	trap 'restore; exit 143' TERM
+
+	printf '\nPress any key to close. ' >&2
+	# -isig turns Ctrl+C, Ctrl+Z and Ctrl+\ into ordinary keys so they cannot
+	# stop the process or leave the terminal in raw mode. -ixon does the same
+	# for the Ctrl+S/Ctrl+Q flow-control keys.
+	if stty -icanon -echo -isig -ixon min 1 time 0 2>/dev/null; then
+		dd bs=1 count=1 of=/dev/null 2>/dev/null || true
+	else
+		read -r _ || true
+	fi
+	restore
+	trap - EXIT HUP TERM
+}
+
+pause_if_enabled() {
+	if [ "${FZPM_LAUNCH_NO_PAUSE:-}" != 1 ]; then
+		pause
+	fi
 }
 
 # The terminal runs this same script with FZPM_LAUNCH_INNER=1.
 if [ "${FZPM_LAUNCH_INNER:-}" = 1 ]; then
 	fzpm=$(find_fzpm) || {
 		printf 'fzpm-launch: fzpm not found on PATH or in ~/.local/bin\n' >&2
-		pause
+		pause_if_enabled
 		exit 127
 	}
+
+	# Keep this shell alive if the user interrupts fzpm, so the terminal stays
+	# open until fzpm has finished its own cleanup. The signal still reaches
+	# fzpm, sudo and the package manager through the terminal's process group.
+	interrupted=0
+	trap 'interrupted=130' INT
 
 	"$fzpm" "$action"
 	status=$?
 
-	if [ "${FZPM_LAUNCH_NO_PAUSE:-}" != 1 ]; then
-		pause
+	trap - INT
+	if [ "$interrupted" -ne 0 ]; then
+		exit "$interrupted"
 	fi
+
+	# A cancelled picker is a user request to stop, not an error to inspect.
+	if [ "$status" -eq 130 ]; then
+		exit "$status"
+	fi
+
+	pause_if_enabled
 	exit "$status"
 fi
 
