@@ -29,13 +29,15 @@ the release workflow runs it with the release tag.
 
 ## Assets installed by the native packages
 
-- `fzpm` and `fzpm-launch` in `/usr/bin`
+- `fzpm` in `/usr/bin`
 - `fzpm-install.desktop`, `fzpm-update.desktop`, `fzpm-remove.desktop`
 - the `fzpm` icon under `hicolor/512x512/apps`
 - the license and the README
 
 `fzf` 0.71+ and the hicolor icon theme are hard runtime dependencies.
-`pacman-contrib` (rootless update
+`xdg-terminal-exec` 0.13+ is an optional dependency used by the desktop
+launchers to open the session's configured terminal; without it fzpm falls
+back to common terminals. `pacman-contrib` (rootless update
 checks), `paru`/`yay` (AUR) and `flatpak` are optional where they apply. The
 apt and dnf backends are relevant on the distributions that ship those managers.
 

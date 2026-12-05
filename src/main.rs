@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::io::IsTerminal;
+
 use clap::Parser;
 use serde::Serialize;
 
@@ -10,9 +12,18 @@ use fzpm::error::{AppError, Result};
 use fzpm::flow::{App, ListKind, Options};
 use fzpm::model::BackendId;
 use fzpm::outln;
-use fzpm::{flow, preview};
+use fzpm::{flow, preview, terminal};
 
 fn main() {
+    // A desktop entry passes `--terminal`. Without a TTY, become the
+    // launcher that opens a terminal running this same command.
+    if terminal_launch_requested()
+        && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+        && std::env::var_os("FZPM_TERMINAL_CHILD").is_none()
+    {
+        terminal::launch();
+    }
+
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
@@ -48,11 +59,32 @@ fn main() {
         }
     };
     let json = cli.json;
+    let hold = cli.hold;
     let code = match run(cli) {
         Ok(code) => code,
         Err(err) => report_error(&err, json),
     };
+    if hold && !json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        eprint!("\nPress Enter to close. ");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
     std::process::exit(code);
+}
+
+/// Whether the command line asks fzpm to ensure it runs inside a terminal.
+/// Arguments after `--` are package names, and help/version never launch one.
+fn terminal_launch_requested() -> bool {
+    let mut requested = false;
+    for arg in std::env::args_os().skip(1) {
+        let value = arg.to_string_lossy();
+        match value.as_ref() {
+            "--" => break,
+            "-h" | "--help" | "-V" | "--version" => return false,
+            "--terminal" => requested = true,
+            _ => {}
+        }
+    }
+    requested
 }
 
 /// Whether `--json` was requested before the argument separator. Positional

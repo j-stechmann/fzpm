@@ -64,6 +64,14 @@ pub struct Cli {
     #[arg(long, global = true, value_delimiter = ',', value_name = "BACKEND")]
     pub backend: Vec<String>,
 
+    /// Wait for Enter after an interactive run (for desktop launchers).
+    #[arg(long, global = true)]
+    pub hold: bool,
+
+    /// Ensure fzpm runs inside a terminal (used by desktop entries).
+    #[arg(long, global = true, hide = true)]
+    pub terminal: bool,
+
     #[command(subcommand)]
     pub command: Cmd,
 }

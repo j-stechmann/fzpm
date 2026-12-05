@@ -4,8 +4,9 @@ mod common;
 
 use std::fs;
 use std::io::Write;
-use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::*;
 
@@ -1739,4 +1740,262 @@ exit 0
         "log:\n{}",
         env.log_contents()
     );
+}
+
+fn terminal_recorder(dir: &Path, log: &Path) -> std::path::PathBuf {
+    let recorder = dir.join("kitty");
+    write_script(
+        &recorder,
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+    );
+    recorder
+}
+
+fn wait_for_recorder(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && !text.is_empty()
+        {
+            return text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the terminal recorder at {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Run the launcher with the caller's `$TERMINAL`/`$FZPM_TERMINAL` removed so
+/// the test's explicit environment is the only thing it sees.
+fn run_terminal_launcher(env: &TestEnv, envs: &[(&str, &str)]) -> Output {
+    let mut command = env.command();
+    command
+        .args(["--terminal", "install"])
+        .env_remove("TERMINAL")
+        .env_remove("FZPM_TERMINAL");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.stdin(Stdio::null()).output().expect("run fzpm")
+}
+
+#[test]
+fn terminal_launcher_uses_env_override() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let recorder = terminal_recorder(dir.path(), &log);
+
+    let output = run_terminal_launcher(&env, &[("FZPM_TERMINAL", recorder.to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    assert!(recorded.contains("--hold"), "{recorded}");
+    assert!(recorded.contains("--terminal"), "{recorded}");
+    assert!(recorded.contains("install"), "{recorded}");
+}
+
+#[test]
+fn terminal_launcher_uses_cached_terminal() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let recorder = terminal_recorder(dir.path(), &log);
+    let entry = serde_json::json!({"v": 1, "argv": [recorder.to_string_lossy()]});
+    fs::write(
+        env.cache.join("terminal"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+
+    // Keep detection from finding a real terminal: the cache must be enough.
+    let output = run_terminal_launcher(&env, &[("PATH", env.bin.to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    assert!(recorded.contains("--hold"), "{recorded}");
+}
+
+#[test]
+fn terminal_launcher_falls_back_when_cached_program_is_missing() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    terminal_recorder(dir.path(), &log);
+    let entry = serde_json::json!({"v": 1, "argv": ["/definitely/not/a/terminal"]});
+    fs::write(
+        env.cache.join("terminal"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+
+    let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    assert!(recorded.contains("--hold"), "{recorded}");
+    let updated = fs::read_to_string(env.cache.join("terminal")).unwrap();
+    assert!(updated.contains("kitty"), "{updated}");
+}
+
+#[test]
+fn terminal_launcher_requires_the_terminal_flag() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    terminal_recorder(dir.path(), &log);
+    let path = format!(
+        "{}:{}:{}",
+        dir.path().display(),
+        env.bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = env.run_with_env(&["cache", "path"], &[("PATH", &path)]);
+    assert_success(&output);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!log.exists(), "the launcher ran without --terminal");
+}
+
+#[test]
+fn terminal_launcher_prefers_env_over_cache() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let cached_log = dir.path().join("cached.args");
+    let env_log = dir.path().join("env.args");
+    let cached = dir.path().join("kitty");
+    let from_env = dir.path().join("alacritty");
+    write_script(
+        &cached,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            cached_log.display()
+        ),
+    );
+    write_script(
+        &from_env,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            env_log.display()
+        ),
+    );
+    let entry = serde_json::json!({"v": 1, "argv": [cached.to_string_lossy()]});
+    fs::write(
+        env.cache.join("terminal"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+
+    let output = run_terminal_launcher(&env, &[("FZPM_TERMINAL", from_env.to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&env_log);
+    assert!(recorded.contains("--hold"), "{recorded}");
+    assert!(
+        !cached_log.exists(),
+        "FZPM_TERMINAL must bypass the terminal cache"
+    );
+}
+
+#[test]
+fn terminal_launcher_notifies_when_the_terminal_changes() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let kitty_log = dir.path().join("kitty.args");
+    let notify_log = dir.path().join("notify.args");
+    let kitty = dir.path().join("kitty");
+    write_script(
+        &kitty,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            kitty_log.display()
+        ),
+    );
+    // `ghostty` comes before `kitty` in the builtin fallback.
+    write_script(&dir.path().join("ghostty"), "#!/bin/sh\nexit 0\n");
+    write_script(
+        &dir.path().join("notify-send"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            notify_log.display()
+        ),
+    );
+    let entry = serde_json::json!({"v": 1, "argv": [kitty.to_string_lossy()]});
+    fs::write(
+        env.cache.join("terminal"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+
+    let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+    assert_success(&output);
+
+    wait_for_recorder(&kitty_log);
+    let updated = fs::read_to_string(env.cache.join("terminal")).unwrap();
+    assert!(updated.contains("ghostty"), "{updated}");
+    let notified = fs::read_to_string(&notify_log).unwrap_or_default();
+    assert!(
+        notified.contains("terminal change detected"),
+        "notify-send args:\n{notified}"
+    );
+}
+
+#[test]
+fn terminal_launcher_skips_xdg_terminal_exec_without_print_cmd() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let xte_marker = dir.path().join("xte.args");
+    let kitty_log = dir.path().join("kitty.args");
+    write_script(
+        &dir.path().join("xdg-terminal-exec"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+            xte_marker.display()
+        ),
+    );
+    write_script(
+        &dir.path().join("kitty"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            kitty_log.display()
+        ),
+    );
+
+    let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&kitty_log);
+    assert!(recorded.contains("--hold"), "{recorded}");
+    assert!(
+        !xte_marker.exists(),
+        "xdg-terminal-exec without --print-cmd must not run"
+    );
+}
+
+#[test]
+fn terminal_launcher_uses_xdg_terminal_exec_print_cmd() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let recorder = dir.path().join("kitty");
+    write_script(
+        &recorder,
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+    );
+    write_script(
+        &dir.path().join("xdg-terminal-exec"),
+        &format!(
+            "#!/bin/sh\n# --print-cmd\nprintf '%s\\n' '{}'\n",
+            recorder.display()
+        ),
+    );
+
+    let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    assert!(recorded.contains("--hold"), "{recorded}");
 }

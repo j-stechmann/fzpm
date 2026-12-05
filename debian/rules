@@ -20,7 +20,6 @@ endif
 
 override_dh_auto_install:
 	install -Dm755 target/release/fzpm debian/tmp/usr/bin/fzpm
-	install -Dm755 assets/desktop/fzpm-launch debian/tmp/usr/bin/fzpm-launch
 	install -Dm644 assets/desktop/fzpm-install.desktop \
 		debian/tmp/usr/share/applications/fzpm-install.desktop
 	install -Dm644 assets/desktop/fzpm-update.desktop \

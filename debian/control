@@ -13,7 +13,7 @@ Rules-Requires-Root: no
 Package: fzpm
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, fzf (>= 0.71), hicolor-icon-theme
-Recommends: flatpak
+Recommends: flatpak, xdg-terminal-exec (>= 0.13)
 Description: instant, automation-friendly fzf frontend for package managers
  fzpm is a frontend to package managers rather than a replacement for
  them. It opens fzf immediately from a cached package list and streams

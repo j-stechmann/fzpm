@@ -18,6 +18,7 @@ pkgbase = fzpm-git
 	optdepends = paru: AUR backend
 	optdepends = yay: AUR backend
 	optdepends = flatpak: Flatpak backend
+	optdepends = xdg-terminal-exec>=0.13: use the desktop default terminal for launchers
 	provides = fzpm
 	conflicts = fzpm
 	options = !lto
