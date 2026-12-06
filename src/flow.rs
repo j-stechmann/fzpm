@@ -1578,7 +1578,7 @@ fn describe_selection(
     }
     if action == Action::Remove && remove_deps {
         app.out.essential(
-            "Dependencies that are no longer needed will be removed as well where the package manager supports it; apt and dnf may also remove other automatically installed packages that are already unneeded. Pass --no-autoremove to remove only the selected packages.",
+            "Dependencies that are no longer needed will be removed as well where the package manager and its configuration enable it; apt and dnf may also remove other automatically installed packages that are already unneeded. Pass --no-autoremove to remove only the selected packages.",
         );
         app.out.essential("");
     }

@@ -262,19 +262,18 @@ pins apt and passes `flatpak:amd64` as the package name.
 
 ### Remove
 
-1. Launch `fzpm remove`.
+1. Launch `fzpm remove` (use `fzpm remove --no-autoremove` to remove only the
+   selected packages).
 2. Installed packages from every backend are listed (pacman, flatpak, …).
 3. Select packages, confirm. By default fzpm also removes dependencies that
    are no longer needed: pacman and the AUR helper use `-Rs`, apt uses
    `--auto-remove`, Flatpak runs `uninstall --unused` after the selected apps,
    and dnf follows its `clean_requirements_on_remove` configuration (enabled
-   upstream by default).
-4. Pass `--no-autoremove` to remove only the selected packages. For pacman and
-   the AUR this keeps `-R`; apt uses `--no-auto-remove`; Flatpak skips the
-   unused-runtime pass; dnf is told to disable its dependency cleanup for the
-   command.
-5. sudo is requested once if needed, then removals run non-interactively.
-6. Declining prints `Removal declined. Nothing was removed.`
+   upstream by default). With `--no-autoremove`, pacman and the AUR keep `-R`,
+   apt uses `--no-auto-remove`, Flatpak skips the unused-runtime pass, and dnf
+   is told to disable its dependency cleanup for the command.
+4. sudo is requested once if needed, then removals run non-interactively.
+5. Declining prints `Removal declined. Nothing was removed.`
 
 Pressing `ESC` or `Ctrl+C` cancels the picker and prints the corresponding
 `... cancelled.` message. Ctrl+C also stops in-flight refresh commands and
