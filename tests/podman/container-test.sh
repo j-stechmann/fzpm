@@ -56,7 +56,7 @@ check_launcher_arg() {
     launcher_expected="$2"
     launcher_log="$3"
     launcher_tries=0
-    while [ ! -s "$launcher_log" ]; do
+    while [ ! -e "$launcher_log.done" ]; do
         launcher_tries=$((launcher_tries + 1))
         [ "$launcher_tries" -lt 100 ] || fail "terminal launcher did not run $launcher_name"
         sleep 0.1 2>/dev/null || sleep 1
@@ -130,6 +130,7 @@ while IFS='|' read -r name args; do
     cat >"$term_dir/$name" <<EOF
 #!/bin/sh
 printf '%s\n' "\$@" > '$log'
+: > '$log.done'
 EOF
     chmod +x "$term_dir/$name"
     PATH="$term_dir" FZPM_CACHE_DIR="$launcher_work/cache-$name" \
@@ -162,6 +163,7 @@ mkdir -p "$xte_bin"
 cat >"$xte_bin/alacritty" <<EOF
 #!/bin/sh
 printf '%s\n' "\$@" > '$xte_log'
+: > '$xte_log.done'
 EOF
 chmod +x "$xte_bin/alacritty"
 cat >"$xte_bin/xdg-terminal-exec" <<EOF

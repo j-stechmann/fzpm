@@ -1742,12 +1742,20 @@ exit 0
     );
 }
 
+/// A fake program that records the argv it receives and then creates a marker
+/// with a shell builtin. The marker is only created after the log is closed,
+/// so the detached process can never be observed mid-write and the script
+/// still works when the test gives it a restricted `PATH`.
+fn recorder_script(log: &Path) -> String {
+    format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}'\n: > '{log}.done'\n",
+        log = log.display()
+    )
+}
+
 fn named_terminal_recorder(dir: &Path, name: &str, log: &Path) -> std::path::PathBuf {
     let recorder = dir.join(name);
-    write_script(
-        &recorder,
-        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
-    );
+    write_script(&recorder, &recorder_script(log));
     recorder
 }
 
@@ -1756,12 +1764,13 @@ fn terminal_recorder(dir: &Path, log: &Path) -> std::path::PathBuf {
 }
 
 fn wait_for_recorder(path: &Path) -> String {
+    let mut done = path.as_os_str().to_owned();
+    done.push(".done");
+    let done = Path::new(&done);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        if let Ok(text) = fs::read_to_string(path)
-            && !text.is_empty()
-        {
-            return text;
+        if done.exists() {
+            return fs::read_to_string(path).unwrap_or_default();
         }
         assert!(
             Instant::now() < deadline,
@@ -1896,20 +1905,8 @@ fn terminal_launcher_prefers_env_over_cache() {
     let env_log = dir.path().join("env.args");
     let cached = dir.path().join("kitty");
     let from_env = dir.path().join("alacritty");
-    write_script(
-        &cached,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-            cached_log.display()
-        ),
-    );
-    write_script(
-        &from_env,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-            env_log.display()
-        ),
-    );
+    write_script(&cached, &recorder_script(&cached_log));
+    write_script(&from_env, &recorder_script(&env_log));
     let entry = serde_json::json!({"v": 1, "argv": [cached.to_string_lossy()]});
     fs::write(
         env.cache.join("terminal"),
@@ -1935,21 +1932,12 @@ fn terminal_launcher_notifies_when_the_terminal_changes() {
     let kitty_log = dir.path().join("kitty.args");
     let notify_log = dir.path().join("notify.args");
     let kitty = dir.path().join("kitty");
-    write_script(
-        &kitty,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-            kitty_log.display()
-        ),
-    );
+    write_script(&kitty, &recorder_script(&kitty_log));
     // `ghostty` comes before `kitty` in the builtin fallback.
     write_script(&dir.path().join("ghostty"), "#!/bin/sh\nexit 0\n");
     write_script(
         &dir.path().join("notify-send"),
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-            notify_log.display()
-        ),
+        &recorder_script(&notify_log),
     );
     let entry = serde_json::json!({"v": 1, "argv": [kitty.to_string_lossy()]});
     fs::write(
@@ -1984,13 +1972,7 @@ fn terminal_launcher_skips_xdg_terminal_exec_without_print_cmd() {
             xte_marker.display()
         ),
     );
-    write_script(
-        &dir.path().join("kitty"),
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-            kitty_log.display()
-        ),
-    );
+    write_script(&dir.path().join("kitty"), &recorder_script(&kitty_log));
 
     let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
     assert_success(&output);
