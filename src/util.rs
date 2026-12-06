@@ -305,6 +305,29 @@ pub fn run_capture_env<S: AsRef<OsStr>>(
     if cancel.is_some() {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+
+        // As a backstop for a hard fzpm death, make Linux deliver SIGKILL to
+        // the refresh command when its parent thread goes away. The graceful
+        // picker cancellation path still kills the whole process group.
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id() as libc::pid_t;
+            // SAFETY: the closure runs in the forked child between fork and
+            // exec. It only calls async-signal-safe syscalls (`prctl`,
+            // `getppid`, `_exit`) and captures a plain integer.
+            unsafe {
+                command.pre_exec(move || {
+                    let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                    // Close the fork/prctl race: if the parent died in the
+                    // meantime we were reparented and the death signal will
+                    // never arrive.
+                    if libc::getppid() != parent {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
     }
 
     let mut child = command.spawn().map_err(|e| {

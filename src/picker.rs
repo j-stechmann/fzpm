@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -156,6 +158,128 @@ impl Drop for PickerCleanup {
     }
 }
 
+#[cfg(unix)]
+static PICKER_INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+static PICKER_FZF_PID: AtomicI32 = AtomicI32::new(0);
+
+#[cfg(unix)]
+extern "C" fn handle_picker_sigint(_signal: libc::c_int) {
+    // Only async-signal-safe operations are allowed here. The main thread
+    // notices the flag after fzf exits and runs the normal cleanup path.
+    PICKER_INTERRUPTED.store(true, Ordering::SeqCst);
+    // A terminal Ctrl+C already reaches fzf through the foreground process
+    // group. Forwarding the signal also covers a supervisor or wrapper that
+    // signals only this process.
+    let pid = PICKER_FZF_PID.load(Ordering::SeqCst);
+    if pid > 0 {
+        // SAFETY: `kill` is async-signal-safe, and the pid is the fzf child
+        // registered by this picker.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGINT);
+        }
+    }
+}
+
+/// Temporarily keeps Ctrl+C from killing `fzpm` while the picker is open.
+///
+/// A terminal Ctrl+C is delivered to the whole foreground process group, so
+/// both fzf and fzpm receive it. fzf exits 130, and this guard lets fzpm
+/// survive long enough to cancel the background refresh and remove the session
+/// file before exiting 130 as well.
+#[cfg(unix)]
+struct SigintGuard {
+    previous: libc::sigaction,
+}
+
+#[cfg(unix)]
+impl SigintGuard {
+    fn install() -> Option<Self> {
+        PICKER_INTERRUPTED.store(false, Ordering::SeqCst);
+        PICKER_FZF_PID.store(0, Ordering::SeqCst);
+        // SAFETY: `sigaction` only reads the initialized action and writes the
+        // previous disposition into `previous`. The handler is a plain
+        // `extern "C"` function and only touches an atomic.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = handle_picker_sigint as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            let mut previous: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(libc::SIGINT, &action, &mut previous) != 0 {
+                return None;
+            }
+            Some(Self { previous })
+        }
+    }
+
+    fn interrupted() -> bool {
+        PICKER_INTERRUPTED.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SigintGuard {
+    fn drop(&mut self) {
+        // SAFETY: `previous` was filled by the successful `sigaction` call in
+        // `install`; the null old-action pointer asks the kernel to ignore the
+        // result.
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct SigintGuard;
+
+#[cfg(not(unix))]
+impl SigintGuard {
+    fn install() -> Option<Self> {
+        None
+    }
+
+    fn interrupted() -> bool {
+        false
+    }
+}
+
+/// Makes the picker SIGINT handler able to forward a direct signal to fzf.
+#[cfg(unix)]
+struct FzfSignalTarget;
+
+#[cfg(unix)]
+impl FzfSignalTarget {
+    fn register(pid: u32) -> Self {
+        PICKER_FZF_PID.store(pid as i32, Ordering::SeqCst);
+        Self
+    }
+
+    fn disarm(&self) {
+        PICKER_FZF_PID.store(0, Ordering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FzfSignalTarget {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+#[cfg(not(unix))]
+struct FzfSignalTarget;
+
+#[cfg(not(unix))]
+impl FzfSignalTarget {
+    fn register(_pid: u32) -> Self {
+        Self
+    }
+
+    fn disarm(&self) {}
+}
+
 pub fn pick(
     manager: &Manager,
     options: &PickerOptions,
@@ -182,6 +306,10 @@ pub fn pick(
     let session_index = session_file_path.to_string_lossy().to_string();
     cache::prune_snapshots();
 
+    // A terminal Ctrl+C reaches both fzf and fzpm. Keep fzpm alive until fzf
+    // has exited so the cancellation and session cleanup below can run.
+    let sigint = SigintGuard::install();
+
     let mut command = picker_command(
         manager,
         options,
@@ -195,6 +323,17 @@ pub fn pick(
             fzf_binary()
         ))
     })?;
+    let fzf_signal = FzfSignalTarget::register(child.id());
+
+    if SigintGuard::interrupted() {
+        // Ctrl+C arrived between installing the handler and starting fzf. Stop
+        // the just-started picker and take the normal cancellation cleanup.
+        let _ = child.kill();
+        let _ = child.wait();
+        fzf_signal.disarm();
+        cache::remove_session_file(&session_file_path);
+        return Ok(cancelled_outcome(None));
+    }
 
     let stdin = child
         .stdin
@@ -252,15 +391,32 @@ pub fn pick(
     // Read selections until fzf exits (user accepts, cancels or types no match).
     let selected_lines = read_selection_lines(stdout);
     let status = child.wait().map_err(|e| AppError::new(e.to_string()))?;
+    fzf_signal.disarm();
+    let interrupted = SigintGuard::interrupted();
     closed.store(true, Ordering::SeqCst);
 
     let code = status.code().unwrap_or(130);
-    if code == 130 || code == 1 {
+    let cancelled = interrupted || code == 130 || code == 1;
+    if !cancelled {
+        // The picker is over. Restore the terminal's normal SIGINT behavior
+        // before waiting for the refresh or starting a package-manager action.
+        drop(sigint);
+    }
+
+    // Re-check after restoring; a signal caught during the handoff must still
+    // cancel instead of falling through to the action. Once the handler is
+    // gone, later signals use whatever disposition was present before the
+    // picker.
+    if cancelled || SigintGuard::interrupted() {
         // The user cancelled: stop any package-manager commands the refresh
         // started. They must not keep downloading metadata after fzpm exits.
         cancel.cancel();
         let outcome = writer_if_done(&done, writer);
         cache::remove_session_file(&session_file_path);
+        // On the normal cancellation path `sigint` stays alive through the
+        // cleanup so another SIGINT cannot kill fzpm before the refresh and
+        // session cleanup finish. On the late-signal path the guard has already
+        // been restored, so a further signal uses the previous disposition.
         return Ok(cancelled_outcome(outcome));
     }
 
