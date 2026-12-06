@@ -282,6 +282,7 @@ impl Backend for Apt {
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let names = super::unique_names(packages);
         let (label, args, refresh_first): (String, Vec<&str>, bool) = match action {
@@ -325,7 +326,11 @@ impl Backend for Apt {
                         "apt — remove {}",
                         count_label(names.len(), "package", "packages")
                     ),
-                    vec!["remove", "-y"],
+                    if remove_deps {
+                        vec!["remove", "--auto-remove", "-y"]
+                    } else {
+                        vec!["remove", "--no-auto-remove", "-y"]
+                    },
                     false,
                 )
             }

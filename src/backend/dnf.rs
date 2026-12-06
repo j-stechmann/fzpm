@@ -269,6 +269,7 @@ impl Backend for Dnf {
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let names = super::unique_names(packages);
         let cmd = self.cfg.dnf_cmd.clone();
@@ -325,6 +326,13 @@ impl Backend for Dnf {
         let mut argv = vec![cmd, "-y".into()];
         if refresh {
             argv.push("--refresh".into());
+        }
+        // dnf already removes dependencies that are no longer needed when its
+        // clean_requirements_on_remove configuration is enabled (the upstream
+        // default). Respect that setting by default; the explicit opt-out must
+        // override it or --no-autoremove would silently depend on dnf.conf.
+        if action == Action::Remove && !remove_deps {
+            argv.push("--setopt=clean_requirements_on_remove=False".into());
         }
         argv.push(sub.into());
         if with_names {

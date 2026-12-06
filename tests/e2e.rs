@@ -1248,7 +1248,7 @@ fn pty_decline_and_accept_update_and_remove() {
     let text = format!("{}{}", stdout(&accepted_remove), stderr(&accepted_remove));
     assert!(text.contains("Removal complete (1 package)."), "{text}");
     assert!(
-        env.log_contents().contains("pacman -R --noconfirm -- foo"),
+        env.log_contents().contains("pacman -Rs --noconfirm -- foo"),
         "{}",
         env.log_contents()
     );
@@ -1594,6 +1594,17 @@ exit 0
     assert_eq!(json[0]["name"], "bar");
     assert_eq!(json[0]["installed_version"], "1.0");
 
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "remove", "--no-autoremove", "bar"],
+        &extra,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("apt-get remove --no-auto-remove -y -- bar"),
+        "--no-autoremove must keep the old removal behavior:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "bar"], &extra);
     assert_success(&remove);
@@ -1603,7 +1614,8 @@ exit 0
         stdout(&remove)
     );
     assert!(
-        env.log_contents().contains("apt-get remove -y -- bar"),
+        env.log_contents()
+            .contains("apt-get remove --auto-remove -y -- bar"),
         "{}",
         env.log_contents()
     );
@@ -1800,6 +1812,17 @@ exit 0
         stdout(&preview)
     );
 
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "remove", "--no-autoremove", "foo"],
+        &envs,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("dnf -y --setopt=clean_requirements_on_remove=False remove -- foo"),
+        "--no-autoremove must disable dnf's dependency cleanup:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "foo"], &envs);
     assert_success(&remove);
@@ -1929,12 +1952,23 @@ exit 0
         let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &both);
         assert_success(&refreshed);
     }
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "remove", "--no-autoremove", "aur:foo"],
+        &both,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("paru -R --sudoloop --noconfirm -- foo") && !text.contains("paru -Rs"),
+        "--no-autoremove must keep the old removal behavior:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "aur:foo"], &both);
     assert_success(&remove);
     assert!(
         env.log_contents()
-            .contains("paru -R --sudoloop --noconfirm -- foo"),
+            .contains("paru -Rs --sudoloop --noconfirm -- foo"),
         "{}",
         env.log_contents()
     );
@@ -2470,6 +2504,24 @@ exit 0
     let json = json_array(&list);
     assert_eq!(json[0]["scope"], "user", "{json}");
 
+    let dry = env.run_with_env(
+        &[
+            "--yes",
+            "--dry-run",
+            "remove",
+            "--no-autoremove",
+            "flatpak:org.example.App",
+        ],
+        &envs,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("flatpak uninstall -y --noninteractive --user org.example.App")
+            && !text.contains("--unused"),
+        "--no-autoremove must not schedule runtime cleanup:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "flatpak:org.example.App"], &envs);
     assert_success(&remove);
@@ -2478,11 +2530,14 @@ exit 0
         "{}",
         stdout(&remove)
     );
+    let log = env.log_contents();
     assert!(
-        env.log_contents()
-            .contains("flatpak uninstall -y --noninteractive --user org.example.App"),
-        "{}",
-        env.log_contents()
+        log.contains("flatpak uninstall -y --noninteractive --user org.example.App"),
+        "{log}"
+    );
+    assert!(
+        log.contains("flatpak uninstall -y --noninteractive --user --unused"),
+        "remove must clean up unused runtimes by default:\n{log}"
     );
 
     // A full ref may be installed with no pending update. Rebuild installed
@@ -2540,6 +2595,77 @@ exit 0
             .contains("flatpak update -y --noninteractive --user"),
         "full upgrade skipped flatpak without a cache:\n{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn flatpak_cleanup_failure_does_not_block_other_selected_removals() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-cleanup-order",
+        r#"#!/bin/sh
+echo "flatpak $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  list)
+    case " $* " in
+      *" --app --json "*) exit 0 ;;
+      *" --app "*) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\norg.example.User\tUser\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'system\nuser\n' ;;
+    esac
+    ;;
+esac
+case " $* " in
+  *" --unused "*)
+    case " $* " in
+      *" --system "*)
+        echo "system cleanup failed" >&2
+        exit 7
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&installed);
+
+    env.clear_log();
+    let remove = env.run_with_env(
+        &[
+            "--yes",
+            "remove",
+            "flatpak:org.example.System",
+            "flatpak:org.example.User",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        remove.status.code(),
+        Some(1),
+        "the failing cleanup must still fail the action:\n{}",
+        stderr(&remove)
+    );
+    let log = env.log_contents();
+    let system_uninstall = log
+        .find("uninstall -y --noninteractive --system org.example.System/x86_64/stable")
+        .expect("system application uninstall");
+    let user_uninstall = log
+        .find("uninstall -y --noninteractive --user org.example.User/x86_64/stable")
+        .expect("user application uninstall");
+    let system_cleanup = log
+        .find("uninstall -y --noninteractive --system --unused")
+        .expect("system runtime cleanup");
+    assert!(
+        system_uninstall < system_cleanup && user_uninstall < system_cleanup,
+        "a cleanup failure must not leave another selected application installed:\n{log}"
     );
 }
 

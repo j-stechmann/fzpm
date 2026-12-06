@@ -178,7 +178,7 @@ fn all_card_text(manager: &Manager) -> String {
     );
     let _ = writeln!(text);
     let packages = cache::cached_updates();
-    let plans = match manager.plans(Action::Update, &packages, true) {
+    let plans = match manager.plans(Action::Update, &packages, true, false) {
         Ok(plans) => plans,
         Err(err) => {
             let _ = writeln!(text, "Could not build the upgrade plan: {err}");

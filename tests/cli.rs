@@ -497,12 +497,25 @@ fn remove_executes_pacman_without_prompts() {
     env.pacman_script();
     env.add_installed("foo", "1.0-1", "Installed test package");
     refresh(&env, "installed");
-    env.clear_log();
 
+    let dry = env.run(&["--yes", "--dry-run", "remove", "--no-autoremove", "foo"]);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("pacman -R --noconfirm -- foo") && !text.contains("pacman -Rs"),
+        "--no-autoremove must keep the old removal behavior:\n{text}"
+    );
+
+    env.clear_log();
     let output = env.run(&["--yes", "remove", "foo"]);
     assert_success(&output);
     let log = env.log_contents();
-    assert!(log.contains("pacman -R --noconfirm -- foo"), "log:\n{log}");
+    assert!(log.contains("pacman -Rs --noconfirm -- foo"), "log:\n{log}");
+    assert!(
+        stdout(&output).contains("Pass --no-autoremove"),
+        "the confirmation must disclose dependency removal:\n{}",
+        stdout(&output)
+    );
     assert!(stdout(&output).contains("Removal complete"));
 }
 
@@ -1325,14 +1338,41 @@ exit 0
 
     let installed = run(&["cache", "refresh", "--mode", "installed", "--json"], &[]);
     assert_success(&installed);
+
+    let sudo_dry = run(
+        &["--yes", "--dry-run", "remove", "flatpak:org.example.App"],
+        &[("FZPM_NO_SUDO", "")],
+    );
+    assert_success(&sudo_dry);
+    let sudo_text = stdout(&sudo_dry);
+    let uninstall_line = sudo_text
+        .lines()
+        .find(|line| {
+            line.contains(
+                "flatpak uninstall -y --noninteractive --system org.example.App/x86_64/stable",
+            )
+        })
+        .unwrap_or_default();
+    let cleanup_line = sudo_text
+        .lines()
+        .find(|line| line.contains("flatpak uninstall -y --noninteractive --system --unused"))
+        .unwrap_or_default();
+    assert!(
+        uninstall_line.starts_with("$ sudo -- ") && cleanup_line.starts_with("$ sudo -- "),
+        "system application and runtime cleanup both need root:\n{sudo_text}"
+    );
+
     env.clear_log();
     let remove = run(&["--yes", "remove", "flatpak:org.example.App"], &[]);
     assert_success(&remove);
+    let log = env.log_contents();
     assert!(
-        env.log_contents()
-            .contains("flatpak uninstall -y --noninteractive --system org.example.App"),
-        "log:\n{}",
-        env.log_contents()
+        log.contains("flatpak uninstall -y --noninteractive --system org.example.App"),
+        "log:\n{log}"
+    );
+    assert!(
+        log.contains("flatpak uninstall -y --noninteractive --system --unused"),
+        "remove must clean up unused runtimes by default:\n{log}"
     );
 
     let updates = run(&["cache", "refresh", "--mode", "updates", "--json"], &[]);

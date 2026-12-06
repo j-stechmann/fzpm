@@ -95,7 +95,7 @@ pub fn install(app: &App, names: Vec<String>) -> Result<i32> {
             "No packages are available for the enabled backends.",
         );
     }
-    run_action(app, action, packages, false, None)
+    run_action(app, action, packages, false, None, false)
 }
 
 pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
@@ -114,7 +114,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
         let UpdateCacheState { packages, notice } = update_cache_state(app);
-        return run_action(app, action, packages, true, Some(notice));
+        return run_action(app, action, packages, true, Some(notice), false);
     }
 
     if names.is_empty() {
@@ -125,9 +125,9 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
                     let UpdateCacheState { packages, notice } = update_cache_state(app);
-                    return run_action(app, action, packages, true, Some(notice));
+                    return run_action(app, action, packages, true, Some(notice), false);
                 }
-                run_action(app, action, packages, false, None)
+                run_action(app, action, packages, false, None, false)
             }
             None => Ok(130),
         }
@@ -142,11 +142,11 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 "No matching updates found. Nothing to do.",
             );
         }
-        run_action(app, action, resolved, false, None)
+        run_action(app, action, resolved, false, None, false)
     }
 }
 
-pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
+pub fn remove(app: &App, names: Vec<String>, autoremove: bool) -> Result<i32> {
     let action = Action::Remove;
     let mode = Mode::Installed;
     warn_unavailable_backends(app);
@@ -177,7 +177,7 @@ pub fn remove(app: &App, names: Vec<String>) -> Result<i32> {
             "No installed packages were found for the enabled backends.",
         );
     }
-    run_action(app, action, packages, false, None)
+    run_action(app, action, packages, false, None, autoremove)
 }
 
 /// Warn when a multi-backend request explicitly includes something that is not
@@ -1435,6 +1435,7 @@ fn run_action(
     mut packages: Vec<Package>,
     all: bool,
     update_notice: Option<UpdateCacheNotice>,
+    remove_deps: bool,
 ) -> Result<i32> {
     if packages.is_empty() && !all {
         // The update picker reports an empty view through this path; keep the
@@ -1465,7 +1466,7 @@ fn run_action(
             "selective upgrades leave a rolling-release system partially upgraded; selecting ALL is safer",
         );
     }
-    let plans = app.manager.plans(action, &packages, all)?;
+    let plans = app.manager.plans(action, &packages, all, remove_deps)?;
 
     if plans.is_empty() {
         let message = if action == Action::Update && all {
@@ -1475,7 +1476,7 @@ fn run_action(
         };
         return finish_without_action(app, action, &packages, all, message);
     }
-    describe_selection(app, action, &packages, all, update_notice);
+    describe_selection(app, action, &packages, all, update_notice, remove_deps);
     if app.opts.dry_run {
         return finish_dry_run(app, action, &packages, all, &plans);
     }
@@ -1529,6 +1530,7 @@ fn describe_selection(
     packages: &[Package],
     all: bool,
     update_notice: Option<UpdateCacheNotice>,
+    remove_deps: bool,
 ) {
     if !all {
         let verb = match action {
@@ -1572,6 +1574,12 @@ fn describe_selection(
     }
     if !packages.is_empty() {
         app.out.essential(picker::selection_table(packages));
+        app.out.essential("");
+    }
+    if action == Action::Remove && remove_deps {
+        app.out.essential(
+            "Dependencies that are no longer needed will be removed as well where the package manager and its configuration enable it; apt and dnf may also remove other automatically installed packages that are already unneeded. Pass --no-autoremove to remove only the selected packages.",
+        );
         app.out.essential("");
     }
 }
