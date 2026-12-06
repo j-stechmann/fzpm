@@ -1,6 +1,6 @@
 pkgbase = fzpm-git
 	pkgdesc = An instant, automation-friendly fzf frontend for any package manager (VCS)
-	pkgver = 0.3.0
+	pkgver = 0.4.0
 	pkgrel = 1
 	url = https://github.com/j-stechmann/fzpm
 	arch = x86_64
@@ -18,6 +18,7 @@ pkgbase = fzpm-git
 	optdepends = paru: AUR backend
 	optdepends = yay: AUR backend
 	optdepends = flatpak: Flatpak backend
+	optdepends = xdg-terminal-exec>=0.13: use the desktop default terminal for launchers
 	provides = fzpm
 	conflicts = fzpm
 	options = !lto

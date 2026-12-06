@@ -75,10 +75,9 @@ install -Dm755 target/release/fzpm ~/.local/bin/fzpm
 ### Desktop entries
 
 `assets/desktop` contains three `.desktop` launchers (install, update and
-remove) plus a small wrapper and icon. Install them after building:
+remove) plus an icon. Install them after building:
 
 ```sh
-install -Dm755 assets/desktop/fzpm-launch ~/.local/bin/fzpm-launch
 install -Dm644 assets/desktop/fzpm-install.desktop ~/.local/share/applications/fzpm-install.desktop
 install -Dm644 assets/desktop/fzpm-update.desktop ~/.local/share/applications/fzpm-update.desktop
 install -Dm644 assets/desktop/fzpm-remove.desktop ~/.local/share/applications/fzpm-remove.desktop
@@ -87,15 +86,26 @@ update-desktop-database ~/.local/share/applications
 ```
 
 The launchers run the normal interactive flows (`fzpm install`, `fzpm update`,
-`fzpm remove`) in a terminal. `fzpm-launch` reuses the current terminal when it
-is started from a shell; otherwise it tries `$TERMINAL`, `xdg-terminal-exec`,
-then common terminals (ghostty, kitty, alacritty, foot, wezterm, konsole, …).
-The window stays open until Enter so the picker result and manager output stay
-readable; set `FZPM_LAUNCH_NO_PAUSE=1` to close it immediately, or `FZPM_BIN`
-to use a specific `fzpm` binary. Keep `~/.local/bin` on your session `PATH`, or
-replace `fzpm-launch` in the `Exec=` lines with its absolute path. Most desktops
-pick up the icon immediately; run `gtk-update-icon-cache ~/.local/share/icons/hicolor`
-if yours caches icons and the theme has an `index.theme` there.
+`fzpm remove`) in a terminal. The desktop entries pass `--terminal`: when fzpm
+has no terminal it opens one itself, using `FZPM_TERMINAL` or `$TERMINAL` (the
+terminal's exec argument is appended, so a bare name like `alacritty` works),
+then `xdg-terminal-exec` 0.13+ if installed, then common terminals (ghostty,
+kitty, alacritty, foot, wezterm, konsole, …). The resolved
+terminal is cached under `$XDG_CACHE_HOME/fzpm`; desktop launches refresh that
+cache and notify you if the configured terminal changed, while `$TERMINAL` and
+`FZPM_TERMINAL` bypass it. Desktop launches add `--hold`, so the window stays
+open until a key is pressed and the picker result and manager output stay
+readable; pass `--hold` yourself when running an interactive flow directly in a
+terminal. Keep `~/.local/bin` on your session `PATH`, or use an absolute path in
+the `Exec=` lines. Most desktops pick up the icon immediately; run
+`gtk-update-icon-cache ~/.local/share/icons/hicolor` if yours caches icons and
+the theme has an `index.theme` there.
+
+Migrating from `fzpm-launch`: the script and the `FZPM_BIN`,
+`FZPM_LAUNCH_NO_PAUSE` and `FZPM_LAUNCH_INNER` variables are gone. Desktop
+entries use `Exec=fzpm --terminal <action>`; the launcher adds `--hold`
+automatically, and you can set `FZPM_TERMINAL` to choose the terminal command
+line (it takes precedence over `$TERMINAL`).
 
 To remove the entries:
 
@@ -103,7 +113,6 @@ To remove the entries:
 rm -f ~/.local/share/applications/fzpm-install.desktop \
       ~/.local/share/applications/fzpm-update.desktop \
       ~/.local/share/applications/fzpm-remove.desktop \
-      ~/.local/bin/fzpm-launch \
       ~/.local/share/icons/hicolor/512x512/apps/fzpm.png
 update-desktop-database ~/.local/share/applications
 ```
@@ -175,7 +184,8 @@ fzpm cache info | clear | path
 ```
 
 Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
-`--no-refresh`, `--refresh-timeout SECS`, `--backend BACKEND`.
+`--no-refresh`, `--refresh-timeout SECS`, `--backend BACKEND`, `--terminal`,
+`--hold`.
 
 `--backend` can be repeated or comma separated (`--backend pacman,aur`) and
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
@@ -673,10 +683,12 @@ and the sudo prefix.
 | `FZPM_DPKG_STATUS` | dpkg status file (default `/var/lib/dpkg/status`) |
 | `FZPM_DNF_CMD` | dnf executable (default `dnf`) |
 | `FZPM_FZF_CMD` | fzf executable (default `fzf`; also used by tests) |
+| `FZPM_TERMINAL` | Terminal command line for `--terminal` desktop launches; takes precedence over `$TERMINAL` (the exec argument such as `-e` is appended when missing) |
 | `FZPM_NO_SUDO` | Set to `1` to disable sudo handling |
 | `FZPM_SESSION_INDEX` | Internal: live session records used by the preview process |
 | `FZPM_PICKER_MODE` | Internal: which cache mode the picker is showing (used for previews) |
 | `FZPM_RELOAD_FILE` | Internal: snapshot path passed to fzf's `reload-sync` command |
+| `FZPM_TERMINAL_CHILD` | Internal: marks the fzpm process started by the terminal launcher |
 
 fzpm does not download package databases or metadata itself. It runs the
 package managers' own refresh tools: `checkupdates` (which drives pacman against
@@ -690,7 +702,7 @@ lookups, and Flatpak remote access are always done by that manager.
 
 ```
 assets/
-  desktop/       .desktop launchers, terminal wrapper and icon
+  desktop/       .desktop launchers and icon
 debian/          Debian/Ubuntu source packaging
 packaging/
   arch/          PKGBUILD and .SRCINFO for Arch Linux and the AUR
@@ -716,6 +728,7 @@ src/
   cancel.rs      cancellable refresh scopes and killable process groups
   picker.rs      fzf launch, live streaming writer, selection table
   preview.rs     package-manager stanza preview and update ALL plan card
+  terminal.rs    desktop launcher: terminal detection, cache and detached spawn
   cache.rs       atomic cache index/record store, session index, lookups
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/

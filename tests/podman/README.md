@@ -53,6 +53,11 @@ Each container verifies:
 - install/update-all/remove dry-run plans with the manager's native argv;
 - the preview stanza from the manager itself;
 - the JSON error object and usage exit code;
+- the in-binary terminal launcher for every supported terminal (ghostty,
+  kitty, alacritty, foot, wezterm, konsole, gnome-terminal, xfce4-terminal,
+  terminator, mate-terminal, urxvt, xterm, st) and the `xdg-terminal-exec`
+  resolver, using fake terminal executables so no display or terminal package
+  is needed;
 - in live mode, a real install and removal followed by a manager-specific
   `pacman -Q` / `dpkg -s` / `rpm -q` existence check.
 
