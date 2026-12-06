@@ -146,8 +146,11 @@ struct PickerCleanup {
     session: Option<PathBuf>,
 }
 
-impl Drop for PickerCleanup {
-    fn drop(&mut self) {
+impl PickerCleanup {
+    /// Remove the temporary files now. Idempotent, so `Drop` can call it after
+    /// an explicit call on the paths that must finish cleanup while the SIGINT
+    /// guard is still installed.
+    fn remove_files(&mut self) {
         let _ = std::fs::remove_file(&self.snapshot);
         if let Some(socket) = &self.socket {
             let _ = std::fs::remove_file(socket);
@@ -155,6 +158,12 @@ impl Drop for PickerCleanup {
         if let Some(session) = &self.session {
             let _ = std::fs::remove_file(session);
         }
+    }
+}
+
+impl Drop for PickerCleanup {
+    fn drop(&mut self) {
+        self.remove_files();
     }
 }
 
@@ -300,6 +309,14 @@ pub fn pick(
     let generation = cache::generation();
     let snapshot_path = cache::snapshot_path();
     let socket_path = reload_socket();
+
+    // A SIGINT delivered to fzpm (process group, direct signal, or a wrapper)
+    // must not kill it before the picker and its temporary files are cleaned
+    // up. Install the guard before `cleanup` is declared so that, when both are
+    // dropped implicitly, `cleanup` runs first and the handler is restored
+    // last.
+    let sigint = SigintGuard::install();
+
     let mut cleanup = PickerCleanup {
         snapshot: snapshot_path.clone(),
         socket: socket_path.clone(),
@@ -310,10 +327,6 @@ pub fn pick(
     cleanup.session = Some(session_file_path.clone());
     let session_index = session_file_path.to_string_lossy().to_string();
     cache::prune_snapshots();
-
-    // A terminal Ctrl+C reaches both fzf and fzpm. Keep fzpm alive until fzf
-    // has exited so the cancellation and session cleanup below can run.
-    let sigint = SigintGuard::install();
 
     let mut command = picker_command(
         manager,
@@ -333,9 +346,11 @@ pub fn pick(
     if SigintGuard::interrupted() {
         // Ctrl+C arrived between installing the handler and starting fzf. Stop
         // the just-started picker and take the normal cancellation cleanup.
+        // Disarm the forwarding target before reaping fzf: once it is reaped
+        // its pid may be reused, and the handler must not signal that process.
+        fzf_signal.disarm();
         let _ = child.kill();
         let _ = child.wait();
-        fzf_signal.disarm();
         cache::remove_session_file(&session_file_path);
         return Ok(cancelled_outcome(None));
     }
@@ -395,8 +410,11 @@ pub fn pick(
 
     // Read selections until fzf exits (user accepts, cancels or types no match).
     let selected_lines = read_selection_lines(stdout);
-    let status = child.wait().map_err(|e| AppError::new(e.to_string()))?;
+    // fzf has closed its stdout, so it is exiting. Disarm the forwarding target
+    // before reaping it: once the child is reaped its pid may be reused, and
+    // the SIGINT handler must not signal an unrelated process.
     fzf_signal.disarm();
+    let status = child.wait().map_err(|e| AppError::new(e.to_string()))?;
     let interrupted = SigintGuard::interrupted();
     closed.store(true, Ordering::SeqCst);
 
@@ -411,8 +429,11 @@ pub fn pick(
         cancel.cancel();
         let outcome = writer_if_done(&done, writer);
         cache::remove_session_file(&session_file_path);
+        // Remove the snapshot and socket before the guard is restored, so a
+        // second SIGINT cannot end the process with those files still on disk.
+        cleanup.remove_files();
         // `sigint` stays alive through the cleanup so another SIGINT cannot
-        // kill fzpm before the refresh and session cleanup finish. It is
+        // kill fzpm before the refresh and temporary-file cleanup finish. It is
         // restored when `pick` returns.
         return Ok(cancelled_outcome(outcome));
     }
@@ -425,6 +446,9 @@ pub fn pick(
     let outcome = await_writer(&done, writer, options.refresh_timeout.max(1), &cancel);
     let _ = refresh_handle;
     cache::remove_session_file(&session_file_path);
+    // Remove the snapshot and socket before restoring SIGINT, so a second
+    // Ctrl+C cannot terminate fzpm with those files still on disk.
+    cleanup.remove_files();
     // The picker is over and the refresh has stopped. Restore the terminal's
     // normal SIGINT behavior before returning to the caller (and before any
     // package-manager action starts).

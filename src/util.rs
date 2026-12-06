@@ -310,6 +310,14 @@ pub fn run_capture_env<S: AsRef<OsStr>>(
         // the refresh command when its parent thread goes away. The graceful
         // picker cancellation path still kills the whole process group.
         //
+        // This only covers the process that `run_capture_env` spawns. The
+        // parent-death setting is cleared for children of fork(2), so a helper
+        // that forks (rather than execs) can leave grandchildren running after
+        // a hard fzpm death; only the graceful `CancelToken` path kills the
+        // whole group. It is also cleared when exec'ing a setuid/setgid binary,
+        // so commands run through sudo are not covered (the picker refresh
+        // deliberately never runs privileged commands).
+        //
         // `PR_SET_PDEATHSIG` is bound to the thread that calls `spawn`, not to
         // the process: the child is killed when that specific thread exits.
         // `run_capture_env` blocks in `wait_with_output` until the child is
