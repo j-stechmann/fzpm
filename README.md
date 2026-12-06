@@ -724,9 +724,9 @@ fzpm does not download package databases or metadata itself. It runs the
 package managers' own refresh tools: `checkupdates` (which drives pacman against
 a scratch database), `paru`/`yay`, `flatpak`, `apt-get update`, and
 `dnf makecache --refresh`. Rootless refreshes happen automatically; root-requiring
-ones are surfaced on explicit refresh and included in confirmed actions. Previews
-and actions likewise run the manager's own commands, so repository syncs, AUR
-lookups, and Flatpak remote access are always done by that manager.
+ones are surfaced on explicit refresh and included in actions that proceed.
+Previews and actions likewise run the manager's own commands, so repository
+syncs, AUR lookups, and Flatpak remote access are always done by that manager.
 
 ## Source layout
 

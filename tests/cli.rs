@@ -438,7 +438,13 @@ fn actions_proceed_without_confirmation_by_default() {
     refresh(&env, "available");
     env.clear_log();
 
-    let output = env.run(&["install", "neovim"]);
+    let output = env
+        .command()
+        .args(["install", "neovim"])
+        .env_remove("FZPM_CONFIRM")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run fzpm");
     assert_success(&output);
     assert!(
         !stdout(&output).contains("Proceed with installation?"),
@@ -510,6 +516,7 @@ fn accept_without_prompt_in_a_terminal() {
     let mut child = command.spawn().expect("spawn script");
     drop(child.stdin.take());
     let output = child.wait_with_output().expect("wait for script");
+    assert_success(&output);
     let text = format!("{}{}", stdout(&output), stderr(&output));
     assert!(
         text.contains("Installation complete"),
