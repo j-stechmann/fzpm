@@ -1693,12 +1693,14 @@ fn completion_message(action: Action, all: bool, package_count: usize) -> String
 }
 
 fn confirm(app: &App, action: Action) -> Result<bool> {
-    if app.opts.yes {
+    // Actions run straight through by default. `FZPM_CONFIRM` opts back
+    // into the interactive prompt, which `--yes` can still skip.
+    if !app.config.confirm || app.opts.yes {
         return Ok(true);
     }
     if !std::io::stdin().is_terminal() {
         return Err(AppError::usage(format!(
-            "refusing to {} without confirmation in a non-interactive session (stdin is not a terminal); pass --yes to automate",
+            "refusing to {} without confirmation in a non-interactive session (stdin is not a terminal); pass --yes, or unset FZPM_CONFIRM (or set it to 0) to skip the prompt",
             action.verb()
         )));
     }

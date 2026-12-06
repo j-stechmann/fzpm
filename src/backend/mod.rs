@@ -31,6 +31,8 @@ pub struct Config {
     pub dpkg_status: PathBuf,
     pub dnf_cmd: String,
     pub no_sudo: bool,
+    /// Ask for confirmation before acting (otherwise actions proceed directly).
+    pub confirm: bool,
     /// When set, only these backend ids are used.
     pub enabled: Option<Vec<BackendId>>,
 }
@@ -93,6 +95,7 @@ impl Config {
                 .unwrap_or_else(|| PathBuf::from("/var/lib/dpkg/status")),
             dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
             no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
+            confirm: env_flag("FZPM_CONFIRM"),
             enabled,
         })
     }
@@ -769,6 +772,7 @@ mod tests {
             dpkg_status: PathBuf::from("/tmp/status"),
             dnf_cmd: "dnf".into(),
             no_sudo: false,
+            confirm: false,
             enabled: None,
         };
         assert!(cfg.allows(&BackendId::Pacman));

@@ -92,6 +92,8 @@ mkdir -p "$ART"
 export HOME=/root
 export FZPM_CACHE_DIR="$CACHE"
 export FZPM_NO_SUDO=1
+# The visual flow exercises the opt-in confirmation prompt explicitly.
+export FZPM_CONFIRM=1
 export TERM=xterm-256color
 
 # ---------------------------------------------------------------------------
