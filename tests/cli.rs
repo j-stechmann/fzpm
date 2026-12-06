@@ -1772,18 +1772,23 @@ fn wait_for_recorder(path: &Path) -> String {
     }
 }
 
-/// Run the launcher with the caller's `$TERMINAL`/`$FZPM_TERMINAL` removed so
-/// the test's explicit environment is the only thing it sees.
-fn run_terminal_launcher(env: &TestEnv, envs: &[(&str, &str)]) -> Output {
+/// Run fzpm with the caller's `$TERMINAL`/`$FZPM_TERMINAL` removed so the
+/// test's explicit environment is the only thing it sees.
+fn run_launcher(env: &TestEnv, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut command = env.command();
     command
-        .args(["--terminal", "install"])
+        .args(args)
         .env_remove("TERMINAL")
-        .env_remove("FZPM_TERMINAL");
+        .env_remove("FZPM_TERMINAL")
+        .env_remove("FZPM_TERMINAL_CHILD");
     for (key, value) in envs {
         command.env(key, value);
     }
     command.stdin(Stdio::null()).output().expect("run fzpm")
+}
+
+fn run_terminal_launcher(env: &TestEnv, envs: &[(&str, &str)]) -> Output {
+    run_launcher(env, &["--terminal", "install"], envs)
 }
 
 #[test]
@@ -2108,4 +2113,148 @@ fn terminal_launcher_appends_the_exec_argument_for_every_builtin_terminal() {
             "{name}: {recorded}"
         );
     }
+}
+
+#[test]
+fn terminal_launcher_appends_the_exec_argument_for_fzpm_terminal() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let recorder = named_terminal_recorder(dir.path(), "alacritty", &log);
+
+    let output = run_terminal_launcher(&env, &[("FZPM_TERMINAL", recorder.to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(lines.first().copied(), Some("-e"), "{recorded}");
+    assert!(
+        lines.get(1).is_some_and(|line| line.ends_with("/fzpm")),
+        "expected the fzpm binary after -e: {recorded}"
+    );
+    assert_eq!(
+        &lines[2..],
+        &["--hold", "--terminal", "install"][..],
+        "{recorded}"
+    );
+}
+
+#[test]
+fn terminal_launcher_does_not_launch_for_help_or_version() {
+    for args in [["--terminal", "--help"], ["--terminal", "--version"]] {
+        let env = TestEnv::new();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        terminal_recorder(dir.path(), &log);
+
+        let output = run_launcher(&env, &args, &[("PATH", dir.path().to_str().unwrap())]);
+        assert_success(&output);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!log.exists(), "the launcher ran for {args:?}");
+    }
+}
+
+#[test]
+fn terminal_launcher_ignores_terminal_after_the_separator() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    terminal_recorder(dir.path(), &log);
+
+    let output = run_launcher(
+        &env,
+        &["cache", "path", "--", "--terminal"],
+        &[("PATH", dir.path().to_str().unwrap())],
+    );
+    // `cache path` takes no positional argument, so clap rejects the extra one.
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !log.exists(),
+        "a --terminal after the separator must not start the launcher"
+    );
+}
+
+#[test]
+fn terminal_launcher_prefers_fzpm_terminal_over_terminal() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let terminal_log = dir.path().join("terminal.args");
+    let fzpm_log = dir.path().join("fzpm.args");
+    let from_terminal = named_terminal_recorder(dir.path(), "kitty", &terminal_log);
+    let from_fzpm = named_terminal_recorder(dir.path(), "alacritty", &fzpm_log);
+
+    let output = run_terminal_launcher(
+        &env,
+        &[
+            ("TERMINAL", from_terminal.to_str().unwrap()),
+            ("FZPM_TERMINAL", from_fzpm.to_str().unwrap()),
+        ],
+    );
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&fzpm_log);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(lines.first().copied(), Some("-e"), "{recorded}");
+    assert_eq!(
+        &lines[2..],
+        &["--hold", "--terminal", "install"][..],
+        "{recorded}"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !terminal_log.exists(),
+        "FZPM_TERMINAL must take precedence over $TERMINAL"
+    );
+}
+
+#[test]
+fn terminal_launcher_does_not_duplicate_hold() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    terminal_recorder(dir.path(), &log);
+
+    let output = run_launcher(
+        &env,
+        &["--hold", "--terminal", "install"],
+        &[("PATH", dir.path().to_str().unwrap())],
+    );
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(
+        lines.iter().filter(|line| **line == "--hold").count(),
+        1,
+        "{recorded}"
+    );
+    assert_eq!(
+        &lines[1..],
+        &["--hold", "--terminal", "install"][..],
+        "{recorded}"
+    );
+}
+
+#[test]
+fn terminal_launcher_adds_hold_when_only_a_package_is_named_hold() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    terminal_recorder(dir.path(), &log);
+
+    let output = run_launcher(
+        &env,
+        &["--terminal", "install", "--", "--hold"],
+        &[("PATH", dir.path().to_str().unwrap())],
+    );
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(
+        &lines[1..],
+        &["--hold", "--terminal", "install", "--", "--hold"][..],
+        "{recorded}"
+    );
 }

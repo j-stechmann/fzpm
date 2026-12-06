@@ -128,18 +128,25 @@ fn supports_print_cmd(path: &Path) -> bool {
     bytes.windows(NEEDLE.len()).any(|window| window == NEEDLE)
 }
 
-/// An explicit terminal from the environment. `FZPM_TERMINAL` is used as an
-/// exact command line; `TERMINAL` gets the terminal's usual exec argument
-/// appended, matching the shell launcher this replaced.
+/// An explicit terminal from the environment. `FZPM_TERMINAL` takes precedence
+/// over `TERMINAL`; both are command lines and get the terminal's usual exec
+/// argument appended, matching the shell launcher this replaced.
 fn env_terminal() -> Option<Terminal> {
-    if let Some(value) = std::env::var_os("FZPM_TERMINAL")
-        && let Some(terminal) = Terminal::new(split_words(&value))
-    {
-        return Some(terminal);
+    for name in ["FZPM_TERMINAL", "TERMINAL"] {
+        let Some(value) = std::env::var_os(name) else {
+            continue;
+        };
+        if let Some(terminal) = command_line_terminal(&value) {
+            return Some(terminal);
+        }
     }
+    None
+}
 
-    let value = std::env::var_os("TERMINAL")?;
-    let mut argv = split_words(&value);
+/// Turn a terminal command line into an invocation, appending the program's
+/// exec argument unless the command line already ends with it.
+fn command_line_terminal(value: &OsStr) -> Option<Terminal> {
+    let mut argv = split_words(value);
     let program = argv.first()?.clone();
     if !command_exists(&program) {
         return None;
