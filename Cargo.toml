@@ -1,6 +1,6 @@
 [package]
 name = "fzpm"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.88"
 description = "An instant, automation-friendly fzf frontend for any package manager"

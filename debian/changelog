@@ -1,3 +1,9 @@
+fzpm (0.4.1-1) unstable; urgency=medium
+
+  * Release 0.4.1 with Ctrl+C picker cleanup.
+
+ -- Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>  Sun, 06 Dec 2026 00:00:00 +0000
+
 fzpm (0.4.0-1) unstable; urgency=medium
 
   * Release 0.4.0 with the in-binary desktop terminal launcher.
