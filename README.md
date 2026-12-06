@@ -176,7 +176,8 @@ the matching backend (or document why it cannot, as the Flatpak does). See
 ```
 fzpm install [PACKAGE...]         install packages (picker when no names given)
 fzpm update [--all] [PACKAGE...]  update packages ("all" is also accepted)
-fzpm remove [PACKAGE...]          remove installed packages
+fzpm remove [--no-autoremove] [PACKAGE...]
+                                  remove installed packages (and unneeded dependencies)
 fzpm list [--available|--installed|--updates] [--refresh] [--limit N]
 fzpm search <QUERY> [--installed|--updates] [--refresh] [--limit N]
 fzpm cache refresh [--mode available,installed,updates,all]
@@ -263,9 +264,17 @@ pins apt and passes `flatpak:amd64` as the package name.
 
 1. Launch `fzpm remove`.
 2. Installed packages from every backend are listed (pacman, flatpak, …).
-3. Select packages, confirm.
-4. sudo is requested once if needed, then removals run non-interactively.
-5. Declining prints `Removal declined. Nothing was removed.`
+3. Select packages, confirm. By default fzpm also removes dependencies that
+   are no longer needed: pacman and the AUR helper use `-Rs`, apt uses
+   `--auto-remove`, Flatpak runs `uninstall --unused` after the selected apps,
+   and dnf follows its `clean_requirements_on_remove` configuration (enabled
+   upstream by default).
+4. Pass `--no-autoremove` to remove only the selected packages. For pacman and
+   the AUR this keeps `-R`; apt uses `--no-auto-remove`; Flatpak skips the
+   unused-runtime pass; dnf is told to disable its dependency cleanup for the
+   command.
+5. sudo is requested once if needed, then removals run non-interactively.
+6. Declining prints `Removal declined. Nothing was removed.`
 
 Pressing `ESC` or `Ctrl+C` cancels the picker and prints the corresponding
 `... cancelled.` message. Ctrl+C also stops in-flight refresh commands and
@@ -329,11 +338,11 @@ Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC`/`Ctrl+C` cancel,
 
 | Backend | Data source | Non-interactive action |
 | --- | --- | --- |
-| pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
-| AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
-| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for available previews and a cached ref summary for installed/update rows | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` |
-| apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/remove/upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
-| dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` |
+| pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-Rs --noconfirm` (`-R` with `--no-autoremove`) |
+| AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm`, `-Rs` (`-R` with `--no-autoremove`) |
+| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for available previews and a cached ref summary for installed/update rows | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` followed by `uninstall --unused` (skipped with `--no-autoremove`) |
+| apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/upgrade -y`, `apt-get remove --auto-remove -y` (`--no-auto-remove` with `--no-autoremove`), with `DEBIAN_FRONTEND=noninteractive` |
+| dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` (follows `clean_requirements_on_remove`; `--no-autoremove` passes `--setopt=clean_requirements_on_remove=False`) |
 
 Backends are detected automatically; `--backend` limits the set. pacman,
 AUR/paru and flatpak are exercised on Arch Linux. apt is covered by end-to-end
@@ -423,8 +432,12 @@ Backend details that matter for correctness:
   requested only when a selected plan actually needs it. A named non-default
   installation (`--installation=NAME`) is system-wide and therefore needs root
   too.
-- Removal uses `pacman -R` (not `-Rns`) so fzpm never removes more than the
-  packages you selected. Use pacman directly for cascading removals.
+- Removal uses `pacman -Rs` by default so dependencies that are no longer
+  needed are cleaned up with the selected packages. It deliberately does not
+  use `-Rns` (which would also delete configuration files) or `-c` (which would
+  remove reverse dependencies). Pass `--no-autoremove` to use plain `pacman -R`
+  and remove only the selected packages. Use pacman directly for cascading
+  removals.
 
 ## Cache
 
@@ -858,7 +871,9 @@ Covered end to end:
 - accepting with `y` in a pty runs the install;
 - declining with `n` in a pty prints the decline message and invokes nothing;
 - a non-interactive session without `--yes` exits with code 2;
-- remove executes `pacman -R --noconfirm -- <pkg>`;
+- remove executes `pacman -Rs --noconfirm -- <pkg>` by default and
+  `pacman -R` with `--no-autoremove`; Flatpak schedules `uninstall --unused`
+  by default and skips it with `--no-autoremove`;
 - only updatable packages are listed; specific and `--all` updates use the
   expected commands;
 - the picker's `ALL` entry updates everything;
@@ -897,7 +912,12 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
   version is installable, but that is still a partial upgrade and pacman's
   output may warn about it. fzpm prints a warning too. Use `fzpm update --all`
   for a full upgrade.
-- `pacman -R` removes only the selected packages, not orphaned dependencies.
+- Removal cleans up dependencies that are no longer needed by default, but
+  fzpm does not run a separate orphan sweep. pacman only removes dependencies of
+  the selected targets; apt and dnf's removal-time cleanup can also remove other
+  automatically installed packages that are already unneeded, and Flatpak
+  `--unused` can remove any unused runtimes in the affected installation.
+  `--no-autoremove` keeps all dependencies.
 - AUR packages have no local version/description index; the preview runs the
   AUR helper's `-Siia` (and therefore needs the network the helper needs).
   Without a helper or network access it prints the AUR package URL instead.

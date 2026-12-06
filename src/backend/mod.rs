@@ -215,11 +215,16 @@ pub trait Backend: Send + Sync {
     /// Stream every package relevant to `mode` through `sink`.
     fn list(&self, mode: Mode, sink: &mut dyn FnMut(Package))
     -> std::result::Result<usize, String>;
+    /// Build the commands for `action`.
+    ///
+    /// `remove_deps` asks removal plans to also clean up dependencies that are
+    /// no longer needed. Backends that have no such concept ignore it.
     fn plans(
         &self,
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String>;
 
     /// A refresh that requires root before `list` can return fresh data.
@@ -606,7 +611,13 @@ impl Manager {
         })
     }
 
-    pub fn plans(&self, action: Action, packages: &[Package], all: bool) -> Result<Vec<Plan>> {
+    pub fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> Result<Vec<Plan>> {
         let aur_available = self.has(&BackendId::Aur);
         let mut plans = Vec::new();
         for backend in &self.backends {
@@ -626,14 +637,16 @@ impl Manager {
             } else if subset.is_empty() {
                 continue;
             }
-            let mut produced = backend.plans(action, &subset, all).map_err(|e| {
-                let already_named = e.starts_with(id.as_str()) || e.starts_with(id.label());
-                AppError::new(if already_named {
-                    e
-                } else {
-                    format!("{}: {}", id, e)
-                })
-            })?;
+            let mut produced = backend
+                .plans(action, &subset, all, remove_deps)
+                .map_err(|e| {
+                    let already_named = e.starts_with(id.as_str()) || e.starts_with(id.label());
+                    AppError::new(if already_named {
+                        e
+                    } else {
+                        format!("{}: {}", id, e)
+                    })
+                })?;
             plans.append(&mut produced);
         }
         Ok(plans)

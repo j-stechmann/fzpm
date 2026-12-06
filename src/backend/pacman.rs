@@ -607,6 +607,7 @@ impl Backend for Pacman {
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let names = super::unique_names(packages);
         let cmd = self.cfg.pacman_cmd.clone();
@@ -655,7 +656,11 @@ impl Backend for Pacman {
                     "pacman — remove {}",
                     count_label(names.len(), "package", "packages")
                 );
-                let mut argv = vec![cmd, "-R".into(), "--noconfirm".into()];
+                let mut argv = vec![
+                    cmd,
+                    if remove_deps { "-Rs" } else { "-R" }.into(),
+                    "--noconfirm".into(),
+                ];
                 argv.push("--".into());
                 argv.extend(names);
                 (label, argv, false)

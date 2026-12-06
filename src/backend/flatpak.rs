@@ -686,6 +686,7 @@ impl Backend for Flatpak {
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let cmd = self.cfg.flatpak_cmd.clone();
         // Group by installation scope. A full upgrade always asks flatpak
@@ -715,6 +716,7 @@ impl Backend for Flatpak {
         }
 
         let mut plans = Vec::new();
+        let mut cleanup_plans = Vec::new();
         for (scope, mut names) in groups {
             names.sort();
             names.dedup();
@@ -820,11 +822,38 @@ impl Backend for Flatpak {
             // Flatpak only has one user installation; every known non-user
             // scope, including a named non-default installation, is
             // system-wide. An unknown install scope is left to Flatpak.
-            if !scope.is_empty() && scope != "user" {
+            let needs_root = !scope.is_empty() && scope != "user";
+            if needs_root {
                 plan = plan.requiring_root();
             }
             plans.push(plan);
+            if action == Action::Remove && remove_deps {
+                // Removing an application can leave runtimes with no other
+                // users in that installation. Cleanup is a separate flatpak
+                // invocation because `uninstall --unused` accepts no app refs.
+                // Defer cleanup until every selected removal has run: a cleanup
+                // failure must not leave another selected application installed.
+                let mut argv = vec![
+                    cmd.clone(),
+                    "uninstall".into(),
+                    "-y".into(),
+                    "--noninteractive".into(),
+                    scope_flag.clone(),
+                    "--unused".into(),
+                ];
+                argv.retain(|arg| !arg.is_empty());
+                let mut cleanup = Plan::new(
+                    BackendId::Flatpak,
+                    format!("flatpak — remove unused runtimes ({scope_label})"),
+                    argv,
+                );
+                if needs_root {
+                    cleanup = cleanup.requiring_root();
+                }
+                cleanup_plans.push(cleanup);
+            }
         }
+        plans.extend(cleanup_plans);
         Ok(plans)
     }
 }
