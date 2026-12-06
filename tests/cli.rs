@@ -1851,6 +1851,25 @@ fn terminal_launcher_falls_back_when_cached_program_is_missing() {
 }
 
 #[test]
+fn terminal_launcher_skips_non_executable_terminals() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    // `ghostty` comes before `kitty` in the builtin fallback, but a plain file
+    // with that name must be skipped instead of failing the launch.
+    fs::write(dir.path().join("ghostty"), "#!/bin/sh\n").unwrap();
+    terminal_recorder(dir.path(), &log);
+
+    let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    assert!(recorded.contains("--hold"), "{recorded}");
+    let updated = fs::read_to_string(env.cache.join("terminal")).unwrap();
+    assert!(updated.contains("kitty"), "{updated}");
+}
+
+#[test]
 fn terminal_launcher_requires_the_terminal_flag() {
     let env = TestEnv::new();
     let dir = tempfile::tempdir().unwrap();

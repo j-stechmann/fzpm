@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use crate::util::{cache_root, command_exists};
+use crate::util::{cache_root, resolve_command};
 
 const CACHE_VERSION: u32 = 1;
 const CACHE_FILE: &str = "terminal";
@@ -52,8 +52,8 @@ const BUILTIN: &[&str] = &[
 
 impl Terminal {
     fn new(argv: Vec<String>) -> Option<Self> {
-        argv.first()?;
-        command_exists(&argv[0]).then_some(Self { argv })
+        resolve_command(argv.first()?)?;
+        Some(Self { argv })
     }
 
     fn name(&self) -> &str {
@@ -102,18 +102,6 @@ fn push_suffix(argv: &mut Vec<String>, suffix: &[&str]) {
     argv.extend(suffix[keep..].iter().map(|arg| (*arg).to_string()));
 }
 
-/// Resolve a program name to the file on `PATH`, or accept a path directly.
-fn resolve_program(program: &str) -> Option<PathBuf> {
-    if program.contains('/') {
-        let path = PathBuf::from(program);
-        return path.is_file().then_some(path);
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
-}
-
 /// `--print-cmd` was added in `xdg-terminal-exec` 0.13.0. Older releases
 /// treat it as an unknown option, discard it, and then exec the terminal with
 /// no command, which opens a window (or blocks) during detection. The packaged
@@ -148,9 +136,7 @@ fn env_terminal() -> Option<Terminal> {
 fn command_line_terminal(value: &OsStr) -> Option<Terminal> {
     let mut argv = split_words(value);
     let program = argv.first()?.clone();
-    if !command_exists(&program) {
-        return None;
-    }
+    resolve_command(&program)?;
     push_suffix(&mut argv, suffix_for(&program));
     Some(Terminal { argv })
 }
@@ -184,7 +170,7 @@ fn strip_print_cmd_probe(mut argv: Vec<String>) -> Option<Vec<String>> {
 /// accept a bare command (kitty, foot) but fails for those that need a
 /// separator (alacritty, gnome-terminal, xterm, ...).
 fn xte_terminal() -> Option<Terminal> {
-    let path = resolve_program("xdg-terminal-exec")?;
+    let path = resolve_command("xdg-terminal-exec")?;
     if !supports_print_cmd(&path) {
         return None;
     }
@@ -202,7 +188,7 @@ fn xte_terminal() -> Option<Terminal> {
 
 fn builtin_terminal() -> Option<Terminal> {
     for program in BUILTIN {
-        if !command_exists(program) {
+        if resolve_command(program).is_none() {
             continue;
         }
         let mut argv = vec![(*program).to_string()];
@@ -439,6 +425,25 @@ mod tests {
         assert!(!supports_print_cmd(&old));
 
         assert!(!supports_print_cmd(&dir.path().join("missing")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_executable_programs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("kitty");
+        let plain = dir.path().join("plain");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        std::fs::write(&plain, "not a program").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let executable = executable.to_string_lossy().into_owned();
+        let plain = plain.to_string_lossy().into_owned();
+        assert!(Terminal::new(vec![executable]).is_some());
+        assert!(Terminal::new(vec![plain]).is_none());
     }
 
     #[test]
