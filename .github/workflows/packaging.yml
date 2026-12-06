@@ -16,26 +16,6 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "LICENSE"
-      - "README.md"
-      - "src/**"
-      - "tests/packaging.sh"
-      - "tests/packaging/**"
-      - ".github/workflows/packaging.yml"
-  push:
-    branches:
-      - develop
-      - master
-      - "release/**"
-      - "hotfix/**"
-    paths:
-      - "packaging/**"
-      - "debian/**"
-      - "assets/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "LICENSE"
-      - "README.md"
-      - "src/**"
       - "tests/packaging.sh"
       - "tests/packaging/**"
       - ".github/workflows/packaging.yml"
@@ -73,6 +53,28 @@ jobs:
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
+
+      # Reuse the Cargo registry and any per-target data that the container
+      # build writes under target/packaging-cache.
+      - name: Restore packaging cache
+        uses: actions/cache@v4
+        with:
+          path: target/packaging-cache/${{ matrix.target }}
+          key: packaging-cache-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            packaging-cache-${{ matrix.target }}-
+
+      # The Freedesktop SDK/runtime download dominates the Flatpak job. Keep it
+      # across runs. Bump the key suffix if the installed refs change (for
+      # example if the install command stops using --no-related).
+      - name: Restore Flatpak runtimes
+        if: matrix.target == 'flatpak'
+        uses: actions/cache@v4
+        with:
+          path: target/packaging-cache/flatpak-system
+          key: packaging-flatpak-system-v1-${{ hashFiles('packaging/flatpak/io.github.j_stechmann.fzpm.yml') }}
+          restore-keys: |
+            packaging-flatpak-system-v1-
 
       - name: Verify release version
         if: github.event_name == 'release'
