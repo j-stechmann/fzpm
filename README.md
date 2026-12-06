@@ -184,7 +184,8 @@ fzpm cache info | clear | path
 ```
 
 Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
-`--no-refresh`, `--refresh-timeout SECS`, `--backend BACKEND`, `--hold`.
+`--no-refresh`, `--refresh-timeout SECS`, `--backend BACKEND`, `--terminal`,
+`--hold`.
 
 `--backend` can be repeated or comma separated (`--backend pacman,aur`) and
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,

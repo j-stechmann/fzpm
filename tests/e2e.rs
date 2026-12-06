@@ -99,6 +99,9 @@ fn cli_help_version_and_conflicting_options() {
     for command in ["install", "update", "remove", "list", "search", "cache"] {
         assert!(help.contains(command), "help is missing {command}:\n{help}");
     }
+    for option in ["--terminal", "--hold"] {
+        assert!(help.contains(option), "help is missing {option}:\n{help}");
+    }
 
     let cases: &[(&[&str], &str)] = &[
         (&["update", "--all", "foo"], "either package names or --all"),

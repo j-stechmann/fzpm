@@ -68,8 +68,8 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub hold: bool,
 
-    /// Ensure fzpm runs inside a terminal (used by desktop entries).
-    #[arg(long, global = true, hide = true)]
+    /// Open this command in a terminal when none is attached (used by desktop entries).
+    #[arg(long, global = true)]
     pub terminal: bool,
 
     #[command(subcommand)]
