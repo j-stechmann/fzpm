@@ -64,7 +64,7 @@ pub struct Cli {
     #[arg(long, global = true, value_delimiter = ',', value_name = "BACKEND")]
     pub backend: Vec<String>,
 
-    /// Wait for a key press after an interactive run (for desktop launchers).
+    /// Wait for a key press before exiting (used by desktop launchers).
     #[arg(long, global = true)]
     pub hold: bool,
 

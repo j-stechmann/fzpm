@@ -156,7 +156,26 @@ fn parse_print_cmd(stdout: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// A command passed to `xdg-terminal-exec --print-cmd` so the printed
+/// invocation includes the terminal's exec argument. It is removed before the
+/// result is cached.
+const PRINT_CMD_PROBE: &str = "__fzpm_print_cmd_probe__";
+
+/// Drop the probe command (and anything after it), leaving the terminal
+/// invocation that should precede the command.
+fn strip_print_cmd_probe(mut argv: Vec<String>) -> Option<Vec<String>> {
+    let position = argv.iter().position(|arg| arg == PRINT_CMD_PROBE)?;
+    argv.truncate(position);
+    Some(argv)
+}
+
 /// Ask `xdg-terminal-exec` which terminal it would use, without launching it.
+///
+/// `--print-cmd` only emits the terminal's exec argument (`-e`, `--`, ...)
+/// when it is also given the command to run, so pass a probe and strip it
+/// afterwards. Without the exec argument the launch works for terminals that
+/// accept a bare command (kitty, foot) but fails for those that need a
+/// separator (alacritty, gnome-terminal, xterm, ...).
 fn xte_terminal() -> Option<Terminal> {
     let path = resolve_program("xdg-terminal-exec")?;
     if !supports_print_cmd(&path) {
@@ -164,13 +183,14 @@ fn xte_terminal() -> Option<Terminal> {
     }
     let output = Command::new(&path)
         .arg("--print-cmd")
+        .arg(PRINT_CMD_PROBE)
         .stdin(Stdio::null())
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    Terminal::new(parse_print_cmd(&output.stdout))
+    Terminal::new(strip_print_cmd_probe(parse_print_cmd(&output.stdout))?)
 }
 
 fn builtin_terminal() -> Option<Terminal> {
@@ -380,6 +400,24 @@ mod tests {
         ];
         push_suffix(&mut argv, &["-e"]);
         assert_eq!(argv, vec!["ghostty", "--class", "fzpm", "-e"]);
+    }
+
+    #[test]
+    fn print_cmd_probe_is_stripped_from_the_prefix() {
+        let with_exec = vec![
+            "alacritty".to_string(),
+            "-e".to_string(),
+            PRINT_CMD_PROBE.to_string(),
+        ];
+        assert_eq!(
+            strip_print_cmd_probe(with_exec).unwrap(),
+            vec!["alacritty", "-e"]
+        );
+
+        let without_exec = vec!["kitty".to_string(), PRINT_CMD_PROBE.to_string()];
+        assert_eq!(strip_print_cmd_probe(without_exec).unwrap(), vec!["kitty"]);
+
+        assert!(strip_print_cmd_probe(vec!["kitty".to_string()]).is_none());
     }
 
     #[test]

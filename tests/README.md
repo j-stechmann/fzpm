@@ -9,7 +9,7 @@ The suite has eight layers, each runnable on its own:
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
-| Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers (run in parallel) |
+| Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers, plus the in-binary terminal launcher for every supported terminal (run in parallel) |
 | Visual UX | `tests/visual/run.sh` | Drives the real picker on Arch, Debian sid, Ubuntu 26.10 and Fedora; captures layout, preview, colors, search, confirmation and cancellation (run in parallel) |
 | Packaging | `tests/packaging.sh` | Builds and installs the native Arch, AUR `fzpm-git`, Debian/Ubuntu and Fedora packages in containers, and builds and runs the Flatpak in its sandbox |
 

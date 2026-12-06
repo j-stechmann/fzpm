@@ -90,19 +90,21 @@ The launchers run the normal interactive flows (`fzpm install`, `fzpm update`,
 has no terminal it opens one itself, using `$TERMINAL` (or an exact
 `FZPM_TERMINAL`), then `xdg-terminal-exec` 0.13+ if installed, then common
 terminals (ghostty, kitty, alacritty, foot, wezterm, konsole, …). The resolved
-terminal is cached under `$XDG_CACHE_HOME/fzpm`, and each launch refreshes that
-cache and notifies you if the configured terminal changed. The window stays
-open until a key is pressed so the picker result and manager output stay
-readable; set
-`--hold` on any interactive run. Keep `~/.local/bin` on your session `PATH`, or
-use an absolute path in the `Exec=` lines. Most desktops pick up the icon
-immediately; run `gtk-update-icon-cache ~/.local/share/icons/hicolor` if yours
-caches icons and the theme has an `index.theme` there.
+terminal is cached under `$XDG_CACHE_HOME/fzpm`; desktop launches refresh that
+cache and notify you if the configured terminal changed, while `$TERMINAL` and
+`FZPM_TERMINAL` bypass it. Desktop launches add `--hold`, so the window stays
+open until a key is pressed and the picker result and manager output stay
+readable; pass `--hold` yourself when running an interactive flow directly in a
+terminal. Keep `~/.local/bin` on your session `PATH`, or use an absolute path in
+the `Exec=` lines. Most desktops pick up the icon immediately; run
+`gtk-update-icon-cache ~/.local/share/icons/hicolor` if yours caches icons and
+the theme has an `index.theme` there.
 
 Migrating from `fzpm-launch`: the script and the `FZPM_BIN`,
 `FZPM_LAUNCH_NO_PAUSE` and `FZPM_LAUNCH_INNER` variables are gone. Desktop
-entries use `Exec=fzpm --terminal <action>`; pass `--hold` to keep the window
-open and set `FZPM_TERMINAL` to force an exact terminal command line.
+entries use `Exec=fzpm --terminal <action>`; the launcher adds `--hold`
+automatically, and you can set `FZPM_TERMINAL` to force an exact terminal
+command line.
 
 To remove the entries:
 

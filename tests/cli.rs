@@ -1742,13 +1742,17 @@ exit 0
     );
 }
 
-fn terminal_recorder(dir: &Path, log: &Path) -> std::path::PathBuf {
-    let recorder = dir.join("kitty");
+fn named_terminal_recorder(dir: &Path, name: &str, log: &Path) -> std::path::PathBuf {
+    let recorder = dir.join(name);
     write_script(
         &recorder,
         &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
     );
     recorder
+}
+
+fn terminal_recorder(dir: &Path, log: &Path) -> std::path::PathBuf {
+    named_terminal_recorder(dir, "kitty", log)
 }
 
 fn wait_for_recorder(path: &Path) -> String {
@@ -1980,15 +1984,13 @@ fn terminal_launcher_uses_xdg_terminal_exec_print_cmd() {
     let env = TestEnv::new();
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("args");
-    let recorder = dir.path().join("kitty");
-    write_script(
-        &recorder,
-        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
-    );
+    let recorder = terminal_recorder(dir.path(), &log);
+    // Emulate a real `xdg-terminal-exec --print-cmd`: the terminal invocation
+    // is followed by the command it was asked to run.
     write_script(
         &dir.path().join("xdg-terminal-exec"),
         &format!(
-            "#!/bin/sh\n# --print-cmd\nprintf '%s\\n' '{}'\n",
+            "#!/bin/sh\n# --print-cmd\nshift\nprintf '%s\\n' '{}'\nprintf '%s\\n' \"$@\"\n",
             recorder.display()
         ),
     );
@@ -1998,4 +2000,112 @@ fn terminal_launcher_uses_xdg_terminal_exec_print_cmd() {
 
     let recorded = wait_for_recorder(&log);
     assert!(recorded.contains("--hold"), "{recorded}");
+}
+
+#[test]
+fn terminal_launcher_keeps_the_xdg_terminal_exec_argument() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let recorder = named_terminal_recorder(dir.path(), "alacritty", &log);
+    // Emulate a real `xdg-terminal-exec --print-cmd`: it emits the terminal's
+    // exec argument only when it is also given the command to run, followed
+    // by that command.
+    write_script(
+        &dir.path().join("xdg-terminal-exec"),
+        &format!(
+            "#!/bin/sh\n# --print-cmd\nshift\n\
+             if [ \"$#\" -gt 0 ]; then\n\
+             printf '%s\\n' '{recorder}' '-e'\n\
+             printf '%s\\n' \"$@\"\n\
+             else\n\
+             printf '%s\\n' '{recorder}'\n\
+             fi\n",
+            recorder = recorder.display()
+        ),
+    );
+
+    let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(lines.first().copied(), Some("-e"), "{recorded}");
+    assert!(
+        lines.get(1).is_some_and(|line| line.ends_with("/fzpm")),
+        "expected the fzpm binary after -e: {recorded}"
+    );
+    assert_eq!(
+        &lines[2..],
+        &["--hold", "--terminal", "install"][..],
+        "{recorded}"
+    );
+}
+
+#[test]
+fn terminal_launcher_uses_terminal_env_and_appends_the_exec_argument() {
+    let env = TestEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args");
+    let recorder = named_terminal_recorder(dir.path(), "alacritty", &log);
+
+    let output = run_terminal_launcher(&env, &[("TERMINAL", recorder.to_str().unwrap())]);
+    assert_success(&output);
+
+    let recorded = wait_for_recorder(&log);
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(lines.first().copied(), Some("-e"), "{recorded}");
+    assert!(
+        lines.get(1).is_some_and(|line| line.ends_with("/fzpm")),
+        "expected the fzpm binary after -e: {recorded}"
+    );
+    assert_eq!(
+        &lines[2..],
+        &["--hold", "--terminal", "install"][..],
+        "{recorded}"
+    );
+}
+
+#[test]
+fn terminal_launcher_appends_the_exec_argument_for_every_builtin_terminal() {
+    let cases: &[(&str, &[&str])] = &[
+        ("ghostty", &["-e"]),
+        ("kitty", &[]),
+        ("alacritty", &["-e"]),
+        ("foot", &[]),
+        ("wezterm", &["start", "--"]),
+        ("konsole", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("xfce4-terminal", &["--execute"]),
+        ("terminator", &["-x"]),
+        ("mate-terminal", &["--"]),
+        ("urxvt", &["-e"]),
+        ("xterm", &["-e"]),
+        ("st", &["-e"]),
+    ];
+
+    for &(name, suffix) in cases {
+        let env = TestEnv::new();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        named_terminal_recorder(dir.path(), name, &log);
+
+        let output = run_terminal_launcher(&env, &[("PATH", dir.path().to_str().unwrap())]);
+        assert_success(&output);
+
+        let recorded = wait_for_recorder(&log);
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(&lines[..suffix.len()], suffix, "{name}: {recorded}");
+        assert!(
+            lines
+                .get(suffix.len())
+                .is_some_and(|line| line.ends_with("/fzpm")),
+            "{name}: expected the fzpm binary after {suffix:?}: {recorded}"
+        );
+        assert_eq!(
+            &lines[suffix.len() + 1..],
+            &["--hold", "--terminal", "install"][..],
+            "{name}: {recorded}"
+        );
+    }
 }
