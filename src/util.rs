@@ -210,17 +210,44 @@ pub fn is_root() -> bool {
     current_uid() == 0
 }
 
-pub fn command_exists(command: &str) -> bool {
-    if command.contains('/') {
-        return Path::new(command).exists();
+/// Whether `path` is a regular file the invoking user can execute. `access`
+/// follows symlinks and checks the actual permission instead of trusting the
+/// mode bits alone, which can mark a file executable only for another user.
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    if !path.is_file() {
+        return false;
     }
-    let Some(path) = std::env::var_os("PATH") else {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(command);
-        candidate.is_file()
-    })
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Resolve a command name to an executable on `PATH`, or accept an executable
+/// path directly.
+pub fn resolve_command(command: &str) -> Option<PathBuf> {
+    if command.contains('/') {
+        let path = PathBuf::from(command);
+        return is_executable(&path).then_some(path);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(command))
+        .find(|candidate| is_executable(candidate))
+}
+
+/// Whether `command` resolves to an executable.
+pub fn command_exists(command: &str) -> bool {
+    resolve_command(command).is_some()
 }
 
 pub fn stdout_is_terminal() -> bool {
@@ -397,6 +424,30 @@ mod extra_tests {
         let _ = is_root();
         let _ = home_dir();
         let _ = env_flag("FZPM_DEFINITELY_NOT_SET");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_resolution_requires_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("kitty");
+        let plain = dir.path().join("plain");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        std::fs::write(&plain, "not a program").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let executable = executable.to_string_lossy().into_owned();
+        let plain = plain.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_command(&executable),
+            Some(PathBuf::from(&executable))
+        );
+        assert!(resolve_command(&plain).is_none());
+        assert!(command_exists(&executable));
+        assert!(!command_exists(&plain));
     }
 
     #[test]

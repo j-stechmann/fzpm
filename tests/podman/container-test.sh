@@ -51,6 +51,21 @@ expect_contains() {
     fi
     pass "$label"
 }
+check_launcher_arg() {
+    launcher_name="$1"
+    launcher_expected="$2"
+    launcher_log="$3"
+    launcher_tries=0
+    while [ ! -e "$launcher_log.done" ]; do
+        launcher_tries=$((launcher_tries + 1))
+        [ "$launcher_tries" -lt 100 ] || fail "terminal launcher did not run $launcher_name"
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    launcher_actual="$(tr '\n' ' ' <"$launcher_log" | sed 's/ $//')"
+    [ "$launcher_actual" = "$launcher_expected" ] ||
+        fail "terminal launcher with $launcher_name: expected '$launcher_expected', got '$launcher_actual'"
+    pass "terminal launcher runs $launcher_name"
+}
 
 say "== fzpm distro test: $DISTRO =="
 case "$DISTRO" in
@@ -92,6 +107,82 @@ expect_success fzpm cache path
 expect_contains "cache path" "$(fzpm cache path)" "/"
 expect_success fzpm cache clear
 expect_contains "cache clear" "$(fzpm cache clear)" "Cache cleared."
+
+say "-- terminal launcher"
+launcher_work="${TMPDIR:-/tmp}/fzpm-launcher.$$"
+mkdir -p "$launcher_work"
+trap 'rm -rf "$launcher_work"' EXIT
+fzpm_bin="$(command -v fzpm)"
+# Some distros symlink /usr/local/sbin to /usr/local/bin, so `command -v` can
+# disagree with the path the launcher reports via current_exe().
+fzpm_bin="$(readlink -f "$fzpm_bin" 2>/dev/null || printf '%s' "$fzpm_bin")"
+case "$fzpm_bin" in
+    /*) ;;
+    *) fzpm_bin="$PWD/$fzpm_bin" ;;
+esac
+# Every supported terminal gets its own PATH containing a fake executable that
+# records the argv fzpm passes it, so detection must append the exec argument.
+while IFS='|' read -r name args; do
+    [ -n "$name" ] || continue
+    term_dir="$launcher_work/$name-bin"
+    log="$launcher_work/$name.args"
+    mkdir -p "$term_dir"
+    cat >"$term_dir/$name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" > '$log'
+: > '$log.done'
+EOF
+    chmod +x "$term_dir/$name"
+    PATH="$term_dir" FZPM_CACHE_DIR="$launcher_work/cache-$name" \
+        "$fzpm_bin" --terminal cache path </dev/null >/dev/null 2>&1 ||
+        fail "terminal launcher could not start $name"
+    expected="$fzpm_bin --hold --terminal cache path"
+    [ -z "$args" ] || expected="$args $expected"
+    check_launcher_arg "$name" "$expected" "$log"
+done <<'EOF'
+ghostty|-e
+kitty|
+alacritty|-e
+foot|
+wezterm|start --
+konsole|-e
+gnome-terminal|--
+xfce4-terminal|--execute
+terminator|-x
+mate-terminal|--
+urxvt|-e
+xterm|-e
+st|-e
+EOF
+
+# The resolver must keep the terminal's exec argument even though the launcher
+# only asks it to print the command line.
+xte_bin="$launcher_work/xte-bin"
+xte_log="$launcher_work/xte.args"
+mkdir -p "$xte_bin"
+cat >"$xte_bin/alacritty" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" > '$xte_log'
+: > '$xte_log.done'
+EOF
+chmod +x "$xte_bin/alacritty"
+cat >"$xte_bin/xdg-terminal-exec" <<EOF
+#!/bin/sh
+# --print-cmd
+shift
+if [ "\$#" -gt 0 ]; then
+    printf '%s\n' '$xte_bin/alacritty' '-e'
+    printf '%s\n' "\$@"
+else
+    printf '%s\n' '$xte_bin/alacritty'
+fi
+EOF
+chmod +x "$xte_bin/xdg-terminal-exec"
+PATH="$xte_bin" FZPM_CACHE_DIR="$launcher_work/xte-cache" \
+    "$fzpm_bin" --terminal cache path </dev/null >/dev/null 2>&1 ||
+    fail "terminal launcher could not use xdg-terminal-exec"
+check_launcher_arg "xdg-terminal-exec" \
+    "-e $fzpm_bin --hold --terminal cache path" "$xte_log"
 
 say "-- available cache via $MANAGER"
 out="$(fzpm cache refresh --mode available --json)"

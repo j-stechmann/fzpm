@@ -97,7 +97,9 @@ check_srcinfo() {
 
 check_binary() {
     [ -x /usr/bin/fzpm ] || fail "/usr/bin/fzpm is missing"
-    [ -x /usr/bin/fzpm-launch ] || fail "/usr/bin/fzpm-launch is missing"
+    if [ -e /usr/bin/fzpm-launch ]; then
+        fail "/usr/bin/fzpm-launch should not be installed"
+    fi
     out="$(fzpm --version)"
     case "$out" in
     "fzpm $version"*) pass "installed fzpm reports $out" ;;
@@ -111,6 +113,9 @@ check_desktop() {
     for action in install update remove; do
         [ -f "/usr/share/applications/fzpm-$action.desktop" ] ||
             fail "fzpm-$action.desktop is missing"
+        grep -q "^Exec=fzpm --terminal $action$" \
+            "/usr/share/applications/fzpm-$action.desktop" ||
+            fail "fzpm-$action.desktop does not use the in-binary launcher"
     done
     [ -f /usr/share/icons/hicolor/512x512/apps/fzpm.png ] ||
         fail "the fzpm icon is missing"

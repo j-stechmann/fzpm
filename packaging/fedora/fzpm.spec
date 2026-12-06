@@ -17,6 +17,7 @@ BuildRequires:  util-linux
 Requires:       fzf >= 0.71
 Requires:       hicolor-icon-theme
 Recommends:     flatpak
+Recommends:     xdg-terminal-exec >= 0.13
 
 %description
 fzpm is a frontend to package managers rather than a replacement for them.
@@ -42,7 +43,6 @@ install -Dm755 target/release/fzpm %{buildroot}%{_bindir}/fzpm
 # -Cstrip=none. This package has no debuginfo subpackage, so strip the
 # installed binary explicitly instead of shipping its symbols.
 %{__strip} %{buildroot}%{_bindir}/fzpm
-install -Dm755 assets/desktop/fzpm-launch %{buildroot}%{_bindir}/fzpm-launch
 install -Dm644 assets/desktop/fzpm-install.desktop \
     %{buildroot}%{_datadir}/applications/fzpm-install.desktop
 install -Dm644 assets/desktop/fzpm-update.desktop \
@@ -54,7 +54,6 @@ install -Dm644 assets/desktop/fzpm.png \
 
 %files
 %{_bindir}/fzpm
-%{_bindir}/fzpm-launch
 %{_datadir}/applications/fzpm-install.desktop
 %{_datadir}/applications/fzpm-update.desktop
 %{_datadir}/applications/fzpm-remove.desktop

@@ -21,6 +21,7 @@ optdepends=(
     'paru: AUR backend'
     'yay: AUR backend'
     'flatpak: Flatpak backend'
+    'xdg-terminal-exec>=0.13: use the desktop default terminal for launchers'
 )
 provides=('fzpm')
 conflicts=('fzpm')
@@ -48,7 +49,6 @@ check() {
 package() {
     cd "$srcdir/fzpm"
     install -Dm755 target/release/fzpm "$pkgdir/usr/bin/fzpm"
-    install -Dm755 assets/desktop/fzpm-launch "$pkgdir/usr/bin/fzpm-launch"
     install -Dm644 assets/desktop/fzpm-install.desktop \
         "$pkgdir/usr/share/applications/fzpm-install.desktop"
     install -Dm644 assets/desktop/fzpm-update.desktop \
