@@ -915,6 +915,7 @@ mod tests {
             dpkg_status: PathBuf::from("/tmp/status"),
             dnf_cmd: "dnf".into(),
             no_sudo: false,
+            confirm: false,
             enabled: Some(vec![
                 crate::model::BackendId::Pacman,
                 crate::model::BackendId::Apt,

@@ -292,6 +292,7 @@ exit 0
             .env("FZPM_PACMAN_CMD", self.bin.join("pacman"))
             .env("FZPM_CHECKUPDATES_CMD", self.bin.join("checkupdates"))
             .env("FZPM_NO_SUDO", "1")
+            .env("FZPM_CONFIRM", "0")
             .env("FZPM_TEST_DB", &self.db)
             .env("FZPM_TEST_LOG", &self.log)
             .env("NO_COLOR", "1")

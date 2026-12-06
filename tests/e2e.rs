@@ -32,6 +32,8 @@ fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.apply_env(&mut command);
+    // These helpers exercise the opt-in confirmation prompt.
+    command.env("FZPM_CONFIRM", "1");
     let mut child = command.spawn().expect("spawn script");
     child
         .stdin
@@ -542,7 +544,7 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     }
 
     // A full upgrade does not need an update cache: the sysupgrade refreshes
-    // metadata itself. It still needs confirmation (or --yes) like any action.
+    // metadata itself. It still needs confirmation when FZPM_CONFIRM is set.
     let all = env.run(&["--yes", "--no-refresh", "update", "--all"]);
     assert_success(&all);
     assert!(
@@ -1185,21 +1187,56 @@ esac
 }
 
 #[test]
-fn non_interactive_update_and_remove_refuse_without_yes() {
+fn non_interactive_update_and_remove_prompt_only_when_configured() {
     let env = TestEnv::new();
     env.pacman_script();
-    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
     env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
     refresh(&env, "available");
     refresh(&env, "installed");
+    refresh(&env, "updates");
 
+    // Unconfigured runs proceed without a prompt.
     let update = env.run(&["update", "foo"]);
-    assert_eq!(update.status.code(), Some(2));
-    assert!(stderr(&update).contains("refusing to update"));
+    assert_success(&update);
+    assert!(
+        !stdout(&update).contains("Proceed with update?"),
+        "{}",
+        stdout(&update)
+    );
 
+    env.clear_log();
     let remove = env.run(&["remove", "foo"]);
+    assert_success(&remove);
+    assert!(
+        !stdout(&remove).contains("Proceed with removal?"),
+        "{}",
+        stdout(&remove)
+    );
+
+    // FZPM_CONFIRM restores the refusal when there is no terminal to prompt on.
+    env.clear_log();
+    let update = env.run_with_env(&["update", "foo"], &[("FZPM_CONFIRM", "1")]);
+    assert_eq!(update.status.code(), Some(2));
+    assert!(
+        stderr(&update).contains("refusing to update"),
+        "{}",
+        stderr(&update)
+    );
+
+    let remove = env.run_with_env(&["remove", "foo"], &[("FZPM_CONFIRM", "1")]);
     assert_eq!(remove.status.code(), Some(2));
-    assert!(stderr(&remove).contains("refusing to remove"));
+    assert!(
+        stderr(&remove).contains("refusing to remove"),
+        "{}",
+        stderr(&remove)
+    );
+    let log = env.log_contents();
+    assert!(
+        !log.contains("pacman -S") && !log.contains("pacman -R"),
+        "a configured prompt must not run a package action:\n{log}"
+    );
 }
 
 #[test]
@@ -3629,7 +3666,8 @@ fn picker_restores_sigint_before_actions() {
     env.apply_env(&mut command);
     command
         .env("FZPM_FZF_CMD", fzf.to_str().unwrap())
-        .env("FZPM_TEST_SESSION_COPY", session_copy.to_str().unwrap());
+        .env("FZPM_TEST_SESSION_COPY", session_copy.to_str().unwrap())
+        .env("FZPM_CONFIRM", "1");
     // The suite runs this layer in a background subshell, where SIGINT is
     // inherited as ignored. Start from the disposition an interactive fzpm
     // would have so the post-picker SIGINT assertion is meaningful.
