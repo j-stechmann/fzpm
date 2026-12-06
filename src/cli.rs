@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 packages immediately, while package-manager backends refresh the cache and stream new \
 results into the picker live.\n\nIt works with pacman/AUR (paru or yay), flatpak, apt and \
 dnf, and can run fully non-interactively for automation with --yes, --json and explicit \
-package names. Actions do not ask for confirmation unless FZPM_CONFIRM is set; --yes \
+package names. Actions do not ask for confirmation unless FZPM_CONFIRM=1; --yes \
 skips that prompt.",
     after_help = "EXAMPLES:\n  \
 fzpm install                       pick packages interactively and install them\n  \
@@ -33,8 +33,8 @@ managers remain separate entries. Typing in the picker matches package names onl
 versions, repositories and descriptions are available in the preview card.\n\n\
 AUTOMATION:\n  \
 Passing explicit package names skips fzf; actions run without a confirmation prompt unless \
-FZPM_CONFIRM is set; --json writes a \
-single JSON result to stdout and human output to stderr. With FZPM_CONFIRM set, a \
+FZPM_CONFIRM=1; --json writes a \
+single JSON result to stdout and human output to stderr. With FZPM_CONFIRM=1, a \
 non-interactive session refuses to make changes unless --yes is given (exit code 2).",
     disable_help_subcommand = true
 )]

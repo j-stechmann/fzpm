@@ -1700,7 +1700,7 @@ fn confirm(app: &App, action: Action) -> Result<bool> {
     }
     if !std::io::stdin().is_terminal() {
         return Err(AppError::usage(format!(
-            "refusing to {} without confirmation in a non-interactive session (stdin is not a terminal); pass --yes, or unset FZPM_CONFIRM to skip the prompt",
+            "refusing to {} without confirmation in a non-interactive session (stdin is not a terminal); pass --yes, or unset FZPM_CONFIRM (or set it to 0) to skip the prompt",
             action.verb()
         )));
     }

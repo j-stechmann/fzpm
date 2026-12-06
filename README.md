@@ -224,7 +224,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    results (for example a slow AUR index) stream in while you type.
 3. Select one or more packages with `TAB`, confirm with `ENTER`.
 4. fzpm prints the selected packages with backend, version and source.
-5. By default it proceeds immediately. With `FZPM_CONFIRM` set, it asks
+5. By default it proceeds immediately. With `FZPM_CONFIRM=1`, it asks
    `Proceed with installation? [y/N]`.
 6. If proceeding, it authenticates with sudo **only if** a selected backend needs
    root, then runs each backend without asking again. When root is already
@@ -232,7 +232,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    do it itself (`pacman -Sy` then `-S --needed --noconfirm`, `apt-get update`,
    `dnf --refresh`, `flatpak` resolving against the remote). The
    package-manager output is shown live.
-7. When `FZPM_CONFIRM` is set and the prompt is declined, it prints
+7. When `FZPM_CONFIRM=1` and the prompt is declined, it prints
    `Installation declined. Nothing was installed.` and exits without touching
    the system.
 
@@ -246,7 +246,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    to `pacman -Qu`. When there is at least one update, the first entry, `ALL`,
    updates every backend (including a full `paru -Syu` when an AUR helper is
    available).
-3. Select updates (or `ALL`); with `FZPM_CONFIRM` set, confirm. The confirmation
+3. Select updates (or `ALL`); with `FZPM_CONFIRM=1`, confirm. The confirmation
    table uses the old/new versions and source already recorded from the
    manager's update query; fzpm does not run `pacman -Si` once per update.
 4. As with install, sudo is requested once after acceptance and every backend is
@@ -261,7 +261,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    statistic; if a backend failed, a required privileged metadata refresh was
    skipped or failed, or the empty snapshot is stale and `--no-refresh` was
    given, fzpm reports the incomplete cache and exits non-zero instead.
-6. When `FZPM_CONFIRM` is set, declining prints
+6. When `FZPM_CONFIRM=1`, declining prints
    `Update declined. Nothing was changed.`
 
 ### Remove
@@ -269,7 +269,7 @@ pins apt and passes `flatpak:amd64` as the package name.
 1. Launch `fzpm remove` (use `fzpm remove --no-autoremove` to remove only the
    selected packages).
 2. Installed packages from every backend are listed (pacman, flatpak, …).
-3. Select packages; with `FZPM_CONFIRM` set, confirm. By default fzpm also
+3. Select packages; with `FZPM_CONFIRM=1`, confirm. By default fzpm also
    removes dependencies that are no longer needed: pacman and the AUR helper
    use `-Rs`, apt uses `--auto-remove`, Flatpak runs `uninstall --unused` after
    the selected apps, and dnf follows its `clean_requirements_on_remove`
@@ -278,7 +278,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    apt uses `--no-auto-remove`, Flatpak skips the unused-runtime pass, and dnf
    is told to disable its dependency cleanup for the command.
 4. sudo is requested once if needed, then removals run non-interactively.
-5. When `FZPM_CONFIRM` is set, declining prints
+5. When `FZPM_CONFIRM=1`, declining prints
    `Removal declined. Nothing was removed.`
 
 Pressing `ESC` or `Ctrl+C` cancels the picker and prints the corresponding
@@ -594,7 +594,7 @@ Available rows may have an empty `version` because the cache stores the
 manager's package list, not a resolved candidate for every name; installed and
 update rows carry the version the manager reported.
 
-- With `FZPM_CONFIRM` set, a non-interactive session without `--yes` refuses
+- With `FZPM_CONFIRM=1`, a non-interactive session without `--yes` refuses
   to make changes and exits with code 2 instead of hanging on a prompt.
   Actions do not prompt by default.
 - `--json` writes exactly one JSON object (or array for `list`/`search`/
@@ -714,7 +714,7 @@ and the sudo prefix.
 | `FZPM_FZF_CMD` | fzf executable (default `fzf`; also used by tests) |
 | `FZPM_TERMINAL` | Terminal command line for `--terminal` desktop launches; takes precedence over `$TERMINAL` (the exec argument such as `-e` is appended when missing) |
 | `FZPM_NO_SUDO` | Set to `1` to disable sudo handling |
-| `FZPM_CONFIRM` | Set to `1` to ask for confirmation before install/update/remove (actions run without a prompt by default; `--yes` still skips it) |
+| `FZPM_CONFIRM` | Set to `1` to ask for confirmation before install/update/remove (`0` or unset runs without a prompt; `--yes` still skips it) |
 | `FZPM_SESSION_INDEX` | Internal: live session records used by the preview process |
 | `FZPM_PICKER_MODE` | Internal: which cache mode the picker is showing (used for previews) |
 | `FZPM_RELOAD_FILE` | Internal: snapshot path passed to fzf's `reload-sync` command |
@@ -875,10 +875,10 @@ Covered end to end:
   still run;
 - install executes `pacman -Sy` and then
   `pacman -S --needed --noconfirm -- <pkg>`;
-- accepting with `y` in a pty runs the install when `FZPM_CONFIRM` is set;
+- accepting with `y` in a pty runs the install when `FZPM_CONFIRM=1`;
 - declining with `n` in a pty prints the decline message and invokes nothing;
 - by default actions proceed without a confirmation prompt;
-- with `FZPM_CONFIRM` set, a non-interactive session without `--yes` exits with
+- with `FZPM_CONFIRM=1`, a non-interactive session without `--yes` exits with
   code 2;
 - remove executes `pacman -Rs --noconfirm -- <pkg>` by default and
   `pacman -R` with `--no-autoremove`; Flatpak schedules `uninstall --unused`
@@ -916,7 +916,7 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 
 - The interactive UI requires a terminal. Without one, pass package names
   (or use `list`/`search`/`cache` which are fully non-interactive). If
-  `FZPM_CONFIRM` is set, also pass `--yes`.
+  `FZPM_CONFIRM=1`, also pass `--yes`.
 - fzpm is not a dependency solver: it delegates to the package managers.
   Selecting a single pacman update runs `pacman -Sy` first so the selected
   version is installable, but that is still a partial upgrade and pacman's

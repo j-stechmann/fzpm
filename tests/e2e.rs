@@ -544,7 +544,7 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     }
 
     // A full upgrade does not need an update cache: the sysupgrade refreshes
-    // metadata itself. It still needs confirmation when FZPM_CONFIRM is set.
+    // metadata itself. It still needs confirmation when FZPM_CONFIRM=1.
     let all = env.run(&["--yes", "--no-refresh", "update", "--all"]);
     assert_success(&all);
     assert!(
@@ -1205,6 +1205,12 @@ fn non_interactive_update_and_remove_prompt_only_when_configured() {
         "{}",
         stdout(&update)
     );
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- foo"),
+        "the default update must run the package command:\n{}",
+        env.log_contents()
+    );
 
     env.clear_log();
     let remove = env.run(&["remove", "foo"]);
@@ -1213,6 +1219,11 @@ fn non_interactive_update_and_remove_prompt_only_when_configured() {
         !stdout(&remove).contains("Proceed with removal?"),
         "{}",
         stdout(&remove)
+    );
+    assert!(
+        env.log_contents().contains("pacman -Rs --noconfirm -- foo"),
+        "the default remove must run the package command:\n{}",
+        env.log_contents()
     );
 
     // FZPM_CONFIRM restores the refusal when there is no terminal to prompt on.
