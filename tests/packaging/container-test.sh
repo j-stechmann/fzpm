@@ -316,7 +316,10 @@ flatpak)
         https://flathub.org/repo/flathub.flatpakrepo
 
     say "-- installing the Freedesktop SDK and rust extension"
-    flatpak install --system -y flathub \
+    # --no-related skips the locale subruntimes and GL/NVIDIA drivers that the
+    # platform pulls in by default. The build and the --version/wrapper checks
+    # need none of them, and they are several gigabytes to download.
+    flatpak install --system -y --no-related flathub \
         org.freedesktop.Platform//25.08 \
         org.freedesktop.Sdk//25.08 \
         org.freedesktop.Sdk.Extension.golang//25.08 \
