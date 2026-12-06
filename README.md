@@ -267,8 +267,13 @@ pins apt and passes `flatpak:amd64` as the package name.
 4. sudo is requested once if needed, then removals run non-interactively.
 5. Declining prints `Removal declined. Nothing was removed.`
 
-Pressing `ESC` cancels the picker and prints the corresponding
-`... cancelled.` message.
+Pressing `ESC` or `Ctrl+C` cancels the picker and prints the corresponding
+`... cancelled.` message. Ctrl+C also stops in-flight refresh commands and
+removes the picker's temporary session and snapshot files before exiting 130.
+Ctrl+C is only handled while the picker is open or fzpm is waiting for the
+background refresh to stop; pressing it there cancels the pending action.
+After that wait, `Ctrl+C` returns to its normal terminal behavior, so a
+package-manager action keeps receiving it.
 
 ## How the picker works
 
@@ -316,7 +321,7 @@ Pressing `ESC` cancels the picker and prints the corresponding
   the installed picker and update view show a cached Flatpak ref summary, while
   the available view always runs `flatpak search`.
 
-Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC` cancel,
+Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC`/`Ctrl+C` cancel,
 `ALT-P` toggle the preview, `ALT-K`/`ALT-J` scroll the preview,
 `ALT-U`/`ALT-D` scroll the preview by half a page.
 
@@ -446,10 +451,15 @@ $XDG_CACHE_HOME/fzpm/v11/
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.
-- The background refresh is cancellable. When the picker is cancelled, or the
-  refresh misses `--refresh-timeout` after the user accepts, fzpm kills the
-  refresh's package-manager process groups before continuing. A metadata sync
-  never keeps downloading after the picker closes or runs alongside an update.
+- The background refresh is cancellable. When the picker is cancelled (including
+  with `Ctrl+C`), or the refresh misses `--refresh-timeout` after the user
+  accepts, fzpm kills the refresh's package-manager process groups before
+  continuing. A metadata sync never keeps downloading after the picker closes
+  or runs alongside an update. On Linux, cancellable refresh commands also ask
+  the kernel to `SIGKILL` them when their spawning parent thread dies, as a
+  backstop for a hard fzpm death. That backstop covers the command fzpm spawns
+  directly; if the helper forks rather than `exec`s, its grandchildren are not
+  covered (the normal cancellation path kills the whole process group).
 - If the fresh snapshot differs from what has already been streamed into fzf
   (entries disappeared), the writer replaces fzf's list with the snapshot using
   `--listen` + `reload-sync`. An unchanged list is not reloaded, so the query
