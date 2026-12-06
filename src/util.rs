@@ -309,6 +309,14 @@ pub fn run_capture_env<S: AsRef<OsStr>>(
         // As a backstop for a hard fzpm death, make Linux deliver SIGKILL to
         // the refresh command when its parent thread goes away. The graceful
         // picker cancellation path still kills the whole process group.
+        //
+        // `PR_SET_PDEATHSIG` is bound to the thread that calls `spawn`, not to
+        // the process: the child is killed when that specific thread exits.
+        // `run_capture_env` blocks in `wait_with_output` until the child is
+        // reaped, so the spawning thread cannot outlive it. Callers must keep
+        // that same wait-in-the-spawning-thread shape; a fire-and-forget
+        // spawn from a short-lived thread would kill the child while fzpm is
+        // still running.
         #[cfg(target_os = "linux")]
         {
             let parent = std::process::id() as libc::pid_t;

@@ -169,9 +169,11 @@ extern "C" fn handle_picker_sigint(_signal: libc::c_int) {
     // Only async-signal-safe operations are allowed here. The main thread
     // notices the flag after fzf exits and runs the normal cleanup path.
     PICKER_INTERRUPTED.store(true, Ordering::SeqCst);
-    // A terminal Ctrl+C already reaches fzf through the foreground process
-    // group. Forwarding the signal also covers a supervisor or wrapper that
-    // signals only this process.
+    // fzf normally consumes Ctrl+C as a key (it disables ISIG), so a plain
+    // terminal Ctrl+C makes fzf exit 130 without signalling fzpm. Forwarding
+    // here covers the remaining cases: a supervisor or wrapper that sends
+    // SIGINT only to fzpm, a process-group SIGINT, or a signal that lands
+    // while fzf has restored the terminal during shutdown.
     let pid = PICKER_FZF_PID.load(Ordering::SeqCst);
     if pid > 0 {
         // SAFETY: `kill` is async-signal-safe, and the pid is the fzf child
@@ -182,12 +184,15 @@ extern "C" fn handle_picker_sigint(_signal: libc::c_int) {
     }
 }
 
-/// Temporarily keeps Ctrl+C from killing `fzpm` while the picker is open.
+/// Temporarily keeps SIGINT from killing `fzpm` while the picker or its
+/// background refresh is active.
 ///
-/// A terminal Ctrl+C is delivered to the whole foreground process group, so
-/// both fzf and fzpm receive it. fzf exits 130, and this guard lets fzpm
-/// survive long enough to cancel the background refresh and remove the session
-/// file before exiting 130 as well.
+/// fzf disables ISIG, so a normal terminal Ctrl+C is read by fzf as a key and
+/// fzf exits 130 without signalling fzpm; that case already runs the normal
+/// `code == 130` cleanup. This guard additionally keeps fzpm alive when a
+/// SIGINT is delivered to the process group or directly to fzpm (a wrapper, a
+/// supervisor, or the signal landing while fzf restores the terminal), so the
+/// refresh is cancelled and the session file removed before exiting 130.
 #[cfg(unix)]
 struct SigintGuard {
     previous: libc::sigaction,
@@ -397,36 +402,36 @@ pub fn pick(
 
     let code = status.code().unwrap_or(130);
     let cancelled = interrupted || code == 130 || code == 1;
-    if !cancelled {
-        // The picker is over. Restore the terminal's normal SIGINT behavior
-        // before waiting for the refresh or starting a package-manager action.
-        drop(sigint);
-    }
 
-    // Re-check after restoring; a signal caught during the handoff must still
-    // cancel instead of falling through to the action. Once the handler is
-    // gone, later signals use whatever disposition was present before the
-    // picker.
+    // A signal caught around the handoff must still cancel instead of falling
+    // through to the action.
     if cancelled || SigintGuard::interrupted() {
         // The user cancelled: stop any package-manager commands the refresh
         // started. They must not keep downloading metadata after fzpm exits.
         cancel.cancel();
         let outcome = writer_if_done(&done, writer);
         cache::remove_session_file(&session_file_path);
-        // On the normal cancellation path `sigint` stays alive through the
-        // cleanup so another SIGINT cannot kill fzpm before the refresh and
-        // session cleanup finish. On the late-signal path the guard has already
-        // been restored, so a further signal uses the previous disposition.
+        // `sigint` stays alive through the cleanup so another SIGINT cannot
+        // kill fzpm before the refresh and session cleanup finish. It is
+        // restored when `pick` returns.
         return Ok(cancelled_outcome(outcome));
     }
 
-    // Give the refresh a moment to persist its cache before we continue. If
-    // it is still running after the timeout, cancel it and wait for the
-    // backend threads to notice. Starting an action while a metadata refresh
-    // is still downloading makes both operations crawl.
+    // Give the refresh a moment to persist its cache before we continue. Keep
+    // the SIGINT guard installed: a Ctrl+C here cancels the refresh and runs
+    // the same cleanup instead of killing fzpm with the session file and
+    // snapshot still on disk. Starting an action while a metadata refresh is
+    // still downloading makes both operations crawl.
     let outcome = await_writer(&done, writer, options.refresh_timeout.max(1), &cancel);
     let _ = refresh_handle;
     cache::remove_session_file(&session_file_path);
+    // The picker is over and the refresh has stopped. Restore the terminal's
+    // normal SIGINT behavior before returning to the caller (and before any
+    // package-manager action starts).
+    drop(sigint);
+    if SigintGuard::interrupted() {
+        return Ok(cancelled_outcome(Some(outcome)));
+    }
 
     if !status.success() {
         return Err(AppError::new(format!(
@@ -759,6 +764,13 @@ fn await_writer(
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(timeout_secs) {
         if done.load(Ordering::SeqCst) {
+            return writer.join().unwrap_or_default();
+        }
+        if SigintGuard::interrupted() {
+            // A Ctrl+C during the post-picker wait must stop the refresh and
+            // run the normal cleanup rather than kill fzpm and leave its
+            // session and snapshot files behind.
+            cancel.cancel();
             return writer.join().unwrap_or_default();
         }
         thread::sleep(Duration::from_millis(10));

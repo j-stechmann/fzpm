@@ -3057,6 +3057,15 @@ impl SpawnedPicker {
         self.pgid = Some(pgid);
     }
 
+    /// Type a real Ctrl+C on the pseudo-terminal. With ISIG enabled the
+    /// kernel's line discipline delivers SIGINT to the foreground process
+    /// group, which is what an interactive Ctrl+C does.
+    fn send_ctrl_c(&mut self) {
+        let stdin = self.stdin.as_mut().expect("picker stdin");
+        stdin.write_all(b"\x03").expect("type Ctrl+C");
+        stdin.flush().expect("flush Ctrl+C");
+    }
+
     fn wait_for_file(&mut self, path: &std::path::Path) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !path.exists() {
@@ -3224,17 +3233,15 @@ fn picker_sigint_cleans_up_refresh_and_session() {
     picker.wait_for_file(&files.session_copy);
     picker.wait_for_file(&files.slow_pid);
 
-    // SAFETY: `pgid` belongs to the fake picker session and was checked above
-    // not to be the test runner's process group.
-    let sent = unsafe { libc::kill(-pgid, libc::SIGINT) };
-    assert_eq!(
-        sent,
-        0,
-        "send SIGINT to the picker group: {}",
-        std::io::Error::last_os_error()
-    );
+    // Type Ctrl+C on the pseudo-terminal instead of calling `kill`, so the
+    // kernel's line discipline delivers SIGINT to the foreground process
+    // group the same way an interactive Ctrl+C does. The fake picker does not
+    // disable ISIG, so this exercises the signal path; real fzf consumes
+    // Ctrl+C as a key instead, and that exit-130 path is covered by the
+    // cancellation tests.
+    picker.send_ctrl_c();
 
-    let output = picker.finish("after SIGINT");
+    let output = picker.finish("after Ctrl+C");
     assert_eq!(
         output.status.code(),
         Some(130),
@@ -3268,6 +3275,105 @@ fn picker_sigint_cleans_up_refresh_and_session() {
         wait_for_pid_exit(slow_pid.trim()),
         "Ctrl+C left refresh child {} running",
         slow_pid.trim()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn picker_sigint_during_refresh_wait_cleans_up() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let slow_pid = env.dir.path().join("wait-paru.pid");
+    let slow = env.script(
+        "paru",
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+            slow_pid.display()
+        ),
+    );
+    // Prime with pacman only so the picker starts a cancellable AUR refresh.
+    let primed = env.run_with_env(
+        &["cache", "refresh", "--mode", "available", "--json"],
+        &[("FZPM_BACKENDS", "pacman")],
+    );
+    assert_success(&primed);
+
+    let session_copy = env.dir.path().join("wait-session.path");
+    let fzf_marker = env.dir.path().join("wait-fzf-exit");
+    // The picker exits immediately with a selection; it must not read the
+    // list to EOF, because the slow AUR refresh keeps that pipe open.
+    let fzf = fake_fzf(
+        &env,
+        "#!/bin/sh\nprintf '%s\\n' \"$FZPM_SESSION_INDEX\" > \"$FZPM_TEST_SESSION_COPY\"\nprintf 'foo\\tpacman:::foo\\n'\nprintf done > \"$FZPM_TEST_FZF_MARKER\"\nexit 0\n",
+    );
+
+    let exe = env!("CARGO_BIN_EXE_fzpm");
+    let mut command = Command::new("script");
+    command
+        .arg("-qec")
+        .arg(format!("{exe} install"))
+        .arg("/dev/null")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    env.apply_env(&mut command);
+    command
+        .env("FZPM_BACKENDS", "pacman,aur")
+        .env("FZPM_AUR_HELPER", slow.to_str().unwrap())
+        .env("FZPM_FZF_CMD", fzf.to_str().unwrap())
+        .env("FZPM_TEST_SESSION_COPY", session_copy.to_str().unwrap())
+        .env("FZPM_TEST_FZF_MARKER", fzf_marker.to_str().unwrap());
+    let mut child = command.spawn().expect("spawn script");
+    let stdin = child.stdin.take().expect("stdin");
+    let mut picker = SpawnedPicker::new(child, stdin);
+
+    picker.wait_for_file(&fzf_marker);
+    picker.wait_for_file(&slow_pid);
+    let session_path = fs::read_to_string(&session_copy).expect("session path");
+    let session_path = session_path.trim().to_string();
+    let fzpm_pid = session_owner_pid(&session_path);
+    picker.set_pgid(checked_pgid(fzpm_pid));
+
+    // Let fzpm leave the picker and enter the refresh wait before interrupting,
+    // so this covers the post-picker path rather than the cancel path.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // SAFETY: `fzpm_pid` is the live picker process from the session file.
+    let sent = unsafe { libc::kill(fzpm_pid, libc::SIGINT) };
+    assert_eq!(
+        sent,
+        0,
+        "send SIGINT during the refresh wait: {}",
+        std::io::Error::last_os_error()
+    );
+
+    let output = picker.finish("after SIGINT during the refresh wait");
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        !std::path::Path::new(&session_path).exists(),
+        "Ctrl+C during the refresh wait left the session file behind: {session_path}"
+    );
+    let slow_pid = fs::read_to_string(&slow_pid).expect("slow backend pid");
+    assert!(
+        wait_for_pid_exit(slow_pid.trim()),
+        "Ctrl+C during the refresh wait left refresh child {} running",
+        slow_pid.trim()
+    );
+    assert!(
+        !stdout(&output).contains("Installation complete"),
+        "Ctrl+C during the refresh wait still installed the package:\n{}",
+        stdout(&output)
     );
 }
 
