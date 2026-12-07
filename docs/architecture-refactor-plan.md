@@ -34,6 +34,8 @@ change at a time. It is a working plan, not a contract for users.
 | 4.3 | Fallible `RootLock` | done | `dab042a` |
 | 5.1 | Picker module split | done | `b5a4f5c` |
 | 6.1 | Split tests/e2e.rs | done | `3020dcf` |
+| 6.2 | Test scaffolding grouped by module | done | `3020dcf` |
+| 6.3 | Shared Podman matrix helpers | done | `d8201aa` |
 | 5.2 | Shared backend-stat builder | done | `0a294f2` |
 | 2.3 | Plan-label/name helpers | done | `2a1005f` |
 | 2.6 | Global + per-backend config | done | `16c70bc` |
