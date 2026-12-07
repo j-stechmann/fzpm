@@ -163,6 +163,18 @@ pub struct RefreshRequest {
     pub needs_root: bool,
 }
 
+impl RefreshRequest {
+    /// A metadata refresh that must run as root.
+    pub fn root(backend: BackendId, label: impl Into<String>, argv: Vec<String>) -> Self {
+        Self {
+            backend,
+            label: label.into(),
+            argv,
+            needs_root: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub backend: BackendId,
@@ -474,10 +486,13 @@ impl Manager {
     /// manager, then the AUR helper (which can resolve both repos and AUR),
     /// then flatpak.
     pub fn primary_backend(&self, name: &str) -> Option<BackendId> {
-        for id in [BackendId::Pacman, BackendId::Apt, BackendId::Dnf] {
-            if self.has(&id) {
-                return Some(id);
-            }
+        if let Some(id) = self
+            .backends
+            .iter()
+            .find(|backend| backend.id().is_native())
+            .map(|backend| backend.id())
+        {
+            return Some(id);
         }
         if self.has(&BackendId::Aur) {
             return Some(BackendId::Aur);
@@ -597,7 +612,10 @@ impl Manager {
         all: bool,
         remove_deps: bool,
     ) -> Result<Vec<Plan>> {
-        let aur_available = self.has(&BackendId::Aur);
+        let sysupgrade_covered = self
+            .backends
+            .iter()
+            .any(|backend| backend.id().covers_sysupgrade());
         let mut plans = Vec::new();
         for backend in &self.backends {
             let id = backend.id();
@@ -610,7 +628,7 @@ impl Manager {
                 // `ALL` means a full upgrade. A paru/yay sysupgrade already
                 // covers official repository packages, so skip the redundant
                 // pacman -Syu when the AUR helper is available.
-                if id == BackendId::Pacman && aur_available {
+                if id == BackendId::Pacman && sysupgrade_covered {
                     continue;
                 }
             } else if subset.is_empty() {

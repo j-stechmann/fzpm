@@ -131,6 +131,17 @@ impl BackendId {
         !matches!(self, BackendId::Custom(_))
     }
 
+    /// A native repository manager (pacman, apt or dnf).
+    pub fn is_native(&self) -> bool {
+        matches!(self, BackendId::Pacman | BackendId::Apt | BackendId::Dnf)
+    }
+
+    /// Whether a full upgrade through this backend also upgrades the native
+    /// repositories (an AUR helper runs the equivalent of a sysupgrade).
+    pub fn covers_sysupgrade(&self) -> bool {
+        matches!(self, BackendId::Aur)
+    }
+
     /// Order used when several backends provide a package with the same name.
     pub fn priority(&self) -> u8 {
         match self {

@@ -763,12 +763,11 @@ impl Backend for Pacman {
         if command_exists(&self.cfg.checkupdates_cmd) {
             return None;
         }
-        Some(RefreshRequest {
-            backend: BackendId::Pacman,
-            label: format!("{} — refresh package databases", self.cfg.pacman_cmd),
-            argv: vec![self.cfg.pacman_cmd.clone(), "-Sy".into()],
-            needs_root: true,
-        })
+        Some(RefreshRequest::root(
+            BackendId::Pacman,
+            format!("{} — refresh package databases", self.cfg.pacman_cmd),
+            vec![self.cfg.pacman_cmd.clone(), "-Sy".into()],
+        ))
     }
 
     fn metadata_note(&self, mode: Mode) -> Option<String> {

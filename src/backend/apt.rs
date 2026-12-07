@@ -386,12 +386,11 @@ impl Backend for Apt {
         if !matches!(mode, Mode::Available | Mode::Updates) {
             return None;
         }
-        Some(super::RefreshRequest {
-            backend: BackendId::Apt,
-            label: "apt — refresh package metadata".to_string(),
-            argv: vec![self.cfg.apt_get.clone(), "update".into()],
-            needs_root: true,
-        })
+        Some(super::RefreshRequest::root(
+            BackendId::Apt,
+            "apt — refresh package metadata",
+            vec![self.cfg.apt_get.clone(), "update".into()],
+        ))
     }
 }
 

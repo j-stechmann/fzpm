@@ -360,16 +360,15 @@ impl Backend for Dnf {
         if !matches!(mode, Mode::Available | Mode::Updates) {
             return None;
         }
-        Some(super::RefreshRequest {
-            backend: BackendId::Dnf,
-            label: "dnf — refresh package metadata".to_string(),
-            argv: vec![
+        Some(super::RefreshRequest::root(
+            BackendId::Dnf,
+            "dnf — refresh package metadata",
+            vec![
                 self.cfg.dnf_cmd.clone(),
                 "makecache".into(),
                 "--refresh".into(),
             ],
-            needs_root: true,
-        })
+        ))
     }
 }
 
