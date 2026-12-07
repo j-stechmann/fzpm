@@ -43,7 +43,10 @@ impl Aur {
         pacman::installed_versions(&self.cfg.pacman_db)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let installed = self.installed();
         let (output, names_only) = match super::run_text(&self.helper, &["-Sl", "aur"]) {
             Ok(output) => {
@@ -85,11 +88,14 @@ impl Aur {
     // AUR helper builds normal pacman packages), so they are listed by the
     // pacman backend. Listing them again here would make the remove picker try
     // to remove the same package twice.
-    fn list_installed(&self, _sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        _sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         Ok(0)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let installed = self.installed();
         let owned: Vec<String> = vec!["-Qua".to_string()];
         let raw = run_capture_env(
@@ -220,16 +226,16 @@ impl Backend for Aur {
         crate::util::command_exists(&self.helper)
     }
 
-    fn list(
-        &self,
-        mode: Mode,
-        sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
-        }
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_available(sink)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_installed(sink)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_updates(sink)
     }
 
     fn metadata_note(&self, mode: Mode) -> Option<String> {

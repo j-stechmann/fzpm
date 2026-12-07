@@ -215,9 +215,21 @@ impl Plan {
 pub trait Backend: Send + Sync {
     fn id(&self) -> BackendId;
     fn is_available(&self) -> bool;
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String>;
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String>;
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String>;
     /// Stream every package relevant to `mode` through `sink`.
-    fn list(&self, mode: Mode, sink: &mut dyn FnMut(Package))
-    -> std::result::Result<usize, String>;
+    fn list(
+        &self,
+        mode: Mode,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
+        match mode {
+            Mode::Available => self.list_available(sink),
+            Mode::Installed => self.list_installed(sink),
+            Mode::Updates => self.list_updates(sink),
+        }
+    }
     /// Build the commands for `action`.
     ///
     /// `remove_deps` asks removal plans to also clean up dependencies that are

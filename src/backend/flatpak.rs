@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Action, Backend, Config, Plan};
-use crate::cache::Mode;
 use crate::model::{BackendId, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, Package, Status};
 use crate::util::count_label;
 
@@ -211,7 +210,10 @@ impl Flatpak {
         Ok(by_app)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let installed = self.installed_by_app()?;
 
         // The app ID is Flatpak's package identity. One cache row per app;
@@ -239,7 +241,10 @@ impl Flatpak {
         Ok(count)
     }
 
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let apps = self.installed_apps()?;
         let count = apps.len();
         for app in apps {
@@ -266,7 +271,7 @@ impl Flatpak {
         Ok(count)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let installed = self.installed_by_app()?;
         let mut packages = Vec::new();
         for (application, references) in self.refs_by_app(true)? {
@@ -678,16 +683,16 @@ impl Backend for Flatpak {
         crate::util::command_exists(&self.cfg.flatpak_cmd)
     }
 
-    fn list(
-        &self,
-        mode: Mode,
-        sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
-        }
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_available(sink)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_installed(sink)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_updates(sink)
     }
 
     fn plans(

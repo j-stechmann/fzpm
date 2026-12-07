@@ -81,7 +81,10 @@ impl Apt {
         Ok(parse_candidates(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let files = self.lists();
         let token = crate::cancel::current();
 
@@ -172,7 +175,10 @@ impl Apt {
         Ok(count)
     }
 
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let stanzas = read_stanzas(&self.cfg.dpkg_status)?;
         let mut packages = Vec::new();
         for stanza in stanzas {
@@ -217,7 +223,7 @@ impl Apt {
         Ok(count)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let output = run_capture_env(
             &self.cfg.apt_list,
             &[
@@ -265,16 +271,16 @@ impl Backend for Apt {
         self.cfg.dpkg_status.exists() && crate::util::command_exists(&self.cfg.apt_get)
     }
 
-    fn list(
-        &self,
-        mode: Mode,
-        sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
-        }
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_available(sink)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_installed(sink)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_updates(sink)
     }
 
     fn plans(

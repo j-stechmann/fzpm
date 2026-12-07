@@ -440,7 +440,10 @@ impl Pacman {
         (entries, errors)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         // `pacman -Slq` gives pacman's package names (repeated per repository).
         // The package identity is the name; cache one row per name. Repository
         // resolution is left to pacman and is shown on demand with -Sp.
@@ -497,7 +500,10 @@ impl Pacman {
         Ok(count)
     }
 
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let packages = self.installed_packages()?;
         let count = packages.len();
         for pkg in packages {
@@ -506,7 +512,7 @@ impl Pacman {
         Ok(count)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         // `pacman -Qu` is pacman's authoritative update answer. We do not
         // compare repository versions ourselves. When checkupdates synced a
         // scratch database, ask pacman against that database instead.
@@ -590,16 +596,16 @@ impl Backend for Pacman {
             && crate::util::command_exists(&self.cfg.pacman_cmd)
     }
 
-    fn list(
-        &self,
-        mode: Mode,
-        sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
-        }
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_available(sink)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_installed(sink)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_updates(sink)
     }
 
     fn plans(

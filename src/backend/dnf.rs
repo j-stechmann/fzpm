@@ -41,7 +41,10 @@ impl Dnf {
         crate::cancel::with_token(token.unwrap_or_default(), f)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let format = "%{name}\t%{evr}\t%{summary}\t%{repoid}\t%{size}\t%{installsize}\t%{url}\t%{license}\t%{arch}\n";
         // dnf decides the candidate with --latest-limit=1. We store exactly
         // what it reports; there is no local version comparison.
@@ -83,7 +86,10 @@ impl Dnf {
         Ok(count)
     }
 
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let output = super::run_text(
             &self.cfg.dnf_cmd,
             &[
@@ -102,7 +108,7 @@ impl Dnf {
         Ok(count)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         // `check-update` is dnf's authoritative upgrade answer (exit 100
         // means "updates available"). The installed-version query is
         // independent and cache-only, so run it alongside.
@@ -252,16 +258,16 @@ impl Backend for Dnf {
         crate::util::command_exists(&self.cfg.dnf_cmd)
     }
 
-    fn list(
-        &self,
-        mode: Mode,
-        sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
-        }
+    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_available(sink)
+    }
+
+    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_installed(sink)
+    }
+
+    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+        self.collect_updates(sink)
     }
 
     fn plans(
