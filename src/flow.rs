@@ -213,7 +213,7 @@ pub(super) fn warn_unavailable_backends(app: &App) {
 fn cache_is_usable(app: &App, mode: Mode) -> bool {
     // One locked snapshot read keeps the coherence verdict, index and backend
     // statistics from different writers from being combined.
-    let state = cache::snapshot_state(mode);
+    let state = cache::Snapshot::read(mode, cache::Validation::Index);
     let visible_empty = !state
         .index
         .iter()
@@ -547,11 +547,13 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             },
         };
     };
-    let meta = snapshot.meta;
+    let generation = snapshot.generation.clone();
+    let meta = snapshot
+        .meta
+        .expect("a coherent update snapshot has metadata");
     // A generation mismatch always hides the rows, but a snapshot with no
     // rows in the selected view has nothing to hide, so it does not warn.
-    let generation_stale =
-        meta.generation != snapshot.generation || snapshot.generation != cache::generation();
+    let generation_stale = meta.generation != generation || generation != cache::generation();
     let cached = snapshot.packages;
     let stale = generation_stale && cached.iter().any(|pkg| app.manager.allows(&pkg.backend));
     let ids = app.manager.ids();

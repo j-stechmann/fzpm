@@ -553,68 +553,66 @@ pub fn generation_is_stale(mode: Mode) -> bool {
 /// snapshot with records from another. Such a cache must be rebuilt instead of
 /// being trusted as a complete (or genuinely empty) answer.
 pub fn is_coherent(mode: Mode) -> bool {
-    let _lock = ModeLock::acquire(mode, false);
-    is_coherent_unlocked(mode)
+    Snapshot::read(mode, Validation::Index).coherent
 }
 
-/// One locked read of the mutable snapshot state.
-///
-/// Callers that need the coherence verdict, the generation check and the
-/// backend statistics must use this instead of combining separate reads: a
-/// writer can otherwise change the files between those reads.
-pub struct SnapshotState {
+/// How deeply a snapshot read validates the cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Validation {
+    /// Validate the index digest, counts and shard manifest without parsing
+    /// every record.
+    Index,
+    /// Also parse records and validate record hashes and key equality.
+    Records,
+}
+
+/// One locked read of a mode's cache.
+pub struct Snapshot {
     pub has_data: bool,
     pub coherent: bool,
     pub generation_stale: bool,
     pub meta: Option<CacheMeta>,
     pub index: Vec<IndexEntry>,
+    /// Records for [`Validation::Records`]; empty for [`Validation::Index`].
+    pub packages: Vec<Package>,
+    /// Generation token observed while reading.
+    pub generation: String,
 }
 
-pub struct SnapshotReport {
-    pub has_data: bool,
-    pub coherent: bool,
-    pub generation_stale: bool,
-    pub meta: Option<CacheMeta>,
-}
-
-/// Deep single-lock read used by `cache info`: also validates record hashes.
-pub fn snapshot_report(mode: Mode) -> SnapshotReport {
-    let _lock = ModeLock::acquire(mode, false);
-    let meta = load_meta(mode);
-    let coherent = meta
-        .as_ref()
-        .is_some_and(|meta| deep_snapshot(mode, meta).is_some());
-    let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref());
-    SnapshotReport {
-        has_data,
-        coherent,
-        generation_stale,
-        meta,
+impl Snapshot {
+    /// Read the snapshot under one shared lock, reporting partial data and a
+    /// coherence verdict even when the cache is missing or corrupt.
+    pub fn read(mode: Mode, validation: Validation) -> Self {
+        let _lock = ModeLock::acquire(mode, false);
+        let meta = load_meta(mode);
+        let index = load_index_unlocked(mode);
+        let (packages, coherent) = match (&meta, validation) {
+            (Some(meta), Validation::Index) => (Vec::new(), meta_is_coherent(mode, meta, &index)),
+            (Some(meta), Validation::Records) => {
+                let (packages, shards_valid) =
+                    load_packages_with_manifest(mode, Some(&meta.shards));
+                let coherent = shards_valid && parts_are_coherent(mode, meta, &index, &packages);
+                (packages, coherent)
+            }
+            (None, _) => (Vec::new(), false),
+        };
+        let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref());
+        Self {
+            has_data,
+            coherent,
+            generation_stale,
+            meta,
+            index,
+            packages,
+            generation: generation(),
+        }
     }
-}
 
-pub fn snapshot_state(mode: Mode) -> SnapshotState {
-    let _lock = ModeLock::acquire(mode, false);
-    let meta = load_meta(mode);
-    let index = load_index_unlocked(mode);
-    let coherent = meta
-        .as_ref()
-        .is_some_and(|meta| meta_is_coherent(mode, meta, &index));
-    let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref());
-    SnapshotState {
-        has_data,
-        coherent,
-        generation_stale,
-        meta,
-        index,
+    /// Read the snapshot and require it to be coherent with metadata present.
+    pub fn load(mode: Mode, validation: Validation) -> Option<Self> {
+        let snapshot = Self::read(mode, validation);
+        (snapshot.coherent && snapshot.meta.is_some()).then_some(snapshot)
     }
-}
-
-fn is_coherent_unlocked(mode: Mode) -> bool {
-    let Some(meta) = load_meta(mode) else {
-        return false;
-    };
-    meta_is_coherent(mode, &meta, &load_index_unlocked(mode))
 }
 
 fn meta_is_coherent(mode: Mode, meta: &CacheMeta, index: &[IndexEntry]) -> bool {
@@ -706,45 +704,17 @@ fn snapshot_flags(mode: Mode, meta: Option<&CacheMeta>) -> (bool, bool) {
     (has_data, generation_stale)
 }
 
-/// Deep-validate the index and records against `meta` under the caller's lock.
-fn deep_snapshot(mode: Mode, meta: &CacheMeta) -> Option<(Vec<IndexEntry>, Vec<Package>)> {
-    let index = load_index_unlocked(mode);
-    let (packages, shards_valid) = load_packages_with_manifest(mode, Some(&meta.shards));
-    if shards_valid && parts_are_coherent(mode, meta, &index, &packages) {
-        Some((index, packages))
-    } else {
-        None
-    }
-}
-
 /// Index-only validated read for picker startup. It checks the index digest,
 /// count and shard manifest without parsing every record; per-shard lookup
 /// validation protects previews and name resolution.
 pub fn load_index_coherent(mode: Mode) -> Option<Vec<IndexEntry>> {
-    let _lock = ModeLock::acquire(mode, false);
-    let meta = load_meta(mode)?;
-    let index = load_index_unlocked(mode);
-    meta_is_coherent(mode, &meta, &index).then_some(index)
-}
-
-/// A validated snapshot read under one shared lock.
-pub struct CoherentSnapshot {
-    pub meta: CacheMeta,
-    pub index: Vec<IndexEntry>,
-    pub packages: Vec<Package>,
+    Snapshot::load(mode, Validation::Index).map(|snapshot| snapshot.index)
 }
 
 /// Read and validate the index and records together. Returns `None` for a
 /// missing, partial, corrupt or concurrently changing snapshot.
-pub fn load_coherent(mode: Mode) -> Option<CoherentSnapshot> {
-    let _lock = ModeLock::acquire(mode, false);
-    let meta = load_meta(mode)?;
-    let (index, packages) = deep_snapshot(mode, &meta)?;
-    Some(CoherentSnapshot {
-        meta,
-        index,
-        packages,
-    })
+pub fn load_coherent(mode: Mode) -> Option<Snapshot> {
+    Snapshot::load(mode, Validation::Records)
 }
 
 fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
@@ -783,11 +753,9 @@ fn shard_manifest_matches(mode: Mode, shards: &[ShardInfo]) -> bool {
 /// freshness rule; the planner itself only uses rows from the backends it
 /// handles.
 pub(crate) fn cached_updates() -> Vec<Package> {
-    let mut packages = load_coherent(Mode::Updates)
+    load_update_snapshot()
         .map(|snapshot| snapshot.packages)
-        .unwrap_or_default();
-    packages.sort_by(|a, b| a.name.cmp(&b.name));
-    packages
+        .unwrap_or_default()
 }
 
 /// Merge a fresh snapshot with rows the refresh did not rebuild.
@@ -1295,26 +1263,12 @@ fn load_packages_with_manifest(mode: Mode, manifest: Option<&[ShardInfo]>) -> (V
     (packages, valid)
 }
 
-/// One coherent read of the update snapshot for the full-upgrade table.
-pub struct UpdateSnapshot {
-    pub meta: CacheMeta,
-    pub packages: Vec<Package>,
-    pub generation: String,
-}
-
 /// Read the update metadata, generation token and records under one shared
 /// lock so the table and its warnings describe the same snapshot.
-pub fn load_update_snapshot() -> Option<UpdateSnapshot> {
-    let _lock = ModeLock::acquire(Mode::Updates, false);
-    let meta = load_meta(Mode::Updates)?;
-    let (_, mut packages) = deep_snapshot(Mode::Updates, &meta)?;
-    let generation = generation();
-    packages.sort_by(|a, b| a.name.cmp(&b.name));
-    Some(UpdateSnapshot {
-        meta,
-        packages,
-        generation,
-    })
+pub fn load_update_snapshot() -> Option<Snapshot> {
+    let mut snapshot = Snapshot::load(Mode::Updates, Validation::Records)?;
+    snapshot.packages.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(snapshot)
 }
 
 /// Look up a single record, preferring the live session index (entries that

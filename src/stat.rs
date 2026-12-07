@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use crate::cache::{CacheMeta, SnapshotReport, SnapshotState};
+use crate::cache::{CacheMeta, Snapshot};
 use crate::model::{BackendId, BackendStat};
 
 /// Inputs for one backend statistic after a refresh.
@@ -104,21 +104,12 @@ impl<'a> CacheHealth<'a> {
         Self::new(true, true, false, Some(meta))
     }
 
-    pub fn from_state(state: &'a SnapshotState) -> Self {
+    pub fn from_snapshot(snapshot: &'a Snapshot) -> Self {
         Self::new(
-            state.has_data,
-            state.coherent,
-            state.generation_stale,
-            state.meta.as_ref(),
-        )
-    }
-
-    pub fn from_report(report: &'a SnapshotReport) -> Self {
-        Self::new(
-            report.has_data,
-            report.coherent,
-            report.generation_stale,
-            report.meta.as_ref(),
+            snapshot.has_data,
+            snapshot.coherent,
+            snapshot.generation_stale,
+            snapshot.meta.as_ref(),
         )
     }
 

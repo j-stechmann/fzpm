@@ -119,7 +119,7 @@ pub fn cache_info(app: &App) -> Result<i32> {
     let no_view_backend = view_filtered && view_ids.is_empty();
     let mut infos = Vec::new();
     for mode in Mode::all() {
-        let report = cache::snapshot_report(mode);
+        let report = cache::Snapshot::read(mode, cache::Validation::Records);
         let meta = report.meta.as_ref();
         let mut backends = meta.map(|meta| meta.backends.clone()).unwrap_or_default();
         if view_filtered {
@@ -149,8 +149,8 @@ pub fn cache_info(app: &App) -> Result<i32> {
             },
             stale: no_view_backend
                 || (report.has_data && !report.coherent)
-                || crate::stat::CacheHealth::from_report(&report).is_stale_for(&view_ids),
-            metadata_stale: crate::stat::CacheHealth::from_report(&report)
+                || crate::stat::CacheHealth::from_snapshot(&report).is_stale_for(&view_ids),
+            metadata_stale: crate::stat::CacheHealth::from_snapshot(&report)
                 .any_metadata_stale(&view_ids),
             coherent: report.coherent,
             missing: !report.has_data || view_empty,
