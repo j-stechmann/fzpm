@@ -870,319 +870,9 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     }
 
     for request in unresolved {
-        // Presence matching is deliberately looser than resolution: an apt
-        // arch-qualified request can be recognized by its cached base row, but
-        // that row must never be used as the plan. Falling through runs the
-        // normal ownership/installed-evidence checks and then passes the
-        // requested name to the manager, so a base row cannot hide a disabled
-        // backend or corrupt the package identity.
-        // The lookup index is filtered to enabled backends. If the name still
-        // exists in the pre-refresh index and has no allowed owner, it belongs
-        // only to a disabled or unavailable backend: do not silently hand it
-        // to a different manager as a pass-through. Use the index keys directly
-        // because the refresh may already have overwritten the records that
-        // `best_match` would look up.
-        // A pinned request (`pacman:foo`) deliberately targets its backend and
-        // must not be rejected because another backend also knows the name.
-        let mut allowed_owner: Option<BackendId> = None;
-        let mut available_only = false;
-        let mut available_allowed = false;
-        if request.backend.is_none() {
-            // Installed/update evidence is authoritative; only fall back to
-            // available rows when it contains no owner at all. This prevents an
-            // available AUR row from overriding a disabled pacman owner.
-            let primary = scan_owners(
-                app,
-                evidence
-                    .full
-                    .iter()
-                    .map(|(mode, entry)| (entry, *mode, false)),
-                &request.name,
-            )?;
-            let scan = if primary.allowed.is_none()
-                && primary.disabled.is_none()
-                && primary.unavailable.is_none()
-            {
-                scan_owners(
-                    app,
-                    evidence
-                        .available
-                        .iter()
-                        .map(|entry| (entry, Mode::Available, true)),
-                    &request.name,
-                )?
-            } else {
-                primary
-            };
-            allowed_owner = scan.allowed;
-            available_only = scan.available_only;
-            available_allowed = scan.available_allowed;
-            if allowed_owner.is_none() && !(scan.available_only && scan.available_allowed) {
-                if let Some(id) = scan.disabled {
-                    return Err(AppError::usage(format!(
-                        "'{}' is provided by the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
-                        request.name,
-                        id.label(),
-                        id.as_str()
-                    )));
-                }
-                if let Some(id) = scan.unavailable {
-                    return Err(AppError::usage(format!(
-                        "'{}' belongs to the {} backend, which is enabled but not available on this system",
-                        request.name,
-                        id.label()
-                    )));
-                }
-            }
+        if let Some(pkg) = resolve_unresolved(app, action, mode, &request, &evidence)? {
+            resolved.push(pkg);
         }
-        if let Some(backend) = request.backend.as_ref() {
-            // A pinned request still uses cached rows for version/source and
-            // installed state. Verify every matching record before falling
-            // through to a synthetic pass-through.
-            for (evidence_mode, entry) in &evidence.full {
-                if !entry_matches_presence(entry, &request.name) {
-                    continue;
-                }
-                if crate::key::backend(&entry.key).as_ref() != Some(backend) {
-                    continue;
-                }
-                if cache::lookup_in_mode(*evidence_mode, &entry.key).is_none() {
-                    return Err(AppError::usage(format!(
-                        "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
-                        evidence_mode.name(),
-                        entry.key
-                    )));
-                }
-            }
-            for entry in &evidence.available {
-                if !entry_matches_presence(entry, &request.name) {
-                    continue;
-                }
-                if crate::key::backend(&entry.key).as_ref() != Some(backend) {
-                    continue;
-                }
-                if cache::lookup_in_mode(Mode::Available, &entry.key).is_none() {
-                    return Err(AppError::usage(format!(
-                        "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
-                        entry.key
-                    )));
-                }
-            }
-        }
-        if action != Action::Install
-            && let Some(backend) = request.backend.as_ref()
-        {
-            let mut available_match = false;
-            let mut installed_evidence = false;
-            for entry in &evidence.available {
-                if !entry_matches_presence(entry, &request.name) {
-                    continue;
-                }
-                let Some(id) = crate::key::backend(&entry.key) else {
-                    continue;
-                };
-                if &id != backend {
-                    continue;
-                }
-                let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
-                    return Err(AppError::usage(format!(
-                        "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
-                        entry.key
-                    )));
-                };
-                available_match = true;
-                if pkg.is_installed() && !cache::generation_is_stale(Mode::Available) {
-                    installed_evidence = true;
-                }
-            }
-            if available_match {
-                for (mode, entry) in &evidence.full {
-                    if *mode == Mode::Available || !entry_matches_presence(entry, &request.name) {
-                        continue;
-                    }
-                    let Some(id) = crate::key::backend(&entry.key) else {
-                        continue;
-                    };
-                    if &id != backend {
-                        continue;
-                    }
-                    let Some(pkg) = cache::lookup_in_mode(*mode, &entry.key) else {
-                        return Err(AppError::usage(format!(
-                            "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
-                            mode.name(),
-                            entry.key
-                        )));
-                    };
-                    if pkg.is_installed() && !cache::generation_is_stale(*mode) {
-                        installed_evidence = true;
-                    }
-                }
-            }
-            if available_match && !installed_evidence {
-                if !installed_evidence_ready(app) {
-                    return Err(installed_evidence_error(&request.name));
-                }
-                let operation = if action == Action::Update {
-                    "update"
-                } else {
-                    "remove"
-                };
-                return Err(AppError::usage(format!(
-                    "'{}' is available but not installed; nothing to {operation}",
-                    request.name
-                )));
-            }
-        }
-        if action == Action::Update {
-            let installed_index: Vec<cache::IndexEntry> =
-                cache::load_current_index(Mode::Installed)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|entry| app.manager.allows_key(&entry.key))
-                    .collect();
-            if let Some(pkg) = best_match(
-                Mode::Installed,
-                &installed_index,
-                &request.name,
-                request.backend.clone(),
-            )? {
-                // Flatpak needs the installed row for its scope/ref. For other
-                // managers there is no cached update, so do not present an
-                // installed version as an update target.
-                if pkg.backend == BackendId::Flatpak {
-                    let authoritative = cache::load_current_index(Mode::Updates).is_some()
-                        && !app.manager.is_stale(Mode::Updates)
-                        && !app.manager.metadata_is_stale(Mode::Updates);
-                    if !authoritative {
-                        resolved.push(pkg);
-                    }
-                } else if cache::load_current_index(Mode::Updates).is_none()
-                    || app.manager.is_stale(Mode::Updates)
-                    || app.manager.metadata_is_stale(Mode::Updates)
-                {
-                    return Err(AppError::usage(format!(
-                        "refusing to update '{}': the update cache is stale; run `fzpm cache refresh --mode updates` first",
-                        request.name
-                    )));
-                }
-                // A current empty update cache means the package is already up
-                // to date; leave it out of the plan.
-                continue;
-            }
-        }
-        let invalid_modes = ownership_evidence_invalid();
-        if allowed_owner.is_none() && request.backend.is_none() && !invalid_modes.is_empty() {
-            let names = invalid_modes
-                .iter()
-                .map(Mode::name)
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(AppError::usage(format!(
-                "the {} cache is incomplete and cannot identify the owner of '{}'; run `fzpm cache refresh` first",
-                names, request.name
-            )));
-        }
-        if allowed_owner.is_none()
-            && available_only
-            && available_allowed
-            && action != Action::Install
-        {
-            if !installed_evidence_ready(app) {
-                return Err(installed_evidence_error(&request.name));
-            }
-            let operation = if action == Action::Update {
-                "update"
-            } else {
-                "remove"
-            };
-            return Err(AppError::usage(format!(
-                "'{}' is available but not installed; nothing to {operation}",
-                request.name
-            )));
-        }
-        if action != Action::Install
-            && !installed_evidence_ready(app)
-            && flatpak_ref_parts(&request.name).is_none()
-        {
-            return Err(installed_evidence_error(&request.name));
-        }
-        if action != Action::Install
-            && request.backend.is_none()
-            && installed_evidence_ready(app)
-            && flatpak_ref_parts(&request.name).is_none()
-        {
-            let installed_has = cache::load_current_index(Mode::Installed).is_some_and(|index| {
-                index
-                    .iter()
-                    .any(|entry| entry_matches_presence(entry, &request.name))
-            });
-            let updates_has = action == Action::Update
-                && cache::load_current_index(Mode::Updates).is_some_and(|index| {
-                    index
-                        .iter()
-                        .any(|entry| entry_matches_presence(entry, &request.name))
-                });
-            if !installed_has && !updates_has {
-                let operation = if action == Action::Update {
-                    "update"
-                } else {
-                    "remove"
-                };
-                return Err(AppError::usage(format!(
-                    "'{}' is not installed; nothing to {operation}",
-                    request.name
-                )));
-            }
-        }
-        if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {
-            if !app.manager.config.allows(&BackendId::Flatpak) {
-                return Err(AppError::usage(format!(
-                    "'{}' is a Flatpak ref, but the flatpak backend is disabled by --backend/FZPM_BACKENDS; remove the filter or include flatpak",
-                    request.name
-                )));
-            }
-            if !app.manager.has(&BackendId::Flatpak) {
-                return Err(AppError::usage(format!(
-                    "'{}' is a Flatpak ref, but the flatpak backend is enabled and not available on this system",
-                    request.name
-                )));
-            }
-            return Err(flatpak_ref_error(action, &request.name, mode));
-        }
-        let explicit_aur = matches!(request.backend, Some(BackendId::Aur));
-        let backend = match request.backend {
-            Some(id) => id,
-            None => match allowed_owner {
-                Some(id) => id,
-                None => app.manager.primary_backend(&request.name).ok_or_else(|| {
-                    AppError::new(format!("no backend available to handle '{}'", request.name))
-                })?,
-            },
-        };
-        if backend == BackendId::Flatpak && flatpak_ref_parts(&request.name).is_some() {
-            return Err(flatpak_ref_error(action, &request.name, mode));
-        }
-        if backend == BackendId::Flatpak && action != Action::Install {
-            return Err(AppError::usage(format!(
-                "flatpak package '{}' is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
-                request.name,
-                mode.name()
-            )));
-        }
-        app.out.warn(format!(
-            "'{}' is not in the {} cache; passing it directly to {}",
-            request.name,
-            mode.name(),
-            backend
-        ));
-        let mut pkg = crate::backend::synthetic_package(backend, &request.name, action);
-        if explicit_aur {
-            // An explicit `aur:name` must force makepkg even when the AUR
-            // entry is shadowed by a repository package.
-            pkg.repo = "aur".to_string();
-            pkg.key = crate::key::make(&BackendId::Aur, "aur", "", &request.name);
-        }
-        resolved.push(pkg);
     }
 
     resolved.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.key.cmp(&b.key)));
@@ -1708,6 +1398,327 @@ fn execute_plan(app: &App, plan: &Plan) -> Result<JsonCommand> {
         success,
         exit_code,
     ))
+}
+
+/// Resolve one explicit name that was not found in the visible index.
+///
+/// Returns `None` when the request is a no-op (for example an update that
+/// is already current).
+fn resolve_unresolved(
+    app: &App,
+    action: Action,
+    mode: Mode,
+    request: &RequestedName,
+    evidence: &EvidenceIndex,
+) -> Result<Option<Package>> {
+    // Presence matching is deliberately looser than resolution: an apt
+    // arch-qualified request can be recognized by its cached base row, but
+    // that row must never be used as the plan. Falling through runs the
+    // normal ownership/installed-evidence checks and then passes the
+    // requested name to the manager, so a base row cannot hide a disabled
+    // backend or corrupt the package identity.
+    // The lookup index is filtered to enabled backends. If the name still
+    // exists in the pre-refresh index and has no allowed owner, it belongs
+    // only to a disabled or unavailable backend: do not silently hand it
+    // to a different manager as a pass-through. Use the index keys directly
+    // because the refresh may already have overwritten the records that
+    // `best_match` would look up.
+    // A pinned request (`pacman:foo`) deliberately targets its backend and
+    // must not be rejected because another backend also knows the name.
+    let mut allowed_owner: Option<BackendId> = None;
+    let mut available_only = false;
+    let mut available_allowed = false;
+    if request.backend.is_none() {
+        // Installed/update evidence is authoritative; only fall back to
+        // available rows when it contains no owner at all. This prevents an
+        // available AUR row from overriding a disabled pacman owner.
+        let primary = scan_owners(
+            app,
+            evidence
+                .full
+                .iter()
+                .map(|(mode, entry)| (entry, *mode, false)),
+            &request.name,
+        )?;
+        let scan = if primary.allowed.is_none()
+            && primary.disabled.is_none()
+            && primary.unavailable.is_none()
+        {
+            scan_owners(
+                app,
+                evidence
+                    .available
+                    .iter()
+                    .map(|entry| (entry, Mode::Available, true)),
+                &request.name,
+            )?
+        } else {
+            primary
+        };
+        allowed_owner = scan.allowed;
+        available_only = scan.available_only;
+        available_allowed = scan.available_allowed;
+        if allowed_owner.is_none() && !(scan.available_only && scan.available_allowed) {
+            if let Some(id) = scan.disabled {
+                return Err(AppError::usage(format!(
+                    "'{}' is provided by the disabled {} backend; remove the filter or include {} in --backend/FZPM_BACKENDS",
+                    request.name,
+                    id.label(),
+                    id.as_str()
+                )));
+            }
+            if let Some(id) = scan.unavailable {
+                return Err(AppError::usage(format!(
+                    "'{}' belongs to the {} backend, which is enabled but not available on this system",
+                    request.name,
+                    id.label()
+                )));
+            }
+        }
+    }
+    if let Some(backend) = request.backend.as_ref() {
+        // A pinned request still uses cached rows for version/source and
+        // installed state. Verify every matching record before falling
+        // through to a synthetic pass-through.
+        for (evidence_mode, entry) in &evidence.full {
+            if !entry_matches_presence(entry, &request.name) {
+                continue;
+            }
+            if crate::key::backend(&entry.key).as_ref() != Some(backend) {
+                continue;
+            }
+            if cache::lookup_in_mode(*evidence_mode, &entry.key).is_none() {
+                return Err(AppError::usage(format!(
+                    "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                    evidence_mode.name(),
+                    entry.key
+                )));
+            }
+        }
+        for entry in &evidence.available {
+            if !entry_matches_presence(entry, &request.name) {
+                continue;
+            }
+            if crate::key::backend(&entry.key).as_ref() != Some(backend) {
+                continue;
+            }
+            if cache::lookup_in_mode(Mode::Available, &entry.key).is_none() {
+                return Err(AppError::usage(format!(
+                    "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                    entry.key
+                )));
+            }
+        }
+    }
+    if action != Action::Install
+        && let Some(backend) = request.backend.as_ref()
+    {
+        let mut available_match = false;
+        let mut installed_evidence = false;
+        for entry in &evidence.available {
+            if !entry_matches_presence(entry, &request.name) {
+                continue;
+            }
+            let Some(id) = crate::key::backend(&entry.key) else {
+                continue;
+            };
+            if &id != backend {
+                continue;
+            }
+            let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
+                return Err(AppError::usage(format!(
+                    "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                    entry.key
+                )));
+            };
+            available_match = true;
+            if pkg.is_installed() && !cache::generation_is_stale(Mode::Available) {
+                installed_evidence = true;
+            }
+        }
+        if available_match {
+            for (mode, entry) in &evidence.full {
+                if *mode == Mode::Available || !entry_matches_presence(entry, &request.name) {
+                    continue;
+                }
+                let Some(id) = crate::key::backend(&entry.key) else {
+                    continue;
+                };
+                if &id != backend {
+                    continue;
+                }
+                let Some(pkg) = cache::lookup_in_mode(*mode, &entry.key) else {
+                    return Err(AppError::usage(format!(
+                        "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
+                        mode.name(),
+                        entry.key
+                    )));
+                };
+                if pkg.is_installed() && !cache::generation_is_stale(*mode) {
+                    installed_evidence = true;
+                }
+            }
+        }
+        if available_match && !installed_evidence {
+            if !installed_evidence_ready(app) {
+                return Err(installed_evidence_error(&request.name));
+            }
+            let operation = if action == Action::Update {
+                "update"
+            } else {
+                "remove"
+            };
+            return Err(AppError::usage(format!(
+                "'{}' is available but not installed; nothing to {operation}",
+                request.name
+            )));
+        }
+    }
+    if action == Action::Update {
+        let installed_index: Vec<cache::IndexEntry> = cache::load_current_index(Mode::Installed)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| app.manager.allows_key(&entry.key))
+            .collect();
+        if let Some(pkg) = best_match(
+            Mode::Installed,
+            &installed_index,
+            &request.name,
+            request.backend.clone(),
+        )? {
+            // Flatpak needs the installed row for its scope/ref. For other
+            // managers there is no cached update, so do not present an
+            // installed version as an update target.
+            if pkg.backend == BackendId::Flatpak {
+                let authoritative = cache::load_current_index(Mode::Updates).is_some()
+                    && !app.manager.is_stale(Mode::Updates)
+                    && !app.manager.metadata_is_stale(Mode::Updates);
+                if !authoritative {
+                    return Ok(Some(pkg));
+                }
+            } else if cache::load_current_index(Mode::Updates).is_none()
+                || app.manager.is_stale(Mode::Updates)
+                || app.manager.metadata_is_stale(Mode::Updates)
+            {
+                return Err(AppError::usage(format!(
+                    "refusing to update '{}': the update cache is stale; run `fzpm cache refresh --mode updates` first",
+                    request.name
+                )));
+            }
+            // A current empty update cache means the package is already up
+            // to date; leave it out of the plan.
+            return Ok(None);
+        }
+    }
+    let invalid_modes = ownership_evidence_invalid();
+    if allowed_owner.is_none() && request.backend.is_none() && !invalid_modes.is_empty() {
+        let names = invalid_modes
+            .iter()
+            .map(Mode::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppError::usage(format!(
+            "the {} cache is incomplete and cannot identify the owner of '{}'; run `fzpm cache refresh` first",
+            names, request.name
+        )));
+    }
+    if allowed_owner.is_none() && available_only && available_allowed && action != Action::Install {
+        if !installed_evidence_ready(app) {
+            return Err(installed_evidence_error(&request.name));
+        }
+        let operation = if action == Action::Update {
+            "update"
+        } else {
+            "remove"
+        };
+        return Err(AppError::usage(format!(
+            "'{}' is available but not installed; nothing to {operation}",
+            request.name
+        )));
+    }
+    if action != Action::Install
+        && !installed_evidence_ready(app)
+        && flatpak_ref_parts(&request.name).is_none()
+    {
+        return Err(installed_evidence_error(&request.name));
+    }
+    if action != Action::Install
+        && request.backend.is_none()
+        && installed_evidence_ready(app)
+        && flatpak_ref_parts(&request.name).is_none()
+    {
+        let installed_has = cache::load_current_index(Mode::Installed).is_some_and(|index| {
+            index
+                .iter()
+                .any(|entry| entry_matches_presence(entry, &request.name))
+        });
+        let updates_has = action == Action::Update
+            && cache::load_current_index(Mode::Updates).is_some_and(|index| {
+                index
+                    .iter()
+                    .any(|entry| entry_matches_presence(entry, &request.name))
+            });
+        if !installed_has && !updates_has {
+            let operation = if action == Action::Update {
+                "update"
+            } else {
+                "remove"
+            };
+            return Err(AppError::usage(format!(
+                "'{}' is not installed; nothing to {operation}",
+                request.name
+            )));
+        }
+    }
+    if request.backend.is_none() && flatpak_ref_parts(&request.name).is_some() {
+        if !app.manager.config.allows(&BackendId::Flatpak) {
+            return Err(AppError::usage(format!(
+                "'{}' is a Flatpak ref, but the flatpak backend is disabled by --backend/FZPM_BACKENDS; remove the filter or include flatpak",
+                request.name
+            )));
+        }
+        if !app.manager.has(&BackendId::Flatpak) {
+            return Err(AppError::usage(format!(
+                "'{}' is a Flatpak ref, but the flatpak backend is enabled and not available on this system",
+                request.name
+            )));
+        }
+        return Err(flatpak_ref_error(action, &request.name, mode));
+    }
+    let explicit_aur = matches!(&request.backend, Some(BackendId::Aur));
+    let backend = match &request.backend {
+        Some(id) => id.clone(),
+        None => match allowed_owner {
+            Some(id) => id,
+            None => app.manager.primary_backend(&request.name).ok_or_else(|| {
+                AppError::new(format!("no backend available to handle '{}'", request.name))
+            })?,
+        },
+    };
+    if backend == BackendId::Flatpak && flatpak_ref_parts(&request.name).is_some() {
+        return Err(flatpak_ref_error(action, &request.name, mode));
+    }
+    if backend == BackendId::Flatpak && action != Action::Install {
+        return Err(AppError::usage(format!(
+            "flatpak package '{}' is not in the {} cache; refresh the cache or select it in the picker so the installation scope is known",
+            request.name,
+            mode.name()
+        )));
+    }
+    app.out.warn(format!(
+        "'{}' is not in the {} cache; passing it directly to {}",
+        request.name,
+        mode.name(),
+        backend
+    ));
+    let mut pkg = crate::backend::synthetic_package(backend, &request.name, action);
+    if explicit_aur {
+        // An explicit `aur:name` must force makepkg even when the AUR
+        // entry is shadowed by a repository package.
+        pkg.repo = "aur".to_string();
+        pkg.key = crate::key::make(&BackendId::Aur, "aur", "", &request.name);
+    }
+    Ok(Some(pkg))
 }
 
 #[cfg(test)]
