@@ -30,6 +30,7 @@ change at a time. It is a working plan, not a contract for users.
 | 2.4 | Capabilities and refresh requests | done | `4b6ac8c` |
 | 2.5 | Preview/details into backends | done | `4007590` |
 | 3.1 | Evidence index + resolve helper | done | `6d0c108`, `1699db0` |
+| 3.1b | Split `resolve_unresolved` | done | `e5b090e` |
 | 3.3 | Split flow/commands | done | `f281214` |
 | 4.1a | Cache clear/session modules | done | `c0e4b11` |
 | 4.1b | `Snapshot` + full cache split | done | `be6cdbf`, `c1de1db` |
