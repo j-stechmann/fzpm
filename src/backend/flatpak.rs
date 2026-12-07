@@ -714,26 +714,23 @@ fn installed_flatpak_text(pkg: &Package) -> String {
 }
 
 impl Flatpak {
-    fn collect_plans(
+    /// Group the selected rows by installation scope. A full upgrade always
+    /// asks flatpak which installations exist; deriving scopes from cached
+    /// rows would make the plan depend on refresh timing and could skip a
+    /// scope that has new metadata or only runtimes.
+    fn group_targets(
         &self,
         action: Action,
         packages: &[Package],
         all: bool,
-        remove_deps: bool,
-    ) -> std::result::Result<Vec<Plan>, String> {
-        let cmd = self.cfg.flatpak_cmd.clone();
-        // Group by installation scope. A full upgrade always asks flatpak
-        // which installations exist: deriving the scopes from whatever rows
-        // happened to be cached makes the plan depend on refresh timing and
-        // can skip a scope that has new metadata or only runtimes. Enumeration
-        // failures are propagated instead of silently narrowing the plan.
+    ) -> std::result::Result<BTreeMap<String, Vec<String>>, String> {
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if action == Action::Update && all {
             for scope in self.installed_scopes()? {
                 groups.entry(scope).or_default();
             }
         } else if packages.is_empty() {
-            return Ok(Vec::new());
+            return Ok(groups);
         } else {
             for pkg in packages {
                 let scope = if action == Action::Install {
@@ -747,143 +744,138 @@ impl Flatpak {
                     .push(flatpak_target(pkg, action));
             }
         }
+        Ok(groups)
+    }
 
-        let mut plans = Vec::new();
-        let mut cleanup_plans = Vec::new();
-        for (scope, mut names) in groups {
-            names.sort();
-            names.dedup();
-            let installation = installation_id(&scope);
-            let scope_flag = if installation.is_empty() {
-                // An available row does not identify an installation. Let
-                // Flatpak choose its configured default rather than inventing
-                // a system scope.
-                String::new()
-            } else if installation == "user" {
-                "--user".to_string()
-            } else if installation == "system" {
-                "--system".to_string()
-            } else {
-                // `--installation=NAME` takes the installation id, not the
-                // `system (<id>)` display string from `flatpak list`.
-                format!("--installation={installation}")
-            };
-            let scope_label = if scope.is_empty() {
-                "default installation".to_string()
-            } else {
-                scope.clone()
-            };
-            let (label, argv) = match action {
-                Action::Install => {
-                    // Preserve origins where known; flatpak accepts a remote
-                    // only when it is followed by refs.
-                    let origins: HashSet<&str> = packages
-                        .iter()
-                        .filter(|pkg| pkg.scope == scope && !pkg.scope.is_empty())
-                        .map(|pkg| pkg.repo.as_str())
-                        .collect();
-                    let mut argv = vec![
-                        cmd.clone(),
-                        "install".into(),
-                        "-y".into(),
-                        "--noninteractive".into(),
-                        scope_flag.clone(),
-                    ];
-                    if origins.len() == 1
-                        && let Some(origin) = origins.iter().next()
-                        && !origin.is_empty()
-                    {
-                        argv.push((*origin).to_string());
-                    }
-                    argv.extend(names.clone());
-                    (
-                        format!(
-                            "{} ({scope_label})",
-                            super::plan_label("flatpak", "install", names.len(), "app", "apps")
-                        ),
-                        argv,
-                    )
+    fn build_plan(
+        &self,
+        action: Action,
+        all: bool,
+        scope: &str,
+        names: &[String],
+        packages: &[Package],
+    ) -> Plan {
+        let cmd = self.cfg.flatpak_cmd.clone();
+        let scope_flag = scope_flag(scope);
+        let scope_label = scope_label(scope);
+        let (label, argv) = match action {
+            Action::Install => {
+                // Preserve origins where known; flatpak accepts a remote only
+                // when it is followed by refs.
+                let origins: HashSet<&str> = packages
+                    .iter()
+                    .filter(|pkg| pkg.scope.as_str() == scope && !pkg.scope.is_empty())
+                    .map(|pkg| pkg.repo.as_str())
+                    .collect();
+                let mut argv = vec![
+                    cmd.clone(),
+                    "install".into(),
+                    "-y".into(),
+                    "--noninteractive".into(),
+                    scope_flag.clone(),
+                ];
+                if origins.len() == 1
+                    && let Some(origin) = origins.iter().next()
+                    && !origin.is_empty()
+                {
+                    argv.push((*origin).to_string());
                 }
-                Action::Update if all => (
-                    format!("flatpak — update all applications and runtimes ({scope_label})"),
-                    vec![
-                        cmd.clone(),
-                        "update".into(),
-                        "-y".into(),
-                        "--noninteractive".into(),
-                        scope_flag.clone(),
-                    ],
-                ),
-                Action::Update => {
-                    let mut argv = vec![
-                        cmd.clone(),
-                        "update".into(),
-                        "-y".into(),
-                        "--noninteractive".into(),
-                        scope_flag.clone(),
-                    ];
-                    argv.extend(names.clone());
-                    (
-                        format!(
-                            "{} ({scope_label})",
-                            super::plan_label("flatpak", "update", names.len(), "app", "apps")
-                        ),
-                        argv,
-                    )
-                }
-                Action::Remove => {
-                    let mut argv = vec![
-                        cmd.clone(),
-                        "uninstall".into(),
-                        "-y".into(),
-                        "--noninteractive".into(),
-                        scope_flag.clone(),
-                    ];
-                    argv.extend(names.clone());
-                    (
-                        format!(
-                            "{} ({scope_label})",
-                            super::plan_label("flatpak", "remove", names.len(), "app", "apps")
-                        ),
-                        argv,
-                    )
-                }
-            };
-            let mut argv = argv;
-            argv.retain(|arg| !arg.is_empty());
-            let mut plan = Plan::new(BackendId::Flatpak, label, argv);
-            // Flatpak only has one user installation; every known non-user
-            // scope, including a named non-default installation, is
-            // system-wide. An unknown install scope is left to Flatpak.
-            let needs_root = !scope.is_empty() && scope != "user";
-            if needs_root {
-                plan = plan.requiring_root();
+                argv.extend(names.iter().cloned());
+                (
+                    format!(
+                        "{} ({scope_label})",
+                        super::plan_label("flatpak", "install", names.len(), "app", "apps")
+                    ),
+                    argv,
+                )
             }
-            plans.push(plan);
-            if action == Action::Remove && remove_deps {
-                // Removing an application can leave runtimes with no other
-                // users in that installation. Cleanup is a separate flatpak
-                // invocation because `uninstall --unused` accepts no app refs.
-                // Defer cleanup until every selected removal has run: a cleanup
-                // failure must not leave another selected application installed.
+            Action::Update if all => (
+                format!("flatpak — update all applications and runtimes ({scope_label})"),
+                vec![
+                    cmd.clone(),
+                    "update".into(),
+                    "-y".into(),
+                    "--noninteractive".into(),
+                    scope_flag.clone(),
+                ],
+            ),
+            Action::Update => {
+                let mut argv = vec![
+                    cmd.clone(),
+                    "update".into(),
+                    "-y".into(),
+                    "--noninteractive".into(),
+                    scope_flag.clone(),
+                ];
+                argv.extend(names.iter().cloned());
+                (
+                    format!(
+                        "{} ({scope_label})",
+                        super::plan_label("flatpak", "update", names.len(), "app", "apps")
+                    ),
+                    argv,
+                )
+            }
+            Action::Remove => {
                 let mut argv = vec![
                     cmd.clone(),
                     "uninstall".into(),
                     "-y".into(),
                     "--noninteractive".into(),
                     scope_flag.clone(),
-                    "--unused".into(),
                 ];
-                argv.retain(|arg| !arg.is_empty());
-                let mut cleanup = Plan::new(
-                    BackendId::Flatpak,
-                    format!("flatpak — remove unused runtimes ({scope_label})"),
+                argv.extend(names.iter().cloned());
+                (
+                    format!(
+                        "{} ({scope_label})",
+                        super::plan_label("flatpak", "remove", names.len(), "app", "apps")
+                    ),
                     argv,
-                );
-                if needs_root {
-                    cleanup = cleanup.requiring_root();
-                }
-                cleanup_plans.push(cleanup);
+                )
+            }
+        };
+        finish_plan(Plan::new(BackendId::Flatpak, label, argv), scope)
+    }
+
+    /// Deferred runtime cleanup after all selected removals have run.
+    fn cleanup_plan(&self, scope: &str, needs_root: bool) -> Plan {
+        let mut argv = vec![
+            self.cfg.flatpak_cmd.clone(),
+            "uninstall".into(),
+            "-y".into(),
+            "--noninteractive".into(),
+            scope_flag(scope),
+            "--unused".into(),
+        ];
+        argv.retain(|arg| !arg.is_empty());
+        let mut plan = Plan::new(
+            BackendId::Flatpak,
+            format!("flatpak — remove unused runtimes ({})", scope_label(scope)),
+            argv,
+        );
+        if needs_root {
+            plan = plan.requiring_root();
+        }
+        plan
+    }
+
+    fn collect_plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, String> {
+        let groups = self.group_targets(action, packages, all)?;
+        let mut plans = Vec::new();
+        let mut cleanup_plans = Vec::new();
+        for (scope, mut names) in groups {
+            names.sort();
+            names.dedup();
+            let needs_root = needs_root(&scope);
+            plans.push(self.build_plan(action, all, &scope, &names, packages));
+            if action == Action::Remove && remove_deps {
+                cleanup_plans.push(self.cleanup_plan(&scope, needs_root));
             }
         }
         plans.extend(cleanup_plans);
@@ -891,6 +883,45 @@ impl Flatpak {
     }
 }
 
+/// The flag that selects one Flatpak installation, or empty for the default.
+fn scope_flag(scope: &str) -> String {
+    let installation = installation_id(scope);
+    if installation.is_empty() {
+        // An available row does not identify an installation. Let Flatpak
+        // choose its configured default rather than inventing a system scope.
+        String::new()
+    } else if installation == "user" {
+        "--user".to_string()
+    } else if installation == "system" {
+        "--system".to_string()
+    } else {
+        // `--installation=NAME` takes the installation id, not the
+        // `system (<id>)` display string from `flatpak list`.
+        format!("--installation={installation}")
+    }
+}
+
+fn scope_label(scope: &str) -> String {
+    if scope.is_empty() {
+        "default installation".to_string()
+    } else {
+        scope.to_string()
+    }
+}
+
+/// Flatpak only has one user installation; every known non-user scope,
+/// including a named non-default installation, is system-wide.
+fn needs_root(scope: &str) -> bool {
+    !scope.is_empty() && scope != "user"
+}
+
+fn finish_plan(mut plan: Plan, scope: &str) -> Plan {
+    plan.argv.retain(|arg| !arg.is_empty());
+    if needs_root(scope) {
+        plan = plan.requiring_root();
+    }
+    plan
+}
 impl Backend for Flatpak {
     fn id(&self) -> BackendId {
         BackendId::Flatpak
