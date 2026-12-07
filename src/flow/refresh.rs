@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use crate::backend::RefreshRequest;
+use crate::backend::{RefreshRequest, RefreshResult};
 use crate::cache::{self, Mode};
 use crate::error::{AppError, Result};
 use crate::model::BackendId;
@@ -30,11 +30,7 @@ pub(super) struct RefreshSummary {
 ///
 /// `policy` decides whether root-requiring metadata refreshes may prompt for
 /// sudo (`Explicit`) or must be skipped with an explanation (`Automatic`).
-pub(super) fn refresh_and_cache(
-    app: &App,
-    mode: Mode,
-    policy: RefreshPolicy,
-) -> Result<RefreshSummary> {
+fn ensure_refresh_allowed(app: &App) -> Result<()> {
     if app.manager.ids().is_empty() {
         return Err(AppError::new(
             "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
@@ -45,43 +41,38 @@ pub(super) fn refresh_and_cache(
             "a cache refresh cannot run under --dry-run; remove --dry-run to rebuild the cache",
         ));
     }
+    Ok(())
+}
+
+fn acquire_refresh_lock() -> Result<cache::RootLock> {
     // Hold the root shared lock for the whole refresh so `cache clear` cannot
     // delete the version directory between the backend queries and the write.
-    let _root_lock = crate::cache::RootLock::acquire(false).map_err(|err| {
+    cache::RootLock::acquire(false).map_err(|err| {
         AppError::new(format!(
             "could not acquire the fzpm cache lock: {err}; check permissions and retry"
         ))
-    })?;
-    // Reap crash-left markers before capturing the token, so this refresh is
-    // not immediately stale relative to the generation bump from reaping.
-    cache::reap_dead_action_markers();
-    // Record the generation this refresh observed. If an action that started a command
-    // bumps it while the refresh is in flight, the snapshot is stored as
-    // stale instead of hiding the change.
-    let generation = cache::generation();
-    let generation_stale = cache::generation_is_stale(mode);
-    let started = Instant::now();
-    app.out.info(format!(
-        "Building {} cache from {}…",
-        mode.name(),
-        app.manager.labels().join(", ")
-    ));
+    })
+}
 
-    let requests = if app.opts.no_refresh {
+fn root_refresh_requests(app: &App, mode: Mode) -> Vec<RefreshRequest> {
+    if app.opts.no_refresh {
         Vec::new()
     } else {
         app.manager.root_refreshes(mode)
-    };
+    }
+}
+
+fn refresh_roots(app: &App, policy: RefreshPolicy, requests: &[RefreshRequest]) -> HashSet<String> {
     let mut root_refreshed = HashSet::new();
     match policy {
-        RefreshPolicy::Explicit => run_root_refreshes(app, &requests, &mut root_refreshed),
+        RefreshPolicy::Explicit => run_root_refreshes(app, requests, &mut root_refreshed),
         RefreshPolicy::Automatic => {
             let remedy = if app.config.global.no_sudo {
                 "FZPM_NO_SUDO is set; unset it or refresh that metadata as root"
             } else {
                 "run `fzpm cache refresh` to update it"
             };
-            for request in &requests {
+            for request in requests {
                 app.out.warn(format!(
                     "{} metadata was not refreshed (requires sudo); {remedy}",
                     request.backend.label()
@@ -89,12 +80,16 @@ pub(super) fn refresh_and_cache(
             }
         }
     }
+    root_refreshed
+}
 
-    let mut result = app.manager.refresh_blocking(mode);
-    annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
-    for error in &result.errors {
-        app.out.warn(crate::util::one_line(error));
-    }
+fn persist_refresh(
+    app: &App,
+    mode: Mode,
+    result: RefreshResult,
+    generation: &str,
+    generation_stale: bool,
+) -> Result<(usize, usize)> {
     let failed: HashSet<String> = result
         .stats
         .iter()
@@ -115,9 +110,9 @@ pub(super) fn refresh_and_cache(
         .filter(|pkg| fresh_backends.contains(pkg.backend.as_str()))
         .count();
     // Match the picker writer: keep rows from a failed backend unless the
-    // whole snapshot predates an action that started a command. A view that is merely
-    // incomplete because another backend was preserved is not a generation
-    // change and must not erase this backend's rows.
+    // whole snapshot predates an action that started a command. A view that is
+    // merely incomplete because another backend was preserved is not a
+    // generation change and must not erase this backend's rows.
     let keep_failed = !failed.is_empty() && !(generation_stale && mode == Mode::Updates);
     // Failed backends keep their error and unvisited backends get a preserved
     // statistic, so neither is fresh for a view that includes it. The
@@ -130,9 +125,13 @@ pub(super) fn refresh_and_cache(
         keep_failed,
         |pkg| !app.manager.allows(&pkg.backend),
         &result.stats,
-        &generation,
+        generation,
     )?
     .total;
+    Ok((fresh, total))
+}
+
+fn log_refresh_summary(app: &App, mode: Mode, fresh: usize, total: usize, started: Instant) {
     let total_ms = started.elapsed().as_millis() as u64;
     let preserved = total.saturating_sub(fresh);
     if preserved == 0 {
@@ -151,6 +150,40 @@ pub(super) fn refresh_and_cache(
             crate::util::count_label(preserved, "row", "rows")
         ));
     }
+}
+
+pub(super) fn refresh_and_cache(
+    app: &App,
+    mode: Mode,
+    policy: RefreshPolicy,
+) -> Result<RefreshSummary> {
+    ensure_refresh_allowed(app)?;
+    let _root_lock = acquire_refresh_lock()?;
+    // Reap crash-left markers before capturing the token, so this refresh is
+    // not immediately stale relative to the generation bump from reaping.
+    cache::reap_dead_action_markers();
+    // Record the generation this refresh observed: an action that bumps it
+    // while the refresh is in flight makes this snapshot stale.
+    let generation = cache::generation();
+    let generation_stale = cache::generation_is_stale(mode);
+    let started = Instant::now();
+    app.out.info(format!(
+        "Building {} cache from {}…",
+        mode.name(),
+        app.manager.labels().join(", ")
+    ));
+
+    let requests = root_refresh_requests(app, mode);
+    let root_refreshed = refresh_roots(app, policy, &requests);
+
+    let mut result = app.manager.refresh_blocking(mode);
+    annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
+    for error in &result.errors {
+        app.out.warn(crate::util::one_line(error));
+    }
+
+    let (fresh, total) = persist_refresh(app, mode, result, &generation, generation_stale)?;
+    log_refresh_summary(app, mode, fresh, total, started);
     Ok(RefreshSummary { fresh, total })
 }
 
