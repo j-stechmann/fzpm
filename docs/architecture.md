@@ -97,14 +97,14 @@ still sorted by `BackendId::priority`.
 
 ## Picker lifecycle
 
-`picker::pick` coordinates:
+`picker::pick` holds the outer root lock and delegates to `PickerRun`:
 
-1. `ReloadController` for the optional fzf `--listen` socket.
-2. `PickerSession` for snapshot/session file cleanup.
-3. `sigint::SigintGuard` for Ctrl+C handling across the handoff.
-4. `FzfProcess` for spawning, stdin/stdout and reaping fzf.
-5. `RefreshWriter` for streaming refreshed rows, preview session records,
-   cache persistence and the authoritative reload.
+- `PickerRun::start` sets up `ReloadController`, `SigintGuard`,
+  `PickerSession`, the session file and `FzfProcess`, and handles a Ctrl+C
+  that arrives before the picker starts.
+- `PickerRun::finish` starts the refresh and `RefreshWriter`, reads fzf's
+  selection, handles cancellation/timeout, removes the temporary files and
+  builds the final `PickOutcome`.
 
 Cancellation kills the refresh process group, removes the session/snapshot
 files, and restores the previous SIGINT disposition before any package action

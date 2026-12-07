@@ -36,6 +36,7 @@ change at a time. It is a working plan, not a contract for users.
 | 4.1b | `Snapshot` + full cache split | done | `be6cdbf`, `c1de1db` |
 | 4.3 | Fallible `RootLock` | done | `dab042a` |
 | 5.1 | Picker module split | done | `b5a4f5c` |
+| 5.1b | `PickerRun` start/finish split | done | pending commit |
 | 6.1 | Split tests/e2e.rs | done | `3020dcf` |
 | 6.2 | Test scaffolding grouped by module | done | `3020dcf` |
 | 6.3 | Shared Podman matrix helpers | done | `d8201aa` |
