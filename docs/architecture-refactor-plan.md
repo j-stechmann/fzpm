@@ -34,6 +34,7 @@ change at a time. It is a working plan, not a contract for users.
 | 2.3 | Plan-label/name helpers | done | `2a1005f` |
 | 2.6 | Global + per-backend config | done | `16c70bc` |
 | 2.7 | Static backend registry; no Custom | done | `595d332` |
+| 3.2 | ActionRunner + Selection/RemovalMode | done | `6894393` |
 | 2+ | Remaining backend/flow/cache/picker waves | pending | — |
 
 Every completed item passed `cargo fmt --check`, `cargo clippy --locked
