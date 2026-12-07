@@ -44,6 +44,7 @@ change at a time. It is a working plan, not a contract for users.
 | 5.1 | Picker module split | done | `b5a4f5c` |
 | 5.1b | `PickerRun` start/finish split | done | `9015d42` |
 | 5.1c | Split `write_refresh_stream` | done | `bbea456` |
+| 5.1d | Split `PickerRun::finish` | done | `cdd5e5e` |
 | 6.1 | Split tests/e2e.rs | done | `3020dcf` |
 | 6.2 | Test scaffolding grouped by module | done | `3020dcf` |
 | 6.3 | Shared Podman matrix helpers | done | `d8201aa` |
