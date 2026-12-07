@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::cache::{self, Mode};
 use crate::error::{AppError, Result};
 use crate::flow::{App, warn_unavailable_backends};
-use crate::model::BackendStat;
+use crate::model::{BackendId, BackendStat};
 use crate::util::{count_label, format_timestamp, one_line, truncate};
 
 use super::super::RefreshPolicy;
@@ -111,6 +111,109 @@ struct ModeInfo {
     backends: Vec<BackendStat>,
 }
 
+fn mode_info(
+    mode: Mode,
+    view_filtered: bool,
+    view_ids: &[BackendId],
+    no_view_backend: bool,
+) -> ModeInfo {
+    let report = cache::Snapshot::read(mode, cache::Validation::Records);
+    let meta = report.meta.as_ref();
+    let mut backends = meta.map(|meta| meta.backends.clone()).unwrap_or_default();
+    if view_filtered {
+        backends.retain(|stat| view_ids.iter().any(|id| id.as_str() == stat.backend));
+    }
+    backends.sort_by(|a, b| a.backend.cmp(&b.backend));
+    let view_empty = view_filtered && meta.is_some() && backends.is_empty();
+    let count = if view_filtered {
+        backends.iter().map(|stat| stat.count).sum()
+    } else {
+        meta.map(|meta| meta.count).unwrap_or(0)
+    };
+    let updated_at = if view_empty {
+        None
+    } else {
+        meta.map(|meta| meta.updated_at)
+    };
+    let health = crate::stat::CacheHealth::from_snapshot(&report);
+    ModeInfo {
+        mode: mode.name().to_string(),
+        count,
+        updated_at,
+        updated: updated_at.map(format_timestamp),
+        age_seconds: if view_empty {
+            None
+        } else {
+            updated_at.map(cache::meta_age_seconds)
+        },
+        stale: no_view_backend
+            || (report.has_data && !report.coherent)
+            || health.is_stale_for(view_ids),
+        metadata_stale: health.any_metadata_stale(view_ids),
+        coherent: report.coherent,
+        missing: !report.has_data || view_empty,
+        backends,
+    }
+}
+
+fn mode_line(info: &ModeInfo) -> String {
+    let age = match info.age_seconds {
+        Some(seconds) => format!("{seconds}s ago"),
+        None => "never".to_string(),
+    };
+    let marker = if info.missing {
+        "  [missing]"
+    } else if !info.coherent {
+        "  [incoherent]"
+    } else if info.stale {
+        "  [stale]"
+    } else if info.metadata_stale {
+        "  [stale metadata]"
+    } else {
+        ""
+    };
+    format!(
+        "  {:<10} {:>15}   updated {:<24} ({}){}",
+        info.mode,
+        count_label(info.count, "package", "packages"),
+        info.updated.as_deref().unwrap_or("-"),
+        age,
+        marker
+    )
+}
+
+fn backend_line(backend: &BackendStat) -> String {
+    let status = match &backend.error {
+        Some(err) if backend.count > 0 => format!(
+            "{} (cached), error: {}",
+            count_label(backend.count, "package", "packages"),
+            truncate(&one_line(err), 80)
+        ),
+        Some(err) => format!("error: {}", truncate(&one_line(err), 80)),
+        None => count_label(backend.count, "package", "packages"),
+    };
+    let note = backend
+        .note
+        .as_ref()
+        .map(|note| format!(" — {}", one_line(note)))
+        .unwrap_or_default();
+    format!(
+        "      {:<10} {} ({} ms){}",
+        backend.backend, status, backend.duration_ms, note
+    )
+}
+
+fn render_cache_info(app: &App, infos: &[ModeInfo]) {
+    app.out
+        .essential(format!("fzpm cache: {}", cache::root().display()));
+    for info in infos {
+        app.out.essential(mode_line(info));
+        for backend in &info.backends {
+            app.out.essential(backend_line(backend));
+        }
+    }
+}
+
 pub fn cache_info(app: &App) -> Result<i32> {
     let _root_lock = match cache::RootLock::acquire(false) {
         Ok(lock) => Some(lock),
@@ -125,97 +228,15 @@ pub fn cache_info(app: &App) -> Result<i32> {
     let view_filtered = app.manager.config.global.enabled.is_some();
     let view_ids = app.manager.ids();
     let no_view_backend = view_filtered && view_ids.is_empty();
-    let mut infos = Vec::new();
-    for mode in Mode::all() {
-        let report = cache::Snapshot::read(mode, cache::Validation::Records);
-        let meta = report.meta.as_ref();
-        let mut backends = meta.map(|meta| meta.backends.clone()).unwrap_or_default();
-        if view_filtered {
-            backends.retain(|stat| view_ids.iter().any(|id| id.as_str() == stat.backend));
-        }
-        backends.sort_by(|a, b| a.backend.cmp(&b.backend));
-        let view_empty = view_filtered && meta.is_some() && backends.is_empty();
-        let count = if view_filtered {
-            backends.iter().map(|stat| stat.count).sum()
-        } else {
-            meta.map(|meta| meta.count).unwrap_or(0)
-        };
-        let updated_at = if view_empty {
-            None
-        } else {
-            meta.map(|meta| meta.updated_at)
-        };
-        infos.push(ModeInfo {
-            mode: mode.name().to_string(),
-            count,
-            updated_at,
-            updated: updated_at.map(format_timestamp),
-            age_seconds: if view_empty {
-                None
-            } else {
-                updated_at.map(cache::meta_age_seconds)
-            },
-            stale: no_view_backend
-                || (report.has_data && !report.coherent)
-                || crate::stat::CacheHealth::from_snapshot(&report).is_stale_for(&view_ids),
-            metadata_stale: crate::stat::CacheHealth::from_snapshot(&report)
-                .any_metadata_stale(&view_ids),
-            coherent: report.coherent,
-            missing: !report.has_data || view_empty,
-            backends,
-        });
-    }
+    let infos: Vec<ModeInfo> = Mode::all()
+        .into_iter()
+        .map(|mode| mode_info(mode, view_filtered, &view_ids, no_view_backend))
+        .collect();
     if app.opts.json {
         app.out.print_json(&infos)?;
         return Ok(0);
     }
-    app.out
-        .essential(format!("fzpm cache: {}", cache::root().display()));
-    for info in &infos {
-        let age = match info.age_seconds {
-            Some(seconds) => format!("{seconds}s ago"),
-            None => "never".to_string(),
-        };
-        let marker = if info.missing {
-            "  [missing]"
-        } else if !info.coherent {
-            "  [incoherent]"
-        } else if info.stale {
-            "  [stale]"
-        } else if info.metadata_stale {
-            "  [stale metadata]"
-        } else {
-            ""
-        };
-        app.out.essential(format!(
-            "  {:<10} {:>15}   updated {:<24} ({}){}",
-            info.mode,
-            count_label(info.count, "package", "packages"),
-            info.updated.as_deref().unwrap_or("-"),
-            age,
-            marker
-        ));
-        for backend in &info.backends {
-            let status = match &backend.error {
-                Some(err) if backend.count > 0 => format!(
-                    "{} (cached), error: {}",
-                    count_label(backend.count, "package", "packages"),
-                    truncate(&one_line(err), 80)
-                ),
-                Some(err) => format!("error: {}", truncate(&one_line(err), 80)),
-                None => count_label(backend.count, "package", "packages"),
-            };
-            let note = backend
-                .note
-                .as_ref()
-                .map(|note| format!(" — {}", one_line(note)))
-                .unwrap_or_default();
-            app.out.essential(format!(
-                "      {:<10} {} ({} ms){}",
-                backend.backend, status, backend.duration_ms, note
-            ));
-        }
-    }
+    render_cache_info(app, &infos);
     Ok(0)
 }
 
