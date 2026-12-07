@@ -102,6 +102,27 @@ impl RootLock {
     }
 }
 
+impl RootLock {
+    /// Acquire the shared root lock, warning and continuing without it when it
+    /// cannot be taken.
+    ///
+    /// Locking is a best-effort serialization aid for operations that can still
+    /// make progress unlocked. A read-only or unusual filesystem (for example
+    /// one where `flock` is unsupported) must not make fzpm unusable; snapshot
+    /// validation still catches an interleaved write.
+    pub(crate) fn acquire_shared_or_warn(context: &str) -> Option<Self> {
+        match Self::acquire(false) {
+            Ok(lock) => Some(lock),
+            Err(err) => {
+                eprintln!(
+                    "warning: could not acquire the fzpm cache lock ({err}); continuing without it ({context})"
+                );
+                None
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 impl Drop for RootLock {
     fn drop(&mut self) {

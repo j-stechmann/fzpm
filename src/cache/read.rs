@@ -61,7 +61,6 @@ impl Snapshot {
     /// coherence verdict even when the cache is missing or corrupt.
     pub fn read(mode: Mode, validation: Validation) -> Self {
         let _lock = ModeLock::acquire(mode, false);
-        let current = generation();
         let meta = load_meta(mode);
         let index = load_index_unlocked(mode);
         let (packages, coherent) = match (&meta, validation) {
@@ -74,6 +73,10 @@ impl Snapshot {
             }
             (None, _) => (Vec::new(), false),
         };
+        // Read the generation after the snapshot so a bump that races with this
+        // read is observed. `bump_generation` takes only the root lock, not the
+        // per-mode lock, so it can change while this read holds the mode lock.
+        let current = generation();
         let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref(), &current);
         Self {
             has_data,

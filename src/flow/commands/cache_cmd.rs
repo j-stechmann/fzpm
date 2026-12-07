@@ -26,8 +26,17 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
     }
     warn_unavailable_backends(app);
     // Hold the root lock across every requested mode so a concurrent clear
-    // cannot delete a mode between rebuilds.
-    let _root_lock = cache::RootLock::acquire(false)?;
+    // cannot delete a mode between rebuilds. Warn and continue unlocked when
+    // the filesystem does not support the lock.
+    let _root_lock = match cache::RootLock::acquire(false) {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            app.out.warn(format!(
+                "could not acquire the fzpm cache lock ({err}); refreshing without it"
+            ));
+            None
+        }
+    };
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     let mut refreshed: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();

@@ -44,14 +44,20 @@ fn ensure_refresh_allowed(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn acquire_refresh_lock() -> Result<cache::RootLock> {
+fn acquire_refresh_lock(app: &App) -> Option<cache::RootLock> {
     // Hold the root shared lock for the whole refresh so `cache clear` cannot
     // delete the version directory between the backend queries and the write.
-    cache::RootLock::acquire(false).map_err(|err| {
-        AppError::new(format!(
-            "could not acquire the fzpm cache lock: {err}; check permissions and retry"
-        ))
-    })
+    // A read-only or unusual filesystem must not make a refresh unusable, so
+    // fall back to running unlocked after warning.
+    match cache::RootLock::acquire(false) {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            app.out.warn(format!(
+                "could not acquire the fzpm cache lock ({err}); refreshing without it"
+            ));
+            None
+        }
+    }
 }
 
 fn root_refresh_requests(app: &App, mode: Mode) -> Vec<RefreshRequest> {
@@ -158,7 +164,7 @@ pub(super) fn refresh_and_cache(
     policy: RefreshPolicy,
 ) -> Result<RefreshSummary> {
     ensure_refresh_allowed(app)?;
-    let _root_lock = acquire_refresh_lock()?;
+    let _root_lock = acquire_refresh_lock(app);
     // Reap crash-left markers before capturing the token, so this refresh is
     // not immediately stale relative to the generation bump from reaping.
     cache::reap_dead_action_markers();
