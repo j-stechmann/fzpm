@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn preview_all_unknown_aur_missing_custom_and_errors() {
+fn preview_all_unknown_aur_missing_and_errors() {
     let env = TestEnv::new();
     env.pacman_script();
     let aur = env.aur_script();

@@ -44,20 +44,14 @@ fn ensure_refresh_allowed(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn acquire_refresh_lock(app: &App) -> Option<cache::RootLock> {
+fn acquire_refresh_lock() -> Result<cache::RootLock> {
     // Hold the root shared lock for the whole refresh so `cache clear` cannot
     // delete the version directory between the backend queries and the write.
-    // A read-only or unusual filesystem must not make a refresh unusable, so
-    // fall back to running unlocked after warning.
-    match cache::RootLock::acquire(false) {
-        Ok(lock) => Some(lock),
-        Err(err) => {
-            app.out.warn(format!(
-                "could not acquire the fzpm cache lock ({err}); refreshing without it"
-            ));
-            None
-        }
-    }
+    // A filesystem without advisory locking may continue unlocked, but any
+    // other lock failure is fatal: the refresh must not race a clear.
+    cache::RootLock::acquire_shared_checked().map_err(|_| {
+        AppError::new("could not acquire the fzpm cache lock; check permissions and retry")
+    })
 }
 
 fn root_refresh_requests(app: &App, mode: Mode) -> Vec<RefreshRequest> {
@@ -164,7 +158,7 @@ pub(super) fn refresh_and_cache(
     policy: RefreshPolicy,
 ) -> Result<RefreshSummary> {
     ensure_refresh_allowed(app)?;
-    let _root_lock = acquire_refresh_lock(app);
+    let _root_lock = acquire_refresh_lock()?;
     // Reap crash-left markers before capturing the token, so this refresh is
     // not immediately stale relative to the generation bump from reaping.
     cache::reap_dead_action_markers();
@@ -252,6 +246,7 @@ fn annotate_stats(
 ) {
     for stat in stats {
         let Some(id) = BackendId::parse(&stat.backend) else {
+            annotate_unknown_stat(stat, requests, root_refreshed);
             continue;
         };
         let built = crate::stat::build_stat(crate::stat::StatInput {
@@ -268,6 +263,35 @@ fn annotate_stats(
         });
         stat.note = built.note;
         stat.metadata_stale = built.metadata_stale;
+    }
+}
+
+/// Apply the refresh notes to a statistic whose backend name is not a built-in
+/// id. It cannot carry backend metadata, but it may still belong to a requested
+/// privileged refresh or be a failed listing.
+fn annotate_unknown_stat(
+    stat: &mut crate::model::BackendStat,
+    requests: &[RefreshRequest],
+    root_refreshed: &HashSet<String>,
+) {
+    let root_fresh = root_refreshed.contains(&stat.backend);
+    if root_fresh {
+        stat.note = Some(crate::stat::refresh_note_for(&stat.backend));
+    }
+    if !root_fresh
+        && requests
+            .iter()
+            .any(|request| request.backend.as_str() == stat.backend)
+    {
+        stat.metadata_stale = true;
+        let suffix = "metadata not refreshed (needs sudo or failed)";
+        stat.note = Some(match stat.note.take() {
+            Some(existing) => format!("{existing}; {suffix}"),
+            None => suffix.to_string(),
+        });
+    }
+    if stat.error.is_some() {
+        stat.note = None;
     }
 }
 

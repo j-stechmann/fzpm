@@ -37,7 +37,7 @@ pub fn build_stat(input: StatInput) -> BackendStat {
     let mut note = input.note;
     let mut metadata_stale = false;
     if input.root_refreshed {
-        note = Some(refresh_note(&input.backend));
+        note = Some(refresh_note_for(input.backend.as_str()));
     } else if input.metadata_failed {
         metadata_stale = true;
         if note.is_none() {
@@ -66,8 +66,8 @@ pub fn build_stat(input: StatInput) -> BackendStat {
     }
 }
 
-fn refresh_note(backend: &BackendId) -> String {
-    match backend.as_str() {
+pub(crate) fn refresh_note_for(backend: &str) -> String {
+    match backend {
         "pacman" => "fresh via pacman -Sy (sudo)",
         "apt" => "fresh via apt-get update (sudo)",
         "dnf" => "fresh via dnf makecache --refresh (sudo)",

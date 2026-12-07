@@ -258,20 +258,12 @@ fn final_outcome(
     })
 }
 
-fn acquire_picker_lock() -> Option<cache::RootLock> {
-    match cache::RootLock::acquire(false) {
-        Ok(lock) => Some(lock),
-        Err(err) => {
-            eprintln!(
-                "warning: could not acquire the fzpm cache lock ({err}); continuing without it"
-            );
-            None
-        }
-    }
-}
-
 fn acquire_refresh_lock(refresh: bool) -> Option<cache::RootLock> {
-    if refresh { acquire_picker_lock() } else { None }
+    if refresh {
+        cache::RootLock::acquire_shared_or_warn("refreshing the cache")
+    } else {
+        None
+    }
 }
 
 pub fn pick(
@@ -281,7 +273,7 @@ pub fn pick(
 ) -> Result<PickOutcome> {
     // Hold the shared root lock for the whole interactive session so
     // `cache clear` treats an open picker as in use (and fails immediately).
-    let _picker_root_lock = acquire_picker_lock();
+    let _picker_root_lock = cache::RootLock::acquire_shared_or_warn("opening the picker");
     // The caller already validated and filtered this index through the same
     // manager visibility predicate.
     match PickerRun::start(manager, options, cached_all)? {

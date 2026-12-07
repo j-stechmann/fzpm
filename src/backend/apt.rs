@@ -380,10 +380,10 @@ impl Backend for Apt {
     }
 
     fn preview(&self, package: &Package, _installed: bool) -> Preview {
-        Preview::Command(CommandSpec {
-            program: self.cfg.apt_list.clone(),
-            args: vec!["show".to_string(), package.name.clone()],
-        })
+        Preview::Command(CommandSpec::new(
+            self.cfg.apt_list.clone(),
+            vec!["show".to_string(), package.name.clone()],
+        ))
     }
 
     fn plans(

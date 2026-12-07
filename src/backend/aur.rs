@@ -346,13 +346,13 @@ impl Backend for Aur {
 
     fn preview(&self, package: &Package, installed: bool) -> Preview {
         match &self.cfg.aur_helper {
-            Some(helper) => Preview::Command(CommandSpec {
-                program: helper.clone(),
-                args: vec![
+            Some(helper) => Preview::Command(CommandSpec::new(
+                helper.clone(),
+                vec![
                     if installed { "-Qi" } else { "-Siia" }.to_string(),
                     package.name.clone(),
                 ],
-            }),
+            )),
             None => Preview::Text(format!(
                 "No AUR helper is available.\nAUR URL : https://aur.archlinux.org/packages/{}\n",
                 package.name

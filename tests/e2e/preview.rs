@@ -44,6 +44,77 @@ exit 1
 }
 
 #[test]
+fn preview_holds_the_scratch_database_lock_while_pacman_runs() {
+    let env = TestEnv::new();
+    // A successful checkupdates run creates the scratch database the preview
+    // reads with `--dbpath`.
+    env.checkupdates_script("0");
+    let started = env.dir.path().join("preview-started");
+    let release = env.dir.path().join("preview-release");
+    env.script(
+        "pacman",
+        r#"#!/bin/sh
+case "$1" in
+  -Slq) cat "$FZPM_TEST_SL" 2>/dev/null; exit 0 ;;
+  -Sii)
+    : > "$FZPM_TEST_PREVIEW_STARTED"
+    i=0
+    while [ ! -f "$FZPM_TEST_PREVIEW_RELEASE" ] && [ "$i" -lt 500 ]; do
+      sleep 0.01
+      i=$((i + 1))
+    done
+    exit 0
+    ;;
+esac
+exit 0
+"#,
+    );
+    env.add_sync("extra", "foo", "1.0-1", "foo");
+    let refreshed = env.run(&["cache", "refresh", "--mode", "available", "--json"]);
+    assert_success(&refreshed);
+
+    let mut command = env.command();
+    command
+        .args(["__preview", "pacman:::foo"])
+        .env("FZPM_PICKER_MODE", "available")
+        .env("FZPM_TEST_PREVIEW_STARTED", &started)
+        .env("FZPM_TEST_PREVIEW_RELEASE", &release)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut preview = command.spawn().expect("spawn preview");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the preview never started pacman -Sii"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // `pacman -Sii --dbpath ...` is now reading the scratch database, so the
+    // preview must still hold its guard and a concurrent clear must be refused.
+    let blocked = env.run(&["cache", "clear"]);
+    assert!(
+        !blocked.status.success(),
+        "a running preview must keep the cache locked: {}",
+        stdout(&blocked)
+    );
+    assert!(
+        stderr(&blocked).contains("in use"),
+        "unexpected clear failure:\n{}",
+        stderr(&blocked)
+    );
+
+    std::fs::write(&release, b"go").expect("release the preview");
+    assert!(preview.wait().expect("wait for preview").success());
+
+    let cleared = env.run(&["cache", "clear"]);
+    assert_success(&cleared);
+}
+
+#[test]
 fn preview_reports_silent_failures_and_missing_commands() {
     let env = TestEnv::new();
     env.script(

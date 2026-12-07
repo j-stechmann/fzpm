@@ -12,6 +12,14 @@ pub struct Out {
     pub quiet: bool,
 }
 
+/// Emit a user-facing warning to stderr.
+///
+/// `Out::warn` and low-level modules that cannot carry an `Out` share this one
+/// path so warning formatting stays consistent.
+pub(crate) fn warn_stderr(message: impl AsRef<str>) {
+    eprintln!("warning: {}", message.as_ref());
+}
+
 impl Out {
     pub fn new(json: bool, quiet: bool) -> Self {
         Self { json, quiet }
@@ -39,7 +47,7 @@ impl Out {
     }
 
     pub fn warn(&self, message: impl AsRef<str>) {
-        eprintln!("warning: {}", message.as_ref());
+        warn_stderr(message);
     }
 
     pub fn error(&self, message: impl AsRef<str>) {

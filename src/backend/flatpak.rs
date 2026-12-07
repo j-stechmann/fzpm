@@ -398,10 +398,10 @@ impl Backend for Flatpak {
         if installed || matches!(package.status, Status::Upgrade { .. }) {
             return Preview::Text(installed_flatpak_text(package));
         }
-        Preview::Command(CommandSpec {
-            program: self.cfg.flatpak_cmd.clone(),
-            args: vec!["search".to_string(), package.name.clone()],
-        })
+        Preview::Command(CommandSpec::new(
+            self.cfg.flatpak_cmd.clone(),
+            vec!["search".to_string(), package.name.clone()],
+        ))
     }
 
     fn resolve_install_details(&self, packages: &mut [Package]) {

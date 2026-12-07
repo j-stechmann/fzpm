@@ -144,10 +144,36 @@ impl From<BackendError> for AppError {
 }
 
 /// A program invocation a backend wants the preview or detail path to run.
-#[derive(Clone, Debug)]
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
+    /// A resource the command needs alive while it runs, such as a shared lock
+    /// on the database it reads. The preview path drops the spec only after the
+    /// command has finished, so holding the guard here keeps that lock valid.
+    pub(crate) _keepalive: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl CommandSpec {
+    pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            _keepalive: None,
+        }
+    }
+
+    /// A command that must keep `guard` alive until it has finished.
+    pub(crate) fn guarded(
+        program: impl Into<String>,
+        args: Vec<String>,
+        guard: impl std::any::Any + Send,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            _keepalive: Some(Box::new(guard)),
+        }
+    }
 }
 
 /// What a backend wants the preview card to show.
@@ -158,4 +184,39 @@ pub enum Preview {
     Text(String),
     /// The backend has no preview for this package.
     None,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::CommandSpec;
+
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_guarded_command_owns_its_keepalive_until_dropped() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let spec = CommandSpec::guarded(
+            "pacman",
+            vec!["-Sii".to_string(), "foo".to_string()],
+            DropFlag(dropped.clone()),
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        assert_eq!(spec.program, "pacman");
+        assert_eq!(spec.args, ["-Sii", "foo"]);
+
+        drop(spec);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the scratch database lock must live as long as the command spec"
+        );
+    }
 }

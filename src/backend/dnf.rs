@@ -352,10 +352,10 @@ impl Backend for Dnf {
     }
 
     fn preview(&self, package: &Package, _installed: bool) -> Preview {
-        Preview::Command(CommandSpec {
-            program: self.cfg.dnf_cmd.clone(),
-            args: vec!["info".to_string(), package.name.clone()],
-        })
+        Preview::Command(CommandSpec::new(
+            self.cfg.dnf_cmd.clone(),
+            vec!["info".to_string(), package.name.clone()],
+        ))
     }
 
     fn plans(

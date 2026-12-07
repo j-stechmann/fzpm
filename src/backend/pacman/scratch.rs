@@ -141,7 +141,10 @@ pub struct ScratchDb {
     dir: PathBuf,
     #[cfg(unix)]
     _lock: Arc<File>,
-    _root_lock: crate::cache::RootLock,
+    /// Best effort: held when the cache root supports locking. A filesystem
+    /// without advisory locks must not make a usable scratch database
+    /// unreadable, so the guard is optional.
+    _root_lock: Option<crate::cache::RootLock>,
 }
 
 impl ScratchDb {
@@ -168,7 +171,7 @@ pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
     {
         use std::os::fd::AsRawFd;
 
-        let root_lock = crate::cache::RootLock::acquire(false).ok()?;
+        let root_lock = crate::cache::RootLock::acquire(false).ok();
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -192,7 +195,7 @@ pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
     {
         fresh_sync_db_path().map(|dir| ScratchDb {
             dir,
-            _root_lock: crate::cache::RootLock::acquire(false).ok()?,
+            _root_lock: crate::cache::RootLock::acquire(false).ok(),
         })
     }
 }

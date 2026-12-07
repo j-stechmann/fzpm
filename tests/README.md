@@ -1,6 +1,6 @@
 # fzpm test suite
 
-The suite has eight layers, each runnable on its own:
+The suite has nine layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |

@@ -399,10 +399,14 @@ impl Backend for Pacman {
             args.push(dbpath.path().display().to_string());
         }
         args.push(package.name.clone());
-        Preview::Command(CommandSpec {
-            program: self.cfg.pacman_cmd.clone(),
-            args,
-        })
+        // Keep the scratch-database guard alive until the preview command has
+        // finished reading it. Returning a bare `CommandSpec` used to drop the
+        // guard here, letting a concurrent `checkupdates` rewrite the database.
+        let spec = match scratch {
+            Some(scratch) => CommandSpec::guarded(self.cfg.pacman_cmd.clone(), args, scratch),
+            None => CommandSpec::new(self.cfg.pacman_cmd.clone(), args),
+        };
+        Preview::Command(spec)
     }
 
     fn resolve_install_details(&self, packages: &mut [Package]) {
