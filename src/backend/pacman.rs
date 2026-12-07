@@ -481,7 +481,7 @@ impl Pacman {
                 .and_then(|(_, entry)| entry_to_package_plain("", &entry))
                 .unwrap_or_else(|| Package::new(BackendId::Pacman, "", "", &name, ""));
             pkg.repo.clear();
-            pkg.key = format!("pacman:::{}", name);
+            pkg.key = crate::key::make(&BackendId::Pacman, "", "", &name);
             pkg.version.clear();
             if let Some(installed_version) = installed_map.get(&name) {
                 pkg.status = Status::Installed;
@@ -551,7 +551,7 @@ impl Pacman {
                 return Err("refresh cancelled".to_string());
             }
             let mut pkg = Package::new(BackendId::Pacman, "", "", &entry.name, &entry.to);
-            pkg.key = format!("pacman:::{}", entry.name);
+            pkg.key = crate::key::make(&BackendId::Pacman, "", "", &entry.name);
             pkg.status = Status::Upgrade {
                 from: entry.from.clone(),
             };

@@ -18,6 +18,7 @@ pub mod cancel;
 pub mod cli;
 pub mod error;
 pub mod flow;
+pub mod key;
 pub mod model;
 pub mod output;
 pub mod picker;

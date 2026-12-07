@@ -358,9 +358,7 @@ impl Manager {
         if key == "__all__" {
             return true;
         }
-        key.split_once(':')
-            .and_then(|(prefix, _)| BackendId::parse(prefix))
-            .is_some_and(|id| self.allows(&id))
+        crate::key::backend(key).is_some_and(|id| self.allows(&id))
     }
 
     /// Whether every backend this invocation handles has a fresh statistic in

@@ -647,11 +647,7 @@ fn scan_owners<'a>(
                 entry.key
             )));
         };
-        let Some(id) = entry
-            .key
-            .split_once(':')
-            .and_then(|(prefix, _)| BackendId::parse(prefix))
-        else {
+        let Some(id) = crate::key::backend(&entry.key) else {
             continue;
         };
         if require_installed && (!pkg.is_installed() || cache::generation_is_stale(evidence_mode)) {
@@ -970,13 +966,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 if !entry_matches_presence(entry, &request.name) {
                     continue;
                 }
-                if entry
-                    .key
-                    .split_once(':')
-                    .and_then(|(prefix, _)| BackendId::parse(prefix))
-                    .as_ref()
-                    != Some(backend)
-                {
+                if crate::key::backend(&entry.key).as_ref() != Some(backend) {
                     continue;
                 }
                 if cache::lookup_in_mode(*evidence_mode, &entry.key).is_none() {
@@ -991,13 +981,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 if !entry_matches_presence(entry, &request.name) {
                     continue;
                 }
-                if entry
-                    .key
-                    .split_once(':')
-                    .and_then(|(prefix, _)| BackendId::parse(prefix))
-                    .as_ref()
-                    != Some(backend)
-                {
+                if crate::key::backend(&entry.key).as_ref() != Some(backend) {
                     continue;
                 }
                 if cache::lookup_in_mode(Mode::Available, &entry.key).is_none() {
@@ -1017,11 +1001,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 if !entry_matches_presence(entry, &request.name) {
                     continue;
                 }
-                let Some(id) = entry
-                    .key
-                    .split_once(':')
-                    .and_then(|(prefix, _)| BackendId::parse(prefix))
-                else {
+                let Some(id) = crate::key::backend(&entry.key) else {
                     continue;
                 };
                 if &id != backend {
@@ -1043,11 +1023,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                     if *mode == Mode::Available || !entry_matches_presence(entry, &request.name) {
                         continue;
                     }
-                    let Some(id) = entry
-                        .key
-                        .split_once(':')
-                        .and_then(|(prefix, _)| BackendId::parse(prefix))
-                    else {
+                    let Some(id) = crate::key::backend(&entry.key) else {
                         continue;
                     };
                     if &id != backend {
@@ -1227,7 +1203,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             // An explicit `aur:name` must force makepkg even when the AUR
             // entry is shadowed by a repository package.
             pkg.repo = "aur".to_string();
-            pkg.key = format!("aur:aur::{}", request.name);
+            pkg.key = crate::key::make(&BackendId::Aur, "aur", "", &request.name);
         }
         resolved.push(pkg);
     }
@@ -1243,32 +1219,22 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
 /// carry the branch and architecture after the app ID:
 /// `flatpak:origin:installation:application:branch:arch`.
 fn key_matches_name(key: &str, name: &str) -> bool {
-    if key.starts_with("flatpak:") {
-        let fields: Vec<&str> = key.split(':').collect();
-        if fields.len() >= 6 {
-            let application = fields[fields.len() - 3];
-            let branch = fields[fields.len() - 2];
-            let arch = fields[fields.len() - 1];
-            if let Some((wanted_application, wanted_arch, wanted_branch)) = flatpak_ref_parts(name)
-            {
-                // Installed/update keys end in application:branch:arch. Reading
-                // from the right keeps a colon in the installation id harmless.
-                return application == wanted_application
-                    && branch == wanted_branch
-                    && arch == wanted_arch;
-            }
-            return application == name;
-        }
-        // Available keys are flatpak:::application.
-        return fields.get(3) == Some(&name);
+    if crate::key::is_flatpak(key)
+        && let Some((wanted_application, wanted_arch, wanted_branch)) = flatpak_ref_parts(name)
+    {
+        // Installed/update keys end in application:branch:arch. Reading from
+        // the right keeps a colon in the installation id harmless.
+        return crate::key::flatpak_parts(key).is_some_and(|(application, branch, arch)| {
+            application == wanted_application && branch == wanted_branch && arch == wanted_arch
+        });
     }
     // The name is the fourth field; apt names may themselves contain a colon
     // (`foo:amd64`), so keep the remainder intact.
-    key.splitn(4, ':').nth(3) == Some(name)
+    crate::key::package_name(key) == Some(name)
 }
 
 fn entry_matches_name(entry: &cache::IndexEntry, name: &str) -> bool {
-    if entry.key.starts_with("flatpak:") {
+    if crate::key::is_flatpak(&entry.key) {
         key_matches_name(&entry.key, name)
     } else {
         entry.name == name
@@ -1281,7 +1247,7 @@ fn entry_matches_name(entry: &cache::IndexEntry, name: &str) -> bool {
 /// `name:arch` syntax is the one package-name qualifier fzpm supports.
 fn entry_matches_presence(entry: &cache::IndexEntry, name: &str) -> bool {
     entry_matches_name(entry, name)
-        || (entry.key.starts_with("apt:")
+        || (crate::key::backend(&entry.key) == Some(BackendId::Apt)
             && name
                 .rsplit_once(':')
                 .is_some_and(|(base, _)| entry.name == base))
@@ -1332,7 +1298,7 @@ fn best_match(
         .collect();
     let flatpak_keys: Vec<&str> = matching
         .iter()
-        .filter(|entry| entry.key.starts_with("flatpak:"))
+        .filter(|entry| crate::key::is_flatpak(&entry.key))
         .map(|entry| entry.key.as_str())
         .collect();
     let flatpak_view = backend_filter
@@ -1397,15 +1363,11 @@ fn best_match(
 }
 
 fn flatpak_keys_share_ref(keys: &[&str]) -> bool {
-    let mut fields = keys.iter().map(|key| key.split(':').collect::<Vec<_>>());
-    let Some(first) = fields.next() else {
+    let Some(first) = keys.first().and_then(|key| crate::key::flatpak_parts(key)) else {
         return false;
     };
-    if first.len() < 6 {
-        return false;
-    }
-    let reference = &first[first.len() - 3..];
-    fields.all(|fields| fields.len() >= 6 && fields[fields.len() - 3..] == *reference)
+    keys.iter()
+        .all(|key| crate::key::flatpak_parts(key) == Some(first))
 }
 
 /// Finish a command that had nothing to change, including in `--json` mode.

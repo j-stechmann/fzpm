@@ -246,7 +246,7 @@ impl Package {
         let repo = repo.into();
         let scope = scope.into();
         let name = name.into();
-        let key = format!("{}:{}:{}:{}", backend.as_str(), repo, scope, name);
+        let key = crate::key::make(&backend, &repo, &scope, &name);
         Self {
             key,
             name,

@@ -40,9 +40,12 @@ impl InstalledApp {
     }
 
     fn cache_key(&self) -> String {
-        format!(
-            "flatpak:{}:{}:{}:{}:{}",
-            self.origin, self.installation, self.application, self.branch, self.arch
+        crate::key::make_flatpak(
+            &self.origin,
+            &self.installation,
+            &self.application,
+            &self.branch,
+            &self.arch,
         )
     }
 }
@@ -223,7 +226,7 @@ impl Flatpak {
             pkg.repo.clear();
             pkg.scope.clear();
             pkg.version.clear();
-            pkg.key = format!("flatpak:::{}", application);
+            pkg.key = crate::key::make(&BackendId::Flatpak, "", "", &application);
             if let Some(app) = installed.get(&application).and_then(|apps| apps.first()) {
                 let version = app.version_or_branch();
                 pkg.status = Status::Installed;
@@ -288,9 +291,12 @@ impl Flatpak {
                     Status::Upgrade { from: from.clone() },
                     false,
                 );
-                pkg.key = format!(
-                    "flatpak:{}:{}:{}:{}:{}",
-                    app.origin, app.installation, app.application, app.branch, app.arch
+                pkg.key = crate::key::make_flatpak(
+                    &app.origin,
+                    &app.installation,
+                    &app.application,
+                    &app.branch,
+                    &app.arch,
                 );
                 pkg.repo = app.origin.clone();
                 pkg.arch = app.arch.clone();

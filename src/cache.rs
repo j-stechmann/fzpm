@@ -1690,16 +1690,7 @@ fn index_looks_like_fzpm(path: &Path) -> bool {
         let Some(entry) = parse_index_line(line) else {
             return false;
         };
-        if entry.key.matches(':').count() < 3 {
-            return false;
-        }
-        let Some((prefix, _)) = entry.key.split_once(':') else {
-            return false;
-        };
-        if crate::model::BackendId::parse(prefix)
-            .filter(crate::model::BackendId::is_builtin)
-            .is_none()
-        {
+        if !crate::key::is_well_formed(&entry.key) {
             return false;
         }
         saw_line = true;
