@@ -16,7 +16,6 @@ use std::process::{Command, Stdio};
 
 use common::*;
 
-
 mod backends;
 mod cache;
 mod cli;
