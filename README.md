@@ -752,6 +752,7 @@ src/
   stat.rs        CacheHealth, staleness rules and refresh-stat builder
   flow.rs        action orchestration, ActionRunner and name resolution
   flow/
+    action.rs    ActionRunner, confirmation, execution and JSON action results
     resolve.rs   explicit-name parsing, evidence, ownership and matching
     commands.rs  shared list/search/cache-readiness helpers
     commands/

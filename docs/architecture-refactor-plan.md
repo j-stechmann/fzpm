@@ -57,6 +57,7 @@ change at a time. It is a working plan, not a contract for users.
 | 2.7 | Static backend registry; no Custom | done | `595d332` |
 | 3.2 | ActionRunner + Selection/RemovalMode | done | `6894393` |
 | 3.2b | Split `ActionRunner::run` | done | `32bf45e` |
+| 3.5 | Move action execution to `flow/action.rs` | done | `2eb177d` |
 | — | All planned waves complete | done | — |
 
 Every completed item passed `cargo fmt --check`, `cargo clippy --locked

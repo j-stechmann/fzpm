@@ -29,6 +29,8 @@ with explicit locking and validation.
   non-interactive command modules under `flow/commands/`.
 - `flow/resolve.rs` — explicit-name resolution: pinned names, `EvidenceIndex`,
   owner scans, install-state checks, matching and Flatpak refs.
+- `flow/action.rs` — `ActionRunner`, plan description/confirmation, sudo,
+  action-guard execution and JSON action reporting.
 - `flow/refresh.rs` — cache rebuild orchestration and the sudo policy for
   root-requiring metadata refreshes.
 - `flow/report.rs` — JSON action/command result objects.
