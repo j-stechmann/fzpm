@@ -750,10 +750,15 @@ src/
   cli.rs         command-line interface definitions
   key.rs         cache-key syntax (generic and Flatpak refs)
   stat.rs        CacheHealth, staleness rules and refresh-stat builder
-  flow.rs        action orchestration, ActionRunner and name resolution
+  flow.rs        install/update/remove orchestration and picker cache prep
   flow/
     action.rs    ActionRunner, confirmation, execution and JSON action results
-    resolve.rs   explicit-name parsing, evidence, ownership and matching
+    resolve.rs   explicit-name resolution orchestration and fallback
+    resolve/
+      request.rs  name parsing and static validation
+      evidence.rs cache evidence, owner scans, refresh readiness
+      matching.rs key/name matching, Flatpak refs, candidate choice
+      owner.rs    backend ownership, pinned records, installed state, updates
     commands.rs  shared list/search/cache-readiness helpers
     commands/
       list.rs search.rs cache_cmd.rs

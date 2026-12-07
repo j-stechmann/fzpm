@@ -36,6 +36,7 @@ change at a time. It is a working plan, not a contract for users.
 | 3.1 | Evidence index + resolve helper | done | `6d0c108`, `1699db0` |
 | 3.1b | Split `resolve_unresolved` | done | `e5b090e` |
 | 3.1c | Move resolution to `flow/resolve.rs` | done | `201f4da` |
+| 3.1d | Split resolution into request/evidence/matching/owner | done | `99c79cd` |
 | 3.4b | Split `refresh_and_cache` | done | `270b49b` |
 | 3.4c | Split `run_root_refreshes` | done | `603553d` |
 | 3.3 | Split flow/commands | done | `f281214` |

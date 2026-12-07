@@ -27,8 +27,10 @@ with explicit locking and validation.
 - `main.rs` — parse, dispatch, map `AppError` to process exit codes and JSON.
 - `flow.rs` — `App`, `ActionRunner` (`Selection`, `RemovalMode`) and the
   non-interactive command modules under `flow/commands/`.
-- `flow/resolve.rs` — explicit-name resolution: pinned names, `EvidenceIndex`,
-  owner scans, install-state checks, matching and Flatpak refs.
+- `flow/resolve.rs` — explicit-name resolution orchestration and the
+  pass-through fallback. `flow/resolve/` holds name parsing/validation
+  (`request.rs`), cache evidence and owner scans (`evidence.rs`), key/Flatpak
+  matching (`matching.rs`) and pinned/installed/update checks (`owner.rs`).
 - `flow/action.rs` — `ActionRunner`, plan description/confirmation, sudo,
   action-guard execution and JSON action reporting.
 - `flow/refresh.rs` — cache rebuild orchestration and the sudo policy for
