@@ -102,12 +102,7 @@ fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
 }
 
 fn print_installed_flatpak(pkg: &Package) {
-    let branch = pkg
-        .extra
-        .iter()
-        .find(|(key, _)| key == "Branch")
-        .map(|(_, value)| value.as_str())
-        .unwrap_or("");
+    let branch = pkg.branch().unwrap_or("");
     let installation = if pkg.scope.is_empty() {
         "system"
     } else {

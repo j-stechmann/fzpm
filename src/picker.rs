@@ -830,25 +830,7 @@ fn parse_selection(lines: &[String]) -> (Vec<String>, bool) {
 /// Print a compact selection table used before the confirmation prompt.
 pub fn selection_table(packages: &[Package]) -> String {
     let color = color_enabled();
-    let versions: Vec<String> = packages
-        .iter()
-        .map(|pkg| match &pkg.status {
-            crate::model::Status::Upgrade { from } if !from.is_empty() => {
-                if pkg.version.is_empty() {
-                    from.clone()
-                } else {
-                    format!("{from} → {}", pkg.version)
-                }
-            }
-            _ => {
-                if pkg.version.is_empty() {
-                    "?".to_string()
-                } else {
-                    pkg.version.clone()
-                }
-            }
-        })
-        .collect();
+    let versions: Vec<String> = packages.iter().map(Package::version_label).collect();
     let mut backend_width = 8;
     let mut name_width = 8;
     let mut version_width = 8;

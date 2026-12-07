@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Action, Backend, Config, Plan};
 use crate::cache::Mode;
-use crate::model::{BackendId, Package, Status};
+use crate::model::{BackendId, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, Package, Status};
 use crate::util::count_label;
 
 pub struct Flatpak {
@@ -256,10 +256,11 @@ impl Flatpak {
             pkg.description = app.description();
             pkg.arch = app.arch.clone();
             pkg.key = app.cache_key();
-            pkg.extra.push(("App ID".into(), app.application.clone()));
-            pkg.extra.push(("Branch".into(), app.branch.clone()));
             pkg.extra
-                .push(("Installation".into(), app.installation.clone()));
+                .push((EXTRA_APP_ID.into(), app.application.clone()));
+            pkg.extra.push((EXTRA_BRANCH.into(), app.branch.clone()));
+            pkg.extra
+                .push((EXTRA_INSTALLATION.into(), app.installation.clone()));
             sink(pkg);
         }
         Ok(count)
@@ -657,9 +658,11 @@ fn make_package(reference: &AvailableRef, scope: &str, status: Status, installed
     };
     pkg.arch = reference.arch.clone();
     pkg.extra
-        .push(("App ID".into(), reference.application.clone()));
-    pkg.extra.push(("Branch".into(), reference.branch.clone()));
-    pkg.extra.push(("Installation".into(), scope.to_string()));
+        .push((EXTRA_APP_ID.into(), reference.application.clone()));
+    pkg.extra
+        .push((EXTRA_BRANCH.into(), reference.branch.clone()));
+    pkg.extra
+        .push((EXTRA_INSTALLATION.into(), scope.to_string()));
     if installed {
         pkg.installed_version = Some(pkg.version.clone());
     }
@@ -873,11 +876,7 @@ fn scope_of(pkg: &Package) -> &str {
 }
 
 fn branch_of(pkg: &Package) -> &str {
-    pkg.extra
-        .iter()
-        .find(|(key, _)| key == "Branch")
-        .map(|(_, value)| value.as_str())
-        .unwrap_or("")
+    pkg.branch().unwrap_or("")
 }
 
 /// What to pass to Flatpak for this row. Install resolves a bare app ID;

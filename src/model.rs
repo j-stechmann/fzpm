@@ -9,6 +9,11 @@ use crate::util::{pad, sanitize_field, truncate};
 
 pub const LIST_SEP: char = '\u{1f}';
 
+/// Extra-metadata keys that more than one module reads back.
+pub const EXTRA_APP_ID: &str = "App ID";
+pub const EXTRA_BRANCH: &str = "Branch";
+pub const EXTRA_INSTALLATION: &str = "Installation";
+
 /// Result of refreshing one backend; stored in the cache metadata.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackendStat {
@@ -288,6 +293,48 @@ impl Package {
         self.status.is_installed()
     }
 
+    /// The first value stored under an `extra` key, if any.
+    pub fn extra_value(&self, key: &str) -> Option<&str> {
+        self.extra
+            .iter()
+            .find(|(stored, _)| stored == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn app_id(&self) -> Option<&str> {
+        self.extra_value(EXTRA_APP_ID)
+    }
+
+    pub fn branch(&self) -> Option<&str> {
+        self.extra_value(EXTRA_BRANCH)
+    }
+
+    pub fn installation(&self) -> Option<&str> {
+        self.extra_value(EXTRA_INSTALLATION)
+    }
+
+    /// How the version is shown in lists and the confirmation table.
+    ///
+    /// Updates render as `old → new`; an unknown version renders as `?`.
+    pub fn version_label(&self) -> String {
+        match &self.status {
+            Status::Upgrade { from } if !from.is_empty() => {
+                if self.version.is_empty() {
+                    from.clone()
+                } else {
+                    format!("{from} → {}", self.version)
+                }
+            }
+            _ => {
+                if self.version.is_empty() {
+                    "?".to_string()
+                } else {
+                    self.version.clone()
+                }
+            }
+        }
+    }
+
     pub fn source_label(&self) -> String {
         match self.backend {
             BackendId::Pacman => {
@@ -307,12 +354,7 @@ impl Package {
                 if self.scope.is_empty() {
                     base
                 } else {
-                    let branch = self
-                        .extra
-                        .iter()
-                        .find(|(key, _)| key == "Branch")
-                        .map(|(_, value)| value.as_str())
-                        .unwrap_or("");
+                    let branch = self.branch().unwrap_or("");
                     if branch.is_empty() {
                         format!("{base} ({})", self.scope)
                     } else {
@@ -354,45 +396,8 @@ impl Package {
         // distinguishes two installed Flatpak refs.
         let source = pad(&truncate(&source, 40), 40);
         let desc = truncate(&self.description, 88);
-        match &self.status {
-            Status::Upgrade { from } => {
-                let version = if from.is_empty() {
-                    self.version.clone()
-                } else if self.version.is_empty() {
-                    from.clone()
-                } else {
-                    format!("{from} → {}", self.version)
-                };
-                let version = if version.is_empty() {
-                    "?".to_string()
-                } else {
-                    version
-                };
-                format!(
-                    "{} {}  {}  {}  {}",
-                    marker,
-                    name,
-                    pad(&truncate(&version, 28), 28),
-                    source,
-                    desc
-                )
-            }
-            _ => {
-                let version = if self.version.is_empty() {
-                    "?".to_string()
-                } else {
-                    self.version.clone()
-                };
-                format!(
-                    "{} {}  {}  {}  {}",
-                    marker,
-                    name,
-                    pad(&truncate(&version, 28), 28),
-                    source,
-                    desc
-                )
-            }
-        }
+        let version = pad(&truncate(&self.version_label(), 28), 28);
+        format!("{marker} {name}  {version}  {source}  {desc}")
     }
 
     /// The line piped into fzf: `<name>\t<key>`. Only the name is shown;
@@ -577,6 +582,26 @@ mod tests {
         let line = pkg.record_line();
         let parsed = Package::from_record(&line).unwrap();
         assert_eq!(parsed.description, "a b c");
+    }
+
+    #[test]
+    fn version_labels_cover_update_and_unknown() {
+        let mut pkg = sample();
+        assert_eq!(pkg.version_label(), "0.12.5-1 → 0.12.6-1");
+        pkg.status = Status::Available;
+        assert_eq!(pkg.version_label(), "0.12.6-1");
+        pkg.version.clear();
+        assert_eq!(pkg.version_label(), "?");
+        pkg.status = Status::Upgrade { from: "1.0".into() };
+        assert_eq!(pkg.version_label(), "1.0");
+    }
+
+    #[test]
+    fn extra_values_are_looked_up_by_name() {
+        let pkg = sample();
+        assert_eq!(pkg.extra_value("AUR URL"), Some("https://example"));
+        assert_eq!(pkg.extra_value("missing"), None);
+        assert_eq!(pkg.branch(), None);
     }
 
     #[test]
