@@ -94,7 +94,7 @@ pub fn install(app: &App, names: Vec<String>) -> Result<i32> {
             "No packages are available for the enabled backends.",
         );
     }
-    run_action(app, action, packages, false, None, false)
+    ActionRunner::new(app, action).run(packages)
 }
 
 pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
@@ -113,7 +113,10 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
         let UpdateCacheState { packages, notice } = update_cache_state(app);
-        return run_action(app, action, packages, true, Some(notice), false);
+        return ActionRunner::new(app, action)
+            .all()
+            .with_update_notice(notice)
+            .run(packages);
     }
 
     if names.is_empty() {
@@ -124,9 +127,12 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
                     let UpdateCacheState { packages, notice } = update_cache_state(app);
-                    return run_action(app, action, packages, true, Some(notice), false);
+                    return ActionRunner::new(app, action)
+                        .all()
+                        .with_update_notice(notice)
+                        .run(packages);
                 }
-                run_action(app, action, packages, false, None, false)
+                ActionRunner::new(app, action).run(packages)
             }
             None => Ok(130),
         }
@@ -141,7 +147,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 "No matching updates found. Nothing to do.",
             );
         }
-        run_action(app, action, resolved, false, None, false)
+        ActionRunner::new(app, action).run(resolved)
     }
 }
 
@@ -176,7 +182,14 @@ pub fn remove(app: &App, names: Vec<String>, autoremove: bool) -> Result<i32> {
             "No installed packages were found for the enabled backends.",
         );
     }
-    run_action(app, action, packages, false, None, autoremove)
+    let removal = if autoremove {
+        RemovalMode::RemoveUnused
+    } else {
+        RemovalMode::KeepDependencies
+    };
+    ActionRunner::new(app, action)
+        .removal(removal)
+        .run(packages)
 }
 
 /// Warn when a multi-backend request explicitly includes something that is not
@@ -1058,98 +1071,157 @@ fn finish_without_action(
     Ok(0)
 }
 
-fn run_action(
-    app: &App,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selection {
+    Selected,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemovalMode {
+    KeepDependencies,
+    RemoveUnused,
+}
+
+/// One action request, with its selection and removal semantics made
+/// explicit instead of hidden in boolean arguments.
+struct ActionRunner<'a> {
+    app: &'a App,
     action: Action,
-    mut packages: Vec<Package>,
-    all: bool,
+    selection: Selection,
+    removal: RemovalMode,
     update_notice: Option<UpdateCacheNotice>,
-    remove_deps: bool,
-) -> Result<i32> {
-    if packages.is_empty() && !all {
-        // The update picker reports an empty view through this path; keep the
-        // message specific instead of adding a second "Nothing to do." line.
-        let message = match action {
-            Action::Update if app.manager.has(&BackendId::Flatpak) => {
-                "No application updates available. Run `fzpm update --all` to apply Flatpak runtime updates."
-            }
-            Action::Update => "No updates available.",
-            _ => "Nothing to do.",
-        };
-        return finish_without_action(app, action, &packages, all, message);
+}
+
+impl<'a> ActionRunner<'a> {
+    fn new(app: &'a App, action: Action) -> Self {
+        Self {
+            app,
+            action,
+            selection: Selection::Selected,
+            removal: RemovalMode::KeepDependencies,
+            update_notice: None,
+        }
     }
-    // Update rows already carry the manager's old/new versions and source.
-    // Re-querying `pacman -Si` for every one was the main reason an update
-    // with many packages crawled before the confirmation table. Installs
-    // still resolve names in one batched call per backend.
-    if action == Action::Install {
-        crate::backend::resolve_install_details(&app.config, &mut packages);
+
+    fn all(mut self) -> Self {
+        self.selection = Selection::All;
+        self
     }
-    if action == Action::Update
-        && !all
-        && packages
-            .iter()
-            .any(|pkg| matches!(pkg.backend, BackendId::Pacman | BackendId::Aur))
-    {
-        app.out.warn(
+
+    fn with_update_notice(mut self, notice: UpdateCacheNotice) -> Self {
+        self.update_notice = Some(notice);
+        self
+    }
+
+    fn removal(mut self, mode: RemovalMode) -> Self {
+        self.removal = mode;
+        self
+    }
+
+    fn run(self, mut packages: Vec<Package>) -> Result<i32> {
+        let all = self.selection == Selection::All;
+        let remove_deps = self.removal == RemovalMode::RemoveUnused;
+        if packages.is_empty() && !all {
+            // The update picker reports an empty view through this path; keep the
+            // message specific instead of adding a second "Nothing to do." line.
+            let message = match self.action {
+                Action::Update if self.app.manager.has(&BackendId::Flatpak) => {
+                    "No application updates available. Run `fzpm update --all` to apply Flatpak runtime updates."
+                }
+                Action::Update => "No updates available.",
+                _ => "Nothing to do.",
+            };
+            return finish_without_action(self.app, self.action, &packages, all, message);
+        }
+        // Update rows already carry the manager's old/new versions and source.
+        // Re-querying `pacman -Si` for every one was the main reason an update
+        // with many packages crawled before the confirmation table. Installs
+        // still resolve names in one batched call per backend.
+        if self.action == Action::Install {
+            crate::backend::resolve_install_details(&self.app.config, &mut packages);
+        }
+        if self.action == Action::Update
+            && !all
+            && packages
+                .iter()
+                .any(|pkg| matches!(pkg.backend, BackendId::Pacman | BackendId::Aur))
+        {
+            self.app.out.warn(
             "selective upgrades leave a rolling-release system partially upgraded; selecting ALL is safer",
         );
-    }
-    let plans = app.manager.plans(action, &packages, all, remove_deps)?;
+        }
+        let plans = self
+            .app
+            .manager
+            .plans(self.action, &packages, all, remove_deps)?;
 
-    if plans.is_empty() {
-        let message = if action == Action::Update && all {
-            "No upgrade commands are needed for the enabled backends."
-        } else {
-            "No commands to run. Nothing to do."
-        };
-        return finish_without_action(app, action, &packages, all, message);
-    }
-    describe_selection(app, action, &packages, all, update_notice, remove_deps);
-    if app.opts.dry_run {
-        return finish_dry_run(app, action, &packages, all, &plans);
-    }
-    if !confirm(app, action)? {
-        return finish_declined(app, action, &packages, all);
-    }
+        if plans.is_empty() {
+            let message = if self.action == Action::Update && all {
+                "No upgrade commands are needed for the enabled backends."
+            } else {
+                "No commands to run. Nothing to do."
+            };
+            return finish_without_action(self.app, self.action, &packages, all, message);
+        }
+        describe_selection(
+            self.app,
+            self.action,
+            &packages,
+            all,
+            self.update_notice,
+            remove_deps,
+        );
+        if self.app.opts.dry_run {
+            return finish_dry_run(self.app, self.action, &packages, all, &plans);
+        }
+        if !confirm(self.app, self.action)? {
+            return finish_declined(self.app, self.action, &packages, all);
+        }
 
-    if plans.iter().any(Plan::needs_credentials) && sudo::required(&app.config) {
-        sudo::ensure_authenticated(&app.out, &app.config, "run these package manager commands")?;
-    }
+        if plans.iter().any(Plan::needs_credentials) && sudo::required(&self.app.config) {
+            sudo::ensure_authenticated(
+                &self.app.out,
+                &self.app.config,
+                "run these package manager commands",
+            )?;
+        }
 
-    // Invalidate before and after: a refresh overlapping the action must not be
-    // treated as current, and an interrupted transaction must not leave the
-    // cache claiming to be current.
-    let _action = match cache::ActionGuard::begin() {
-        Ok(guard) => Some(guard),
-        Err(err) => {
-            app.out.warn(format!(
+        // Invalidate before and after: a refresh overlapping the action must not be
+        // treated as current, and an interrupted transaction must not leave the
+        // cache claiming to be current.
+        let _action = match cache::ActionGuard::begin() {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                self.app.out.warn(format!(
                 "could not mark the cache action in progress: {err}; continuing, but concurrent refreshes may need a manual cache refresh"
             ));
-            None
+                None
+            }
+        };
+        mark_cache_stale(self.app);
+        let result = execute_all(self.app, &plans);
+        mark_cache_stale(self.app);
+        let (records, success, failure_message) = result?;
+
+        if success {
+            self.app
+                .out
+                .info(completion_message(self.action, all, packages.len()));
+        } else if let Some(message) = &failure_message {
+            self.app.out.error(message);
         }
-    };
-    mark_cache_stale(app);
-    let result = execute_all(app, &plans);
-    mark_cache_stale(app);
-    let (records, success, failure_message) = result?;
 
-    if success {
-        app.out
-            .info(completion_message(action, all, packages.len()));
-    } else if let Some(message) = &failure_message {
-        app.out.error(message);
+        let exit_code = if success { 0 } else { 1 };
+        let mut result = JsonResult::for_action(self.action, &packages, all);
+        result.accepted = true;
+        result.success = success;
+        result.commands = records;
+        result.message = failure_message;
+        result.exit_code = exit_code;
+        self.app.out.print_json(&result)?;
+        Ok(exit_code)
     }
-
-    let exit_code = if success { 0 } else { 1 };
-    let mut result = JsonResult::for_action(action, &packages, all);
-    result.accepted = true;
-    result.success = success;
-    result.commands = records;
-    result.message = failure_message;
-    result.exit_code = exit_code;
-    app.out.print_json(&result)?;
-    Ok(exit_code)
 }
 
 /// Print what the user selected and which operations it implies.
