@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::model::{BackendId, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, Package, Status};
-use crate::util::{count_label, run_capture};
+use crate::util::run_capture;
 
 pub struct Flatpak {
     cfg: Config,
@@ -866,8 +866,8 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — install {} ({scope_label})",
-                            count_label(names.len(), "app", "apps")
+                            "{} ({scope_label})",
+                            super::plan_label("flatpak", "install", names.len(), "app", "apps")
                         ),
                         argv,
                     )
@@ -893,8 +893,8 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — update {} ({scope_label})",
-                            count_label(names.len(), "app", "apps")
+                            "{} ({scope_label})",
+                            super::plan_label("flatpak", "update", names.len(), "app", "apps")
                         ),
                         argv,
                     )
@@ -910,8 +910,8 @@ impl Backend for Flatpak {
                     argv.extend(names.clone());
                     (
                         format!(
-                            "flatpak — remove {} ({scope_label})",
-                            count_label(names.len(), "app", "apps")
+                            "{} ({scope_label})",
+                            super::plan_label("flatpak", "remove", names.len(), "app", "apps")
                         ),
                         argv,
                     )

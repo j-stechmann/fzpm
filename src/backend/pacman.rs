@@ -16,8 +16,7 @@ use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::model::{BackendId, Package, Status};
 use crate::util::{
-    command_exists, count_label, format_timestamp, parallel_map, run_capture, run_capture_env,
-    truncate,
+    command_exists, format_timestamp, parallel_map, run_capture, run_capture_env, truncate,
 };
 
 #[derive(Clone, Debug)]
@@ -699,16 +698,14 @@ impl Backend for Pacman {
         // on a rolling release, which the flow warns about.
         let (label, argv, sync_first) = match action {
             Action::Install => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
-                let label = format!(
-                    "pacman — install {}",
-                    count_label(names.len(), "package", "packages")
-                );
+                };
+                let label =
+                    super::plan_label("pacman", "install", selected.len(), "package", "packages");
                 let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
                 argv.push("--".into());
-                argv.extend(names);
+                argv.extend(selected.iter().cloned());
                 (label, argv, true)
             }
             Action::Update if all => (
@@ -717,33 +714,29 @@ impl Backend for Pacman {
                 false,
             ),
             Action::Update => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
-                let label = format!(
-                    "pacman — update {}",
-                    count_label(names.len(), "package", "packages")
-                );
+                };
+                let label =
+                    super::plan_label("pacman", "update", selected.len(), "package", "packages");
                 let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
                 argv.push("--".into());
-                argv.extend(names);
+                argv.extend(selected.iter().cloned());
                 (label, argv, true)
             }
             Action::Remove => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
-                let label = format!(
-                    "pacman — remove {}",
-                    count_label(names.len(), "package", "packages")
-                );
+                };
+                let label =
+                    super::plan_label("pacman", "remove", selected.len(), "package", "packages");
                 let mut argv = vec![
                     cmd,
                     if remove_deps { "-Rs" } else { "-R" }.into(),
                     "--noconfirm".into(),
                 ];
                 argv.push("--".into());
-                argv.extend(names);
+                argv.extend(selected.iter().cloned());
                 (label, argv, false)
             }
         };

@@ -7,7 +7,7 @@ use super::pacman;
 use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture_env};
+use crate::util::run_capture_env;
 
 pub struct Aur {
     cfg: Config,
@@ -285,20 +285,25 @@ impl Backend for Aur {
 
         let (label, argv) = match action {
             Action::Install => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 let label = format!(
-                    "{} — install {} from the AUR",
-                    helper_name,
-                    count_label(names.len(), "package", "packages")
+                    "{} from the AUR",
+                    super::plan_label(
+                        &helper_name,
+                        "install",
+                        selected.len(),
+                        "package",
+                        "packages"
+                    )
                 );
                 let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
                 if all_known_aur {
                     argv.push("--aur".into());
                 }
                 argv.extend(["--needed".into(), "--noconfirm".into(), "--".into()]);
-                argv.extend(names);
+                argv.extend(selected.iter().cloned());
                 (label, argv)
             }
             Action::Update if all => (
@@ -311,30 +316,34 @@ impl Backend for Aur {
                 ],
             ),
             Action::Update => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
-                let label = format!(
-                    "{} — update {}",
-                    helper_name,
-                    count_label(names.len(), "AUR package", "AUR packages")
+                };
+                let label = super::plan_label(
+                    &helper_name,
+                    "update",
+                    selected.len(),
+                    "AUR package",
+                    "AUR packages",
                 );
                 let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
                 if all_known_aur {
                     argv.push("--aur".into());
                 }
                 argv.extend(["--noconfirm".into(), "--".into()]);
-                argv.extend(names);
+                argv.extend(selected.iter().cloned());
                 (label, argv)
             }
             Action::Remove => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
-                let label = format!(
-                    "{} — remove {}",
-                    helper_name,
-                    count_label(names.len(), "package", "packages")
+                };
+                let label = super::plan_label(
+                    &helper_name,
+                    "remove",
+                    selected.len(),
+                    "package",
+                    "packages",
                 );
                 let mut argv = vec![
                     helper,
@@ -343,7 +352,7 @@ impl Backend for Aur {
                     "--noconfirm".into(),
                     "--".into(),
                 ];
-                argv.extend(names);
+                argv.extend(selected.iter().cloned());
                 (label, argv)
             }
         };

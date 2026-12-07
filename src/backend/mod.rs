@@ -16,7 +16,7 @@ use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::error::{AppError, Result};
 use crate::model::{BackendId, BackendStat, Package};
-use crate::util::{command_exists, env_flag, run_capture_env};
+use crate::util::{command_exists, count_label, env_flag, run_capture_env};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -748,9 +748,41 @@ pub(crate) fn unique_names(packages: &[Package]) -> Vec<String> {
     names
 }
 
+/// The names a name-taking action will operate on, or `None` when there are
+/// none and the backend should return an empty plan.
+pub(crate) fn require_names(names: &[String]) -> Option<&[String]> {
+    (!names.is_empty()).then_some(names)
+}
+
+/// A shared `"{prefix} — {verb} {count} {noun}"` plan label.
+pub(crate) fn plan_label(
+    prefix: &str,
+    verb: &str,
+    count: usize,
+    singular: &str,
+    plural: &str,
+) -> String {
+    format!("{prefix} — {verb} {}", count_label(count, singular, plural))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_labels_and_required_names_are_shared() {
+        assert_eq!(
+            plan_label("apt", "install", 1, "package", "packages"),
+            "apt — install 1 package"
+        );
+        assert_eq!(
+            plan_label("flatpak", "remove", 2, "app", "apps"),
+            "flatpak — remove 2 apps"
+        );
+        assert!(require_names(&[]).is_none());
+        let names = vec!["b".to_string(), "a".to_string()];
+        assert_eq!(require_names(&names), Some(names.as_slice()));
+    }
 
     #[test]
     fn dbpath_is_read_from_pacman_conf() {

@@ -9,7 +9,7 @@ use std::io::Read;
 use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, parallel_map, run_capture_env};
+use crate::util::{parallel_map, run_capture_env};
 
 pub struct Apt {
     cfg: Config,
@@ -300,14 +300,11 @@ impl Backend for Apt {
         let names = super::unique_names(packages);
         let (label, args, refresh_first): (String, Vec<&str>, bool) = match action {
             Action::Install => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "apt — install {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("apt", "install", selected.len(), "package", "packages"),
                     vec!["install", "-y"],
                     true,
                 )
@@ -318,27 +315,21 @@ impl Backend for Apt {
                 true,
             ),
             Action::Update => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "apt — update {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("apt", "update", selected.len(), "package", "packages"),
                     vec!["install", "-y", "--only-upgrade"],
                     true,
                 )
             }
             Action::Remove => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "apt — remove {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("apt", "remove", selected.len(), "package", "packages"),
                     if remove_deps {
                         vec!["remove", "--auto-remove", "-y"]
                     } else {

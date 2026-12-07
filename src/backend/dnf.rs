@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture_env};
+use crate::util::run_capture_env;
 
 pub struct Dnf {
     cfg: Config,
@@ -288,14 +288,11 @@ impl Backend for Dnf {
         let cmd = self.cfg.dnf_cmd.clone();
         let (label, sub, with_names, refresh) = match action {
             Action::Install => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "dnf — install {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("dnf", "install", selected.len(), "package", "packages"),
                     "install",
                     true,
                     true,
@@ -308,28 +305,22 @@ impl Backend for Dnf {
                 true,
             ),
             Action::Update => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "dnf — update {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("dnf", "update", selected.len(), "package", "packages"),
                     "upgrade",
                     true,
                     true,
                 )
             }
             Action::Remove => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "dnf — remove {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("dnf", "remove", selected.len(), "package", "packages"),
                     "remove",
                     true,
                     false,
