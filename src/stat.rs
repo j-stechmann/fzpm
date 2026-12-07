@@ -13,6 +13,69 @@ use std::collections::HashSet;
 use crate::cache::{CacheMeta, SnapshotReport, SnapshotState};
 use crate::model::{BackendId, BackendStat};
 
+/// Inputs for one backend statistic after a refresh.
+pub struct StatInput {
+    pub backend: BackendId,
+    pub count: usize,
+    pub duration_ms: u64,
+    pub error: Option<String>,
+    /// Backend-specific note from `Backend::metadata_note`.
+    pub note: Option<String>,
+    /// A rootless metadata refresh was attempted and fell back.
+    pub metadata_failed: bool,
+    /// A privileged metadata refresh was required for this mode.
+    pub needs_root_refresh: bool,
+    /// The privileged refresh actually succeeded.
+    pub root_refreshed: bool,
+}
+
+/// Build the statistic recorded after a refresh.
+///
+/// This is shared by the synchronous refresh path and the picker's streaming
+/// writer so both describe freshness identically.
+pub fn build_stat(input: StatInput) -> BackendStat {
+    let mut note = input.note;
+    let mut metadata_stale = false;
+    if input.root_refreshed {
+        note = Some(refresh_note(&input.backend));
+    } else if input.metadata_failed {
+        metadata_stale = true;
+        if note.is_none() {
+            note = Some("metadata not refreshed (failed)".to_string());
+        }
+    }
+    if input.needs_root_refresh && !input.root_refreshed {
+        metadata_stale = true;
+        let suffix = "metadata not refreshed (needs sudo or failed)";
+        note = Some(match note {
+            Some(existing) => format!("{existing}; {suffix}"),
+            None => suffix.to_string(),
+        });
+    }
+    if input.error.is_some() {
+        note = None;
+    }
+    BackendStat {
+        backend: input.backend.as_str().to_string(),
+        count: input.count,
+        duration_ms: input.duration_ms,
+        error: input.error,
+        note,
+        preserved: false,
+        metadata_stale,
+    }
+}
+
+fn refresh_note(backend: &BackendId) -> String {
+    match backend.as_str() {
+        "pacman" => "fresh via pacman -Sy (sudo)",
+        "apt" => "fresh via apt-get update (sudo)",
+        "dnf" => "fresh via dnf makecache --refresh (sudo)",
+        _ => "fresh via a privileged metadata refresh",
+    }
+    .to_string()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CacheHealth<'a> {
     has_data: bool,
@@ -200,6 +263,50 @@ mod tests {
         assert!(
             !CacheHealth::new(true, true, false, Some(&meta)).is_stale_for(&[BackendId::Pacman])
         );
+    }
+
+    #[test]
+    fn builder_matches_refresh_and_picker_rules() {
+        let root = build_stat(StatInput {
+            backend: BackendId::Pacman,
+            count: 2,
+            duration_ms: 5,
+            error: None,
+            note: None,
+            metadata_failed: false,
+            needs_root_refresh: false,
+            root_refreshed: true,
+        });
+        assert_eq!(root.note.as_deref(), Some("fresh via pacman -Sy (sudo)"));
+        assert!(!root.metadata_stale);
+
+        let skipped = build_stat(StatInput {
+            backend: BackendId::Apt,
+            count: 1,
+            duration_ms: 5,
+            error: None,
+            note: Some("rootless".into()),
+            metadata_failed: false,
+            needs_root_refresh: true,
+            root_refreshed: false,
+        });
+        assert!(skipped.metadata_stale);
+        let note = skipped.note.unwrap();
+        assert!(note.contains("rootless"));
+        assert!(note.contains("needs sudo"));
+
+        let failed = build_stat(StatInput {
+            backend: BackendId::Dnf,
+            count: 0,
+            duration_ms: 5,
+            error: Some("boom".into()),
+            note: Some("x".into()),
+            metadata_failed: true,
+            needs_root_refresh: true,
+            root_refreshed: false,
+        });
+        assert_eq!(failed.note, None);
+        assert!(failed.metadata_stale);
     }
 
     #[test]

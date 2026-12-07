@@ -652,27 +652,18 @@ fn write_refresh_stream(
                 let backend_note = context.manager.metadata_note(&backend, context.mode);
                 let metadata_failed = context.manager.metadata_failed(&backend, context.mode);
                 let needs_root_refresh = root_refresh_required.contains(&backend_name);
-                let metadata_was_stale = metadata_failed || needs_root_refresh;
-                let note = if metadata_failed {
-                    backend_note.or_else(|| Some("metadata not refreshed (failed)".to_string()))
-                } else if metadata_was_stale {
-                    let suffix = "metadata not refreshed (needs sudo or failed)";
-                    Some(match backend_note {
-                        Some(existing) => format!("{existing}; {suffix}"),
-                        None => suffix.to_string(),
-                    })
-                } else {
-                    backend_note
-                };
-                outcome.stats.push(BackendStat {
-                    backend: backend.as_str().to_string(),
-                    count,
-                    duration_ms,
-                    error,
-                    note,
-                    preserved: false,
-                    metadata_stale: metadata_was_stale,
-                });
+                outcome
+                    .stats
+                    .push(crate::stat::build_stat(crate::stat::StatInput {
+                        backend,
+                        count,
+                        duration_ms,
+                        error,
+                        note: backend_note,
+                        metadata_failed,
+                        needs_root_refresh,
+                        root_refreshed: false,
+                    }));
             }
             RefreshMsg::AllDone => break,
         }

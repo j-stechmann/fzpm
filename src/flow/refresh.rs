@@ -214,52 +214,24 @@ fn annotate_stats(
     root_refreshed: &HashSet<String>,
 ) {
     for stat in stats {
-        let id = BackendId::parse(&stat.backend);
-        if let Some(id) = &id
-            && let Some(note) = app.manager.metadata_note(id, mode)
-        {
-            stat.note = Some(note);
-        }
-        let root_fresh = root_refreshed.contains(&stat.backend);
-        if root_fresh {
-            stat.note = Some(refresh_note(&stat.backend));
-        }
-        if !root_fresh
-            && id
-                .as_ref()
-                .is_some_and(|id| app.manager.metadata_failed(id, mode))
-        {
-            stat.metadata_stale = true;
-            if stat.note.is_none() {
-                stat.note = Some("metadata not refreshed (failed)".to_string());
-            }
-        }
-        if requests
-            .iter()
-            .any(|request| request.backend.as_str() == stat.backend)
-            && !root_fresh
-        {
-            stat.metadata_stale = true;
-            let note = "metadata not refreshed (needs sudo or failed)";
-            stat.note = Some(match stat.note.take() {
-                Some(existing) => format!("{existing}; {note}"),
-                None => note.to_string(),
-            });
-        }
-        if stat.error.is_some() {
-            stat.note = None;
-        }
+        let Some(id) = BackendId::parse(&stat.backend) else {
+            continue;
+        };
+        let built = crate::stat::build_stat(crate::stat::StatInput {
+            backend: id.clone(),
+            count: stat.count,
+            duration_ms: stat.duration_ms,
+            error: stat.error.clone(),
+            note: app.manager.metadata_note(&id, mode),
+            metadata_failed: app.manager.metadata_failed(&id, mode),
+            needs_root_refresh: requests
+                .iter()
+                .any(|request| request.backend.as_str() == stat.backend),
+            root_refreshed: root_refreshed.contains(&stat.backend),
+        });
+        stat.note = built.note;
+        stat.metadata_stale = built.metadata_stale;
     }
-}
-
-fn refresh_note(backend: &str) -> String {
-    match backend {
-        "pacman" => "fresh via pacman -Sy (sudo)",
-        "apt" => "fresh via apt-get update (sudo)",
-        "dnf" => "fresh via dnf makecache --refresh (sudo)",
-        _ => "fresh via a privileged metadata refresh",
-    }
-    .to_string()
 }
 
 /// Explain why an explicit refresh is about to ask for sudo, authenticate
