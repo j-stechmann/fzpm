@@ -37,6 +37,7 @@ change at a time. It is a working plan, not a contract for users.
 | 3.4b | Split `refresh_and_cache` | done | `270b49b` |
 | 3.4c | Split `run_root_refreshes` | done | `603553d` |
 | 3.3 | Split flow/commands | done | `f281214` |
+| 3.3b | Split `cache_info` | done | `cde6e88` |
 | 4.1a | Cache clear/session modules | done | `c0e4b11` |
 | 4.1b | `Snapshot` + full cache split | done | `be6cdbf`, `c1de1db` |
 | 4.3 | Fallible `RootLock` | done | `dab042a` |
