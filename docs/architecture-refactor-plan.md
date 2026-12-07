@@ -29,6 +29,7 @@ change at a time. It is a working plan, not a contract for users.
 | 2.5 | Preview/details into backends | done | `4007590` |
 | 3.1 | Evidence index + resolve helper | done | `6d0c108`, `1699db0` |
 | 3.3 | Split flow/commands | done | `f281214` |
+| 4.1a | Cache clear/session modules | done | `c0e4b11` |
 | 5.2 | Shared backend-stat builder | done | `0a294f2` |
 | 2+ | Remaining backend/flow/cache/picker waves | pending | — |
 
