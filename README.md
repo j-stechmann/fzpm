@@ -789,7 +789,10 @@ src/
       installed.rs local database reads
       updates.rs -Qu and -Si parsing
     aur.rs       paru/yay listing and AUR plans
-    flatpak.rs   remote-ls/list/updates and scoped flatpak plans
+    flatpak.rs   Flatpak backend and preview helpers
+    flatpak/
+      parse.rs   list/remote-ls text and JSON parsing
+      plan.rs    scope grouping and install/update/remove plans
     apt.rs       Packages/dpkg parsing and apt plans
     dnf.rs       repoquery-based dnf backend
   util.rs        paths, sizes, timestamps, shell quoting, safe stdout

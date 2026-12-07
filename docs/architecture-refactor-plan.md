@@ -32,6 +32,7 @@ change at a time. It is a working plan, not a contract for users.
 | 2.4 | Capabilities and refresh requests | done | `4b6ac8c` |
 | 2.5 | Preview/details into backends | done | `4007590` |
 | 2.5b | Split Flatpak plan construction | done | `68e7a4d` |
+| 2.5c | Split Flatpak into parse/plan modules | done | `20ade30` |
 | 3.1 | Evidence index + resolve helper | done | `6d0c108`, `1699db0` |
 | 3.1b | Split `resolve_unresolved` | done | `e5b090e` |
 | 3.1c | Move resolution to `flow/resolve.rs` | done | `201f4da` |
