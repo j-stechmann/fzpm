@@ -28,6 +28,7 @@ change at a time. It is a working plan, not a contract for users.
 | 1.8 | Test helper dedupe | done | `f90cb54` |
 | 2.2 | Backend list dispatcher | done | `b9e41e8` |
 | 2.2b | Split pacman scratch sync | done | `0658e91` |
+| 2.2c | Split pacman into modules | done | `fee9b0d` |
 | 2.4 | Capabilities and refresh requests | done | `4b6ac8c` |
 | 2.5 | Preview/details into backends | done | `4007590` |
 | 2.5b | Split Flatpak plan construction | done | `68e7a4d` |

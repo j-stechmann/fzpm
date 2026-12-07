@@ -782,7 +782,12 @@ src/
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/
     mod.rs       Backend trait, Manager, registry table, Plan/Preview model
-    pacman.rs    sync/local DB parsing (gzip/zstd/tar), updates, pacman plans
+    pacman.rs    Pacman backend and plans
+    pacman/
+      scratch.rs scratch sync, locking and fallback
+      db.rs      desc/sync database parsing
+      installed.rs local database reads
+      updates.rs -Qu and -Si parsing
     aur.rs       paru/yay listing and AUR plans
     flatpak.rs   remote-ls/list/updates and scoped flatpak plans
     apt.rs       Packages/dpkg parsing and apt plans
