@@ -15,7 +15,9 @@ change at a time. It is a working plan, not a contract for users.
 
 | Wave | Item | Status | Commit |
 |------|------|--------|--------|
+| 0.1 | Contract tests | done | pending commit |
 | 0.2 | Architecture doc | done | `179142a` |
+| 0.3 | Architecture metrics script | done | pending commit |
 | 1.1 | Mode consolidation | done | `ed4c0c7` |
 | 1.2 | Package key helpers | done | `f51ff26` |
 | 1.3 | Version/extra accessors | done | `09f934c` |
@@ -39,6 +41,7 @@ change at a time. It is a working plan, not a contract for users.
 | 6.4 | CI rust-setup composite action | done | `e1b343f` |
 | 6.5 | Docs updated for the refactored layout | done | `581944c` |
 | 5.2 | Shared backend-stat builder | done | `0a294f2` |
+| 2.1 | Typed `BackendError` | done | `b86c09e` |
 | 2.3 | Plan-label/name helpers | done | `2a1005f` |
 | 2.6 | Global + per-backend config | done | `16c70bc` |
 | 2.7 | Static backend registry; no Custom | done | `595d332` |

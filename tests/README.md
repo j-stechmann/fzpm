@@ -6,6 +6,7 @@ The suite has eight layers, each runnable on its own:
 | --- | --- | --- |
 | Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
+| Contract | `cargo test --locked --test contract` | JSON action/error/cache shapes, record/index round-trips and the exit-code matrix |
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
@@ -94,6 +95,7 @@ synthesis) is defensive and not covered by design.
 - Put end-to-end scenarios in the matching module under `tests/e2e/` (`cli`,
   `cache`, `backends`, `picker`, `preview` or `signals`); shared fixtures live
   in `tests/e2e/main.rs` and `tests/common/mod.rs`.
+- Put JSON, exit-code or on-disk record contracts in `tests/contract.rs`.
 - Add parser cases to `tests/fuzz_regressions.rs` as well as the matching
   libFuzzer target so regressions fail normal CI without requiring nightly.
 - Add a distro to `tests/podman/run.sh` with

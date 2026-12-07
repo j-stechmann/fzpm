@@ -828,6 +828,7 @@ tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
 tests/visual/run.sh            # visual UX matrix (needs cargo + x86_64-unknown-linux-gnu target + podman + network)
 tests/packaging.sh             # build/install native packages, build/run Flatpak (needs podman + network)
+scripts/arch-metrics.sh        # read-only largest-file/function and duplication metrics
 ```
 
 `tests/suite.sh` runs the heavy layers concurrently because coverage, fuzzing,

@@ -156,7 +156,8 @@ A change is not complete without tests that would fail without it:
 
 - New or changed behavior: add or extend coverage in `tests/cli.rs` or the
   matching `tests/e2e/` module (`cli`, `cache`, `backends`, `picker`, `preview`
-  or `signals`).
+  or `signals`). JSON shapes, exit codes and record/index formats belong in
+  `tests/contract.rs`.
 - Parser or untrusted-input changes: add a fixture, a deterministic case in
   `tests/fuzz_regressions.rs`, and the matching libFuzzer target plus a seed in
   `fuzz/corpus/`.

@@ -115,6 +115,10 @@ runs.
 - `tests/cli.rs` and `tests/e2e/` — fixture-driven CLI, backend, picker,
   preview, cache and signal tests. `tests/e2e/main.rs` owns shared fixtures;
   scenarios live in `tests/e2e/{cli,cache,backends,picker,preview,signals}.rs`.
+- `tests/contract.rs` — JSON action/error/cache shapes, record/index
+  round-trips and the exit-code matrix.
+- `scripts/arch-metrics.sh` — read-only largest-file/function and duplication
+  metrics used during review.
 - `tests/common/mod.rs` — temporary pacman databases and fake package
   managers, fzf, sudo and terminals.
 - `tests/fuzz_regressions.rs` and `fuzz/` — deterministic regressions and
