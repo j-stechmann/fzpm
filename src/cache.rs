@@ -576,23 +576,10 @@ pub struct SnapshotReport {
 pub fn snapshot_report(mode: Mode) -> SnapshotReport {
     let _lock = ModeLock::acquire(mode, false);
     let meta = load_meta(mode);
-    let index = load_index_unlocked(mode);
-    let (packages, shards_valid) = match &meta {
-        Some(meta) => load_packages_with_manifest(mode, Some(&meta.shards)),
-        None => (Vec::new(), false),
-    };
     let coherent = meta
         .as_ref()
-        .is_some_and(|meta| shards_valid && parts_are_coherent(mode, meta, &index, &packages));
-    let has_data = has_cache_data(mode);
-    let current = generation();
-    let generation_stale = if !has_data {
-        false
-    } else {
-        meta.as_ref()
-            .map(|meta| meta.generation != current)
-            .unwrap_or(true)
-    };
+        .is_some_and(|meta| deep_snapshot(mode, meta).is_some());
+    let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref());
     SnapshotReport {
         has_data,
         coherent,
@@ -608,15 +595,7 @@ pub fn snapshot_state(mode: Mode) -> SnapshotState {
     let coherent = meta
         .as_ref()
         .is_some_and(|meta| meta_is_coherent(mode, meta, &index));
-    let has_data = has_cache_data(mode);
-    let current = generation();
-    let generation_stale = if !has_data {
-        false
-    } else {
-        meta.as_ref()
-            .map(|meta| meta.generation != current)
-            .unwrap_or(true)
-    };
+    let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref());
     SnapshotState {
         has_data,
         coherent,
@@ -710,6 +689,29 @@ fn parts_are_coherent(
         && shard_manifest_matches(mode, &meta.shards)
 }
 
+/// The two flags every snapshot read reports.
+fn snapshot_flags(mode: Mode, meta: Option<&CacheMeta>) -> (bool, bool) {
+    let has_data = has_cache_data(mode);
+    let current = generation();
+    let generation_stale = if !has_data {
+        false
+    } else {
+        meta.map(|meta| meta.generation != current).unwrap_or(true)
+    };
+    (has_data, generation_stale)
+}
+
+/// Deep-validate the index and records against `meta` under the caller's lock.
+fn deep_snapshot(mode: Mode, meta: &CacheMeta) -> Option<(Vec<IndexEntry>, Vec<Package>)> {
+    let index = load_index_unlocked(mode);
+    let (packages, shards_valid) = load_packages_with_manifest(mode, Some(&meta.shards));
+    if shards_valid && parts_are_coherent(mode, meta, &index, &packages) {
+        Some((index, packages))
+    } else {
+        None
+    }
+}
+
 /// Index-only validated read for picker startup. It checks the index digest,
 /// count and shard manifest without parsing every record; per-shard lookup
 /// validation protects previews and name resolution.
@@ -717,16 +719,7 @@ pub fn load_index_coherent(mode: Mode) -> Option<Vec<IndexEntry>> {
     let _lock = ModeLock::acquire(mode, false);
     let meta = load_meta(mode)?;
     let index = load_index_unlocked(mode);
-    let backend_total: usize = meta.backends.iter().map(|stat| stat.count).sum();
-    if meta.count != index.len()
-        || backend_total != meta.count
-        || unique_key_count(&index) != index.len()
-        || index_hash(&index) != meta.index_hash
-        || !shard_manifest_matches(mode, &meta.shards)
-    {
-        return None;
-    }
-    Some(index)
+    meta_is_coherent(mode, &meta, &index).then_some(index)
 }
 
 /// A validated snapshot read under one shared lock.
@@ -741,11 +734,7 @@ pub struct CoherentSnapshot {
 pub fn load_coherent(mode: Mode) -> Option<CoherentSnapshot> {
     let _lock = ModeLock::acquire(mode, false);
     let meta = load_meta(mode)?;
-    let index = load_index_unlocked(mode);
-    let (packages, shards_valid) = load_packages_with_manifest(mode, Some(&meta.shards));
-    if !shards_valid || !parts_are_coherent(mode, &meta, &index, &packages) {
-        return None;
-    }
+    let (index, packages) = deep_snapshot(mode, &meta)?;
     Some(CoherentSnapshot {
         meta,
         index,
@@ -1364,12 +1353,7 @@ pub struct UpdateSnapshot {
 pub fn load_update_snapshot() -> Option<UpdateSnapshot> {
     let _lock = ModeLock::acquire(Mode::Updates, false);
     let meta = load_meta(Mode::Updates)?;
-    let index = load_index_unlocked(Mode::Updates);
-    let (mut packages, shards_valid) =
-        load_packages_with_manifest(Mode::Updates, Some(&meta.shards));
-    if !shards_valid || !parts_are_coherent(Mode::Updates, &meta, &index, &packages) {
-        return None;
-    }
+    let (_, mut packages) = deep_snapshot(Mode::Updates, &meta)?;
     let generation = generation();
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     Some(UpdateSnapshot {
