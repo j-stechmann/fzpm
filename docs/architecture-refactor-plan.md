@@ -31,6 +31,7 @@ change at a time. It is a working plan, not a contract for users.
 | 3.3 | Split flow/commands | done | `f281214` |
 | 4.1a | Cache clear/session modules | done | `c0e4b11` |
 | 5.2 | Shared backend-stat builder | done | `0a294f2` |
+| 2.3 | Plan-label/name helpers | done | `2a1005f` |
 | 2+ | Remaining backend/flow/cache/picker waves | pending | — |
 
 Every completed item passed `cargo fmt --check`, `cargo clippy --locked
