@@ -119,13 +119,11 @@ impl Config {
                     if part.is_empty() {
                         continue;
                     }
-                    let id = BackendId::parse(part)
-                        .filter(BackendId::is_builtin)
-                        .ok_or_else(|| {
-                            AppError::usage(format!(
-                                "unknown backend '{part}' in FZPM_BACKENDS (expected pacman, aur, flatpak, apt or dnf)"
-                            ))
-                        })?;
+                    let id = BackendId::parse(part).ok_or_else(|| {
+                        AppError::usage(format!(
+                            "unknown backend '{part}' in FZPM_BACKENDS (expected pacman, aur, flatpak, apt or dnf)"
+                        ))
+                    })?;
                     ids.push(id);
                 }
                 Some(ids)
@@ -393,64 +391,85 @@ pub struct Manager {
 }
 
 /// Construct a backend when it is enabled and installed, then register it.
-fn register_backend<B, C, F>(
-    global: &GlobalConfig,
+/// One row of the backend registry: the id it must produce and a constructor
+/// that applies the filter, clones the owning config and checks availability.
+struct BackendRegistration {
     id: BackendId,
-    cfg: C,
-    make: F,
-    backends: &mut Vec<Arc<dyn Backend>>,
-) where
+    make: fn(&Config) -> Option<Arc<dyn Backend>>,
+}
+
+/// The ordered backend registry. Detection walks this table; the final list is
+/// sorted by `BackendId::priority`, exactly as before.
+static BACKENDS: &[BackendRegistration] = &[
+    BackendRegistration {
+        id: BackendId::Pacman,
+        make: make_pacman,
+    },
+    BackendRegistration {
+        id: BackendId::Aur,
+        make: make_aur,
+    },
+    BackendRegistration {
+        id: BackendId::Flatpak,
+        make: make_flatpak,
+    },
+    BackendRegistration {
+        id: BackendId::Apt,
+        make: make_apt,
+    },
+    BackendRegistration {
+        id: BackendId::Dnf,
+        make: make_dnf,
+    },
+];
+
+fn make_backend<B, F>(config: &Config, id: BackendId, make: F) -> Option<Arc<dyn Backend>>
+where
     B: Backend + 'static,
-    F: FnOnce(C) -> B,
+    F: FnOnce() -> B,
 {
-    if !global.allows(&id) {
-        return;
+    if !config.global.allows(&id) {
+        return None;
     }
-    let backend = make(cfg);
-    if backend.is_available() {
-        backends.push(Arc::new(backend));
-    }
+    let backend = make();
+    backend
+        .is_available()
+        .then(|| Arc::new(backend) as Arc<dyn Backend>)
+}
+
+fn make_pacman(config: &Config) -> Option<Arc<dyn Backend>> {
+    make_backend(config, BackendId::Pacman, || {
+        pacman::Pacman::new(config.pacman.clone())
+    })
+}
+
+fn make_aur(config: &Config) -> Option<Arc<dyn Backend>> {
+    make_backend(config, BackendId::Aur, || aur::Aur::new(config.aur.clone()))
+}
+
+fn make_flatpak(config: &Config) -> Option<Arc<dyn Backend>> {
+    make_backend(config, BackendId::Flatpak, || {
+        flatpak::Flatpak::new(config.flatpak.clone())
+    })
+}
+
+fn make_apt(config: &Config) -> Option<Arc<dyn Backend>> {
+    make_backend(config, BackendId::Apt, || apt::Apt::new(config.apt.clone()))
+}
+
+fn make_dnf(config: &Config) -> Option<Arc<dyn Backend>> {
+    make_backend(config, BackendId::Dnf, || dnf::Dnf::new(config.dnf.clone()))
 }
 
 impl Manager {
     pub fn detect(config: Config) -> Self {
         let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
-        let global = config.global.clone();
-        register_backend(
-            &global,
-            BackendId::Pacman,
-            config.pacman.clone(),
-            pacman::Pacman::new,
-            &mut backends,
-        );
-        register_backend(
-            &global,
-            BackendId::Aur,
-            config.aur.clone(),
-            aur::Aur::new,
-            &mut backends,
-        );
-        register_backend(
-            &global,
-            BackendId::Flatpak,
-            config.flatpak.clone(),
-            flatpak::Flatpak::new,
-            &mut backends,
-        );
-        register_backend(
-            &global,
-            BackendId::Apt,
-            config.apt.clone(),
-            apt::Apt::new,
-            &mut backends,
-        );
-        register_backend(
-            &global,
-            BackendId::Dnf,
-            config.dnf.clone(),
-            dnf::Dnf::new,
-            &mut backends,
-        );
+        for registration in BACKENDS {
+            if let Some(backend) = (registration.make)(&config) {
+                debug_assert_eq!(backend.id().as_str(), registration.id.as_str());
+                backends.push(backend);
+            }
+        }
         backends.sort_by_key(|b| b.id().priority());
         Self { backends, config }
     }
@@ -748,7 +767,6 @@ pub fn preview_for(config: &Config, package: &Package, installed: bool) -> Previ
         }
         BackendId::Apt => apt::Apt::new(config.apt.clone()).preview(package, installed),
         BackendId::Dnf => dnf::Dnf::new(config.dnf.clone()).preview(package, installed),
-        BackendId::Custom(_) => Preview::None,
     }
 }
 

@@ -79,7 +79,7 @@ pub fn flatpak_parts(key: &str) -> Option<(&str, &str, &str)> {
 /// evidence of ownership. Aliases are accepted, matching the previous
 /// behavior of parsing the prefix through [`BackendId::parse`].
 pub fn is_well_formed(key: &str) -> bool {
-    key.matches(':').count() >= 3 && backend(key).is_some_and(|id| id.is_builtin())
+    key.matches(':').count() >= 3 && backend(key).is_some()
 }
 
 #[cfg(test)]

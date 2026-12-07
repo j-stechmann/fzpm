@@ -317,7 +317,7 @@ fn apply_backend_filter(values: &[String], config: &mut Config) -> Result<()> {
         if value.is_empty() {
             continue;
         }
-        match BackendId::parse(value).filter(|id| id.is_builtin()) {
+        match BackendId::parse(value) {
             Some(id) => ids.push(id),
             None => {
                 return Err(AppError::usage(format!(

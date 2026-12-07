@@ -72,7 +72,6 @@ pub enum BackendId {
     Flatpak,
     Apt,
     Dnf,
-    Custom(String),
 }
 
 impl BackendId {
@@ -83,7 +82,6 @@ impl BackendId {
             BackendId::Flatpak => "flatpak",
             BackendId::Apt => "apt",
             BackendId::Dnf => "dnf",
-            BackendId::Custom(name) => name,
         }
     }
 
@@ -94,7 +92,6 @@ impl BackendId {
             "flatpak" => Some(BackendId::Flatpak),
             "apt" | "apt-get" | "debian" => Some(BackendId::Apt),
             "dnf" | "rpm" | "fedora" => Some(BackendId::Dnf),
-            other if !other.is_empty() => Some(BackendId::Custom(other.to_string())),
             _ => None,
         }
     }
@@ -122,13 +119,7 @@ impl BackendId {
             BackendId::Flatpak => "flatpak",
             BackendId::Apt => "apt",
             BackendId::Dnf => "dnf",
-            BackendId::Custom(name) => name,
         }
-    }
-
-    /// Whether this is one of the built-in backends (not a custom name).
-    pub fn is_builtin(&self) -> bool {
-        !matches!(self, BackendId::Custom(_))
     }
 
     /// A native repository manager (pacman, apt or dnf).
@@ -150,7 +141,6 @@ impl BackendId {
             BackendId::Dnf => 10,
             BackendId::Aur => 20,
             BackendId::Flatpak => 30,
-            BackendId::Custom(_) => 50,
         }
     }
 }
@@ -387,7 +377,6 @@ impl Package {
                     format!("dnf/{}", self.repo)
                 }
             }
-            BackendId::Custom(_) => self.backend.label().to_string(),
         }
     }
 
@@ -655,15 +644,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_backends_are_distinct_from_custom_names() {
-        assert!(BackendId::Pacman.is_builtin());
-        assert!(BackendId::Aur.is_builtin());
-        assert!(BackendId::Flatpak.is_builtin());
-        assert!(BackendId::Apt.is_builtin());
-        assert!(BackendId::Dnf.is_builtin());
-        assert!(!BackendId::Custom("nix".into()).is_builtin());
-        assert!(!BackendId::parse("nix").unwrap().is_builtin());
-        assert!(BackendId::parse("debian").unwrap().is_builtin());
+    fn unknown_backend_names_are_rejected() {
+        assert_eq!(BackendId::parse("pacman"), Some(BackendId::Pacman));
+        assert_eq!(BackendId::parse("arch"), Some(BackendId::Pacman));
+        assert_eq!(BackendId::parse("debian"), Some(BackendId::Apt));
+        assert_eq!(BackendId::parse("nix"), None);
+        assert_eq!(BackendId::parse(""), None);
     }
 
     #[test]

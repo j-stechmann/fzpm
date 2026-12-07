@@ -244,9 +244,7 @@ fn records_look_like_fzpm(dir: &Path) -> bool {
         };
         text.lines()
             .find(|line| !line.trim().is_empty())
-            .is_some_and(|line| {
-                Package::from_record(line).is_some_and(|pkg| pkg.backend.is_builtin())
-            })
+            .is_some_and(|line| Package::from_record(line).is_some())
     })
 }
 

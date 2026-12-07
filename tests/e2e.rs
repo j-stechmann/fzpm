@@ -1478,29 +1478,6 @@ fn preview_all_unknown_aur_missing_custom_and_errors() {
     );
     assert!(stdout(&no_helper).contains("https://aur.archlinux.org/packages/slow-aur"));
 
-    // A custom backend record is resolvable through the session index but has
-    // no manager stanza, so the preview explains that instead of panicking.
-    let mut pkg = fzpm::model::Package::new(
-        fzpm::model::BackendId::Custom("custom".into()),
-        "elsewhere",
-        "",
-        "thing",
-        "1",
-    );
-    pkg.description = "custom package".into();
-    let session = env.dir.path().join("custom-session.tsv");
-    fs::write(&session, pkg.record_line() + "\n").unwrap();
-    let custom = env.run_with_env(
-        &["__preview", &pkg.key],
-        &[("FZPM_SESSION_INDEX", session.to_str().unwrap())],
-    );
-    assert_success(&custom);
-    assert!(
-        stdout(&custom).contains("No preview is available for thing."),
-        "{}",
-        stdout(&custom)
-    );
-
     // A failing manager still prints the manager's own stderr verbatim, and a
     // successful stanza without a trailing newline gets one added.
     let failure_env = TestEnv::new();
@@ -5153,9 +5130,9 @@ fn picker_keeps_failed_backend_rows_and_handles_timeout() {
 fn model_status_labels_and_display_variants() {
     use fzpm::model::{BackendId, Package, Status};
 
-    let mut pkg = Package::new(BackendId::Custom("mine".into()), "custom", "", "thing", "1");
+    let mut pkg = Package::new(BackendId::Pacman, "custom", "", "thing", "1");
     pkg.description = "a custom thing".into();
-    assert_eq!(pkg.source_label(), "mine");
+    assert_eq!(pkg.source_label(), "custom");
     assert!(pkg.display().contains("thing"));
     assert!(!pkg.is_installed());
     pkg.status = Status::Installed;
@@ -5191,10 +5168,7 @@ fn model_status_labels_and_display_variants() {
     assert_eq!(BackendId::parse("arch"), Some(BackendId::Pacman));
     assert_eq!(BackendId::parse("debian"), Some(BackendId::Apt));
     assert_eq!(BackendId::parse("fedora"), Some(BackendId::Dnf));
-    assert_eq!(
-        BackendId::parse("custom"),
-        Some(BackendId::Custom("custom".into()))
-    );
+    assert_eq!(BackendId::parse("custom"), None);
 
     let mut a = Package::new(BackendId::Pacman, "core", "", "x", "1");
     let b = a.clone();
