@@ -25,9 +25,10 @@ with explicit locking and validation.
 
 - `cli.rs` — clap definitions only.
 - `main.rs` — parse, dispatch, map `AppError` to process exit codes and JSON.
-- `flow.rs` — `App`, `ActionRunner` (`Selection`, `RemovalMode`), name
-  resolution (`NameRequest`, `EvidenceIndex`, `OwnerScan`) and non-interactive
-  command modules under `flow/commands/`.
+- `flow.rs` — `App`, `ActionRunner` (`Selection`, `RemovalMode`) and the
+  non-interactive command modules under `flow/commands/`.
+- `flow/resolve.rs` — explicit-name resolution: pinned names, `EvidenceIndex`,
+  owner scans, install-state checks, matching and Flatpak refs.
 - `flow/refresh.rs` — cache rebuild orchestration and the sudo policy for
   root-requiring metadata refreshes.
 - `flow/report.rs` — JSON action/command result objects.
