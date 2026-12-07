@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+name: Rust setup
+description: Install the requested Rust toolchain and optionally restore the cargo cache.
+
+inputs:
+  toolchain:
+    description: Toolchain to install (stable or 1.88.0).
+    required: false
+    default: stable
+  components:
+    description: Comma-separated rustup components (for example rustfmt, clippy).
+    required: false
+    default: ""
+  targets:
+    description: Comma-separated rustup targets (for example x86_64-unknown-linux-gnu).
+    required: false
+    default: ""
+  cache:
+    description: Restore the Swatinem cargo cache.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # Keep the exact action refs the workflows used before: `stable` for the
+    # normal jobs and the pinned MSRV for the msrv job.
+    - name: Install stable Rust
+      if: inputs.toolchain == 'stable'
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Install Rust ${{ inputs.toolchain }}
+      if: inputs.toolchain == '1.88.0'
+      uses: dtolnay/rust-toolchain@1.88.0
+      with:
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Restore cargo cache
+      if: inputs.cache == 'true'
+      uses: Swatinem/rust-cache@v2

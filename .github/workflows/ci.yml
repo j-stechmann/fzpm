@@ -33,9 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-setup
         with:
           components: rustfmt
+          cache: "false"
       - run: cargo fmt --all -- --check
 
   clippy:
@@ -43,10 +44,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-setup
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
@@ -54,8 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-setup
       - run: cargo test --locked --all-targets
 
   msrv:
@@ -63,8 +62,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.88.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-setup
+        with:
+          toolchain: "1.88.0"
       - run: cargo check --locked --all-targets
 
   # Build the same static binary on the host and run the real package managers
@@ -94,9 +94,10 @@ jobs:
               target/visual-artifacts
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-setup
         with:
           targets: x86_64-unknown-linux-gnu
+          cache: "false"
       - name: Install Podman
         run: |
           sudo apt-get update
