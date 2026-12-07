@@ -392,6 +392,8 @@ Packaging and CI land last and separately because they are release-critical.
 ## 6. Guardrails and success metrics
 
 - `src/` functions at or under roughly 100 lines; files at or under roughly 600.
+  Current status: met — largest source file is `flow.rs` at 595 lines and the
+  largest function is `run_capture_env` at 99 lines (`scripts/arch-metrics.sh`).
 - Adding a backend touches only its backend module, one registry row, one
   `BackendId` variant, packaging and docs.
 - Exactly one definition each for package-key parsing, version label, cache
