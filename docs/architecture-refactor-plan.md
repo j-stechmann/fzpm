@@ -23,8 +23,10 @@ change at a time. It is a working plan, not a contract for users.
 | 1.5 | Snapshot validation helpers | done | `23d3fe8` |
 | 1.6 | Output through `Out` | done | `38d9502` |
 | 1.7 | Terminal atomic writer | done | `96df991` |
-| 1.8 | Test helper dedupe | done | `ac71414` |
-| 2+ | Backend/flow/cache/picker waves | pending | — |
+| 1.8 | Test helper dedupe | done | `f90cb54` |
+| 2.2 | Backend list dispatcher | done | `b9e41e8` |
+| 2.5 | Preview/details into backends | done | `eb6b3a3` |
+| 2+ | Remaining backend/flow/cache/picker waves | pending | — |
 
 Every completed item passed `cargo fmt --check`, `cargo clippy --locked
 --all-targets -- -D warnings` and `cargo test --locked --all-targets`.

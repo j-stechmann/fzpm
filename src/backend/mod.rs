@@ -212,6 +212,23 @@ impl Plan {
     }
 }
 
+/// A program invocation a backend wants the preview or detail path to run.
+#[derive(Clone, Debug)]
+pub struct CommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// What a backend wants the preview card to show.
+pub enum Preview {
+    /// Run the manager's own info command and print its output.
+    Command(CommandSpec),
+    /// Print backend-generated text (for example cached Flatpak refs).
+    Text(String),
+    /// The backend has no preview for this package.
+    None,
+}
+
 pub trait Backend: Send + Sync {
     fn id(&self) -> BackendId;
     fn is_available(&self) -> bool;
@@ -230,6 +247,15 @@ pub trait Backend: Send + Sync {
             Mode::Updates => self.list_updates(sink),
         }
     }
+
+    /// The manager command that renders this package's info card.
+    fn preview(&self, _package: &Package, _installed: bool) -> Preview {
+        Preview::None
+    }
+
+    /// Fill in the version/source the manager would actually install.
+    fn resolve_install_details(&self, _packages: &mut [Package]) {}
+
     /// Build the commands for `action`.
     ///
     /// `remove_deps` asks removal plans to also clean up dependencies that are
@@ -604,6 +630,25 @@ impl Manager {
         }
         Ok(plans)
     }
+}
+
+/// Build the preview for a package without requiring the backend to be
+/// available; the preview path is also a direct diagnostic command.
+pub fn preview_for(config: &Config, package: &Package, installed: bool) -> Preview {
+    match package.backend {
+        BackendId::Pacman => pacman::Pacman::new(config.clone()).preview(package, installed),
+        BackendId::Aur => aur::Aur::new(config.clone()).preview(package, installed),
+        BackendId::Flatpak => flatpak::Flatpak::new(config.clone()).preview(package, installed),
+        BackendId::Apt => apt::Apt::new(config.clone()).preview(package, installed),
+        BackendId::Dnf => dnf::Dnf::new(config.clone()).preview(package, installed),
+        BackendId::Custom(_) => Preview::None,
+    }
+}
+
+/// Enrich install rows using the backends that understand them.
+pub fn resolve_install_details(config: &Config, packages: &mut [Package]) {
+    pacman::Pacman::new(config.clone()).resolve_install_details(packages);
+    flatpak::Flatpak::new(config.clone()).resolve_install_details(packages);
 }
 
 /// Helper for explicit package names that are not in the cache. They are

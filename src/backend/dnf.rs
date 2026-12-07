@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Action, Backend, Config, Plan};
+use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::{count_label, run_capture_env};
@@ -268,6 +268,13 @@ impl Backend for Dnf {
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         self.collect_updates(sink)
+    }
+
+    fn preview(&self, package: &Package, _installed: bool) -> Preview {
+        Preview::Command(CommandSpec {
+            program: self.cfg.dnf_cmd.clone(),
+            args: vec!["info".to_string(), package.name.clone()],
+        })
     }
 
     fn plans(

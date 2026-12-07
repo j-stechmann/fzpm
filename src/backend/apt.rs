@@ -6,7 +6,7 @@ use std::path::Path;
 use flate2::read::GzDecoder;
 use std::io::Read;
 
-use super::{Action, Backend, Config, Plan};
+use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::{count_label, parallel_map, run_capture_env};
@@ -281,6 +281,13 @@ impl Backend for Apt {
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         self.collect_updates(sink)
+    }
+
+    fn preview(&self, package: &Package, _installed: bool) -> Preview {
+        Preview::Command(CommandSpec {
+            program: self.cfg.apt_list.clone(),
+            args: vec!["show".to_string(), package.name.clone()],
+        })
     }
 
     fn plans(

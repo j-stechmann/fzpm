@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::pacman;
-use super::{Action, Backend, Config, Plan};
+use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::{count_label, run_capture_env};
@@ -236,6 +236,22 @@ impl Backend for Aur {
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         self.collect_updates(sink)
+    }
+
+    fn preview(&self, package: &Package, installed: bool) -> Preview {
+        match &self.cfg.aur_helper {
+            Some(helper) => Preview::Command(CommandSpec {
+                program: helper.clone(),
+                args: vec![
+                    if installed { "-Qi" } else { "-Siia" }.to_string(),
+                    package.name.clone(),
+                ],
+            }),
+            None => Preview::Text(format!(
+                "No AUR helper is available.\nAUR URL : https://aur.archlinux.org/packages/{}\n",
+                package.name
+            )),
+        }
     }
 
     fn metadata_note(&self, mode: Mode) -> Option<String> {

@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Action, Backend, Config, Plan};
+use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
 use crate::model::{BackendId, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, Package, Status};
-use crate::util::count_label;
+use crate::util::{count_label, run_capture};
 
 pub struct Flatpak {
     cfg: Config,
@@ -674,6 +674,45 @@ fn make_package(reference: &AvailableRef, scope: &str, status: Status, installed
     pkg
 }
 
+/// Render the cached fields of an installed Flatpak ref as an info card.
+fn installed_flatpak_text(pkg: &Package) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    let branch = pkg.branch().unwrap_or("");
+    let installation = if pkg.scope.is_empty() {
+        "system"
+    } else {
+        &pkg.scope
+    };
+    if let Some((name, _)) = pkg.description.split_once(" · ")
+        && !name.is_empty()
+        && name != pkg.name
+    {
+        let _ = writeln!(text, "Name            : {name}");
+    }
+    let _ = writeln!(text, "Application ID  : {}", pkg.name);
+    if matches!(pkg.status, Status::Upgrade { .. }) {
+        if let Some(installed) = &pkg.installed_version {
+            let _ = writeln!(text, "Installed Version : {installed}");
+        }
+        let _ = writeln!(text, "Available Version : {}", pkg.version);
+    } else {
+        let _ = writeln!(text, "Version         : {}", pkg.version);
+    }
+    let _ = writeln!(text, "Origin          : {}", pkg.repo);
+    let _ = writeln!(text, "Installation    : {installation}");
+    if !branch.is_empty() {
+        let _ = writeln!(text, "Branch          : {branch}");
+        let _ = writeln!(
+            text,
+            "Ref             : {}/{}/{}",
+            pkg.name, pkg.arch, branch
+        );
+    }
+    text
+}
+
 impl Backend for Flatpak {
     fn id(&self) -> BackendId {
         BackendId::Flatpak
@@ -693,6 +732,54 @@ impl Backend for Flatpak {
 
     fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         self.collect_updates(sink)
+    }
+
+    fn preview(&self, package: &Package, installed: bool) -> Preview {
+        if installed || matches!(package.status, Status::Upgrade { .. }) {
+            return Preview::Text(installed_flatpak_text(package));
+        }
+        Preview::Command(CommandSpec {
+            program: self.cfg.flatpak_cmd.clone(),
+            args: vec!["search".to_string(), package.name.clone()],
+        })
+    }
+
+    fn resolve_install_details(&self, packages: &mut [Package]) {
+        for pkg in packages.iter_mut() {
+            if pkg.backend != BackendId::Flatpak {
+                continue;
+            }
+            let args = vec![
+                "search".to_string(),
+                "--columns=application,name,version,branch,remotes".to_string(),
+                pkg.name.clone(),
+            ];
+            let Ok(output) = run_capture(&self.cfg.flatpak_cmd, &args) else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let fields: Vec<&str> = line.split('\t').collect();
+                if fields.len() >= 5 && fields[0] == pkg.name {
+                    pkg.version = fields[2].to_string();
+                    // flatpak search returns all remotes comma-joined; a remote
+                    // argument must be exactly one name.
+                    let remotes: Vec<&str> = fields[4]
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|remote| !remote.is_empty())
+                        .collect();
+                    pkg.repo = if remotes.len() == 1 {
+                        remotes[0].to_string()
+                    } else {
+                        String::new()
+                    };
+                    break;
+                }
+            }
+        }
     }
 
     fn plans(

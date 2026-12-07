@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use flate2::read::GzDecoder;
 use tar::Archive;
 
-use super::{Action, Backend, Config, Plan, RefreshRequest};
+use super::{Action, Backend, CommandSpec, Config, Plan, Preview, RefreshRequest};
 use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::model::{BackendId, Package, Status};
@@ -608,6 +608,81 @@ impl Backend for Pacman {
         self.collect_updates(sink)
     }
 
+    fn preview(&self, package: &Package, installed: bool) -> Preview {
+        let scratch = if installed {
+            None
+        } else {
+            fresh_sync_db(&self.cfg.checkupdates_cmd)
+        };
+        let mut args = vec![if installed { "-Qi" } else { "-Sii" }.to_string()];
+        if let Some(dbpath) = &scratch {
+            args.push("--dbpath".into());
+            args.push(dbpath.path().display().to_string());
+        }
+        args.push(package.name.clone());
+        Preview::Command(CommandSpec {
+            program: self.cfg.pacman_cmd.clone(),
+            args,
+        })
+    }
+
+    fn resolve_install_details(&self, packages: &mut [Package]) {
+        let mut names: Vec<String> = packages
+            .iter()
+            .filter(|pkg| pkg.backend == BackendId::Pacman && !pkg.is_all_marker())
+            .map(|pkg| pkg.name.clone())
+            .filter(|name| !name.is_empty())
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+
+        let dbpath = fresh_sync_db(&self.cfg.checkupdates_cmd);
+        let mut resolved: HashMap<String, (String, String)> = HashMap::new();
+        // Keep well below common ARG_MAX limits even for long package names.
+        for batch in names.chunks(50) {
+            let mut args = vec!["-Si".to_string()];
+            if let Some(dbpath) = &dbpath {
+                args.push("--dbpath".into());
+                args.push(dbpath.path().display().to_string());
+            }
+            args.extend(batch.iter().cloned());
+            let Ok(output) = run_capture_env(
+                &self.cfg.pacman_cmd,
+                &args,
+                &[("LC_ALL", "C".into()), ("LANG", "C".into())],
+            ) else {
+                continue;
+            };
+            // `-Si` can print valid stanzas and still exit non-zero when one
+            // name is unknown. Use whatever pacman resolved.
+            if output.stdout.is_empty() {
+                continue;
+            }
+            for (name, repo, version) in
+                parse_info_stanzas(&String::from_utf8_lossy(&output.stdout))
+            {
+                // pacman installs the first matching repository (the highest
+                // priority one); keep that stanza instead of the last.
+                resolved.entry(name).or_insert((repo, version));
+            }
+        }
+
+        for pkg in packages.iter_mut() {
+            if pkg.backend != BackendId::Pacman || pkg.is_all_marker() {
+                continue;
+            }
+            if let Some((repo, version)) = resolved.get(&pkg.name) {
+                pkg.repo = repo.clone();
+                if !version.is_empty() {
+                    pkg.version = version.clone();
+                }
+            }
+        }
+    }
+
     fn plans(
         &self,
         action: Action,
@@ -880,6 +955,45 @@ pub fn parse_updates(text: &str) -> Vec<UpdateEntry> {
     updates
 }
 
+/// Parse the `Key : Value` stanzas printed by `pacman -Si`.
+///
+/// Returns `(name, repository, version)` for every complete stanza. When a
+/// name occurs in more than one repository, callers keep the first stanza,
+/// matching pacman's repository priority.
+pub fn parse_info_stanzas(output: &str) -> Vec<(String, String, String)> {
+    let mut resolved = Vec::new();
+    let mut name = None;
+    let mut repo = None;
+    let mut version = None;
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            if let Some(name) = name.take() {
+                resolved.push((
+                    name,
+                    repo.take().unwrap_or_default(),
+                    version.take().unwrap_or_default(),
+                ));
+            }
+            repo = None;
+            version = None;
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim() {
+            "Name" => name = Some(value.trim().to_string()),
+            "Repository" => repo = Some(value.trim().to_string()),
+            "Version" => version = Some(value.trim().to_string()),
+            _ => {}
+        }
+    }
+    if let Some(name) = name {
+        resolved.push((name, repo.unwrap_or_default(), version.unwrap_or_default()));
+    }
+    resolved
+}
+
 fn entry_to_package_plain(repo: &str, entry: &DescEntry) -> Option<Package> {
     let name = entry.get_one("NAME")?;
     let version = entry.get_one("VERSION")?;
@@ -1028,5 +1142,14 @@ mod tests {
         assert_eq!(entry.get_one("VERSION").as_deref(), Some("1.0-1"));
         assert_eq!(entry.get_all("DEPENDS"), vec!["glibc", "libfoo"]);
         assert_eq!(entry.get_u64("CSIZE"), 123);
+    }
+
+    #[test]
+    fn multiple_repositories_keep_the_first_info_stanza() {
+        let output = "Repository      : cachyos-extra-znver4\nName            : 0ad\nVersion         : 0.28.0-3.1\n\nRepository      : extra\nName            : 0ad\nVersion         : 0.28.0-3\n\n";
+        let stanzas = parse_info_stanzas(output);
+        assert_eq!(stanzas.len(), 2);
+        assert_eq!(stanzas[0].1, "cachyos-extra-znver4");
+        assert_eq!(stanzas[0].2, "0.28.0-3.1");
     }
 }

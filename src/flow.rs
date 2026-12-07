@@ -14,7 +14,6 @@ use crate::sudo;
 use crate::util::{count_label, is_root, render_argv, truncate};
 
 mod commands;
-mod details;
 mod refresh;
 mod report;
 
@@ -1402,7 +1401,7 @@ fn run_action(
     // with many packages crawled before the confirmation table. Installs
     // still resolve names in one batched call per backend.
     if action == Action::Install {
-        details::resolve(app, &mut packages);
+        crate::backend::resolve_install_details(&app.config, &mut packages);
     }
     if action == Action::Update
         && !all
