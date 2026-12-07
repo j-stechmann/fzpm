@@ -34,6 +34,7 @@ change at a time. It is a working plan, not a contract for users.
 | 3.1 | Evidence index + resolve helper | done | `6d0c108`, `1699db0` |
 | 3.1b | Split `resolve_unresolved` | done | `e5b090e` |
 | 3.1c | Move resolution to `flow/resolve.rs` | done | `201f4da` |
+| 3.4b | Split `refresh_and_cache` | done | `270b49b` |
 | 3.3 | Split flow/commands | done | `f281214` |
 | 4.1a | Cache clear/session modules | done | `c0e4b11` |
 | 4.1b | `Snapshot` + full cache split | done | `be6cdbf`, `c1de1db` |
