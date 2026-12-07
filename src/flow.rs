@@ -588,6 +588,66 @@ fn ownership_evidence_invalid() -> Vec<Mode> {
         .collect()
 }
 
+/// Cache rows used as evidence while resolving explicit package names.
+///
+/// `visible` is the current view's rows for handled backends. `full` also
+/// carries installed and update rows, which are ownership evidence even when
+/// the current view does not contain the name. `available` is only used to
+/// prove that an available row also describes an installed package.
+struct EvidenceIndex {
+    visible: Vec<cache::IndexEntry>,
+    full: Vec<(Mode, cache::IndexEntry)>,
+    available: Vec<cache::IndexEntry>,
+}
+
+impl EvidenceIndex {
+    fn load(app: &App, mode: Mode) -> Self {
+        // Keep the pre-refresh lookup as well: a refresh only queries the
+        // enabled backends, so the fresh index may not contain evidence that an
+        // explicit name belongs to a disabled backend. A stale row is still
+        // better evidence than passing the name to a different manager.
+        let mut full: Vec<(Mode, cache::IndexEntry)> = cache::load_index(mode)
+            .into_iter()
+            .map(|entry| (mode, entry))
+            .collect();
+        let visible: Vec<cache::IndexEntry> = full
+            .iter()
+            .filter(|(_, entry)| app.manager.allows_key(&entry.key))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        if mode != Mode::Installed {
+            // Installed rows are ownership evidence even when the current view
+            // (available or updates) does not contain the name.
+            full.extend(
+                cache::load_index(Mode::Installed)
+                    .into_iter()
+                    .map(|entry| (Mode::Installed, entry)),
+            );
+        }
+        let available = if mode != Mode::Available {
+            // Available rows are ownership evidence only when they describe an
+            // installed app; otherwise they merely say the package is available.
+            cache::load_index(Mode::Available)
+        } else {
+            Vec::new()
+        };
+        if mode != Mode::Updates {
+            // Pending updates also prove the package is installed and carry its
+            // Flatpak scope/ref.
+            full.extend(
+                cache::load_index(Mode::Updates)
+                    .into_iter()
+                    .map(|entry| (Mode::Updates, entry)),
+            );
+        }
+        Self {
+            visible,
+            full,
+            available,
+        }
+    }
+}
+
 struct OwnerScan {
     allowed: Option<BackendId>,
     disabled: Option<BackendId>,
@@ -760,81 +820,27 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         ));
     }
 
-    // Keep the pre-refresh lookup as well: a refresh only queries the enabled
-    // backends, so the fresh index may not contain evidence that an explicit
-    // name belongs to a disabled backend. A stale row is still better evidence
-    // than passing the name to a different manager; the refresh below replaces
-    // the cache before any action runs.
-    let mut full_index: Vec<(Mode, cache::IndexEntry)> = cache::load_index(mode)
-        .into_iter()
-        .map(|entry| (mode, entry))
-        .collect();
-    let mut index: Vec<cache::IndexEntry> = full_index
-        .iter()
-        .filter(|(_, entry)| app.manager.allows_key(&entry.key))
-        .map(|(_, entry)| entry.clone())
-        .collect();
-    if mode != Mode::Installed {
-        // Installed rows are ownership evidence even when the current view
-        // (available or updates) does not contain the name.
-        full_index.extend(
-            cache::load_index(Mode::Installed)
-                .into_iter()
-                .map(|entry| (Mode::Installed, entry)),
-        );
-    }
-    let mut available_evidence = if mode != Mode::Available {
-        // Available rows are ownership evidence only when they describe an
-        // installed app; otherwise they merely say the package is available.
-        cache::load_index(Mode::Available)
-    } else {
-        Vec::new()
-    };
-    if mode != Mode::Updates {
-        // Pending updates also prove the package is installed and carry its
-        // Flatpak scope/ref.
-        full_index.extend(
-            cache::load_index(Mode::Updates)
-                .into_iter()
-                .map(|entry| (Mode::Updates, entry)),
-        );
-    }
+    let mut evidence = EvidenceIndex::load(app, mode);
     let mut already_refreshed = false;
-    if (index.is_empty() || app.manager.is_stale(mode)) && !app.opts.no_refresh && !app.opts.dry_run
+    if (evidence.visible.is_empty() || app.manager.is_stale(mode))
+        && !app.opts.no_refresh
+        && !app.opts.dry_run
     {
         let policy = refresh_policy_for(app, mode);
         refresh_and_cache(app, mode, policy)?;
-        index = visible_index(app, mode);
-        full_index = cache::load_index(mode)
-            .into_iter()
-            .map(|entry| (mode, entry))
-            .collect();
-        if mode != Mode::Installed {
-            full_index.extend(
-                cache::load_index(Mode::Installed)
-                    .into_iter()
-                    .map(|entry| (Mode::Installed, entry)),
-            );
-        }
-        if mode != Mode::Updates {
-            full_index.extend(
-                cache::load_index(Mode::Updates)
-                    .into_iter()
-                    .map(|entry| (Mode::Updates, entry)),
-            );
-        }
-        available_evidence = if mode != Mode::Available {
-            cache::load_index(Mode::Available)
-        } else {
-            Vec::new()
-        };
+        evidence = EvidenceIndex::load(app, mode);
         already_refreshed = true;
     }
 
     let mut resolved = Vec::new();
     let mut unresolved = Vec::new();
     for request in &requested {
-        match best_match(mode, &index, &request.name, request.backend.clone())? {
+        match best_match(
+            mode,
+            &evidence.visible,
+            &request.name,
+            request.backend.clone(),
+        )? {
             Some(pkg) => resolved.push(pkg),
             None => unresolved.push(RequestedName {
                 backend: request.backend.clone(),
@@ -847,33 +853,15 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
     // since the cache was built (for example a just-published AUR entry).
     if !unresolved.is_empty() && !app.opts.no_refresh && !app.opts.dry_run && !already_refreshed {
         refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
-        let index = visible_index(app, mode);
-        full_index = cache::load_index(mode)
-            .into_iter()
-            .map(|entry| (mode, entry))
-            .collect();
-        if mode != Mode::Installed {
-            full_index.extend(
-                cache::load_index(Mode::Installed)
-                    .into_iter()
-                    .map(|entry| (Mode::Installed, entry)),
-            );
-        }
-        if mode != Mode::Updates {
-            full_index.extend(
-                cache::load_index(Mode::Updates)
-                    .into_iter()
-                    .map(|entry| (Mode::Updates, entry)),
-            );
-        }
-        available_evidence = if mode != Mode::Available {
-            cache::load_index(Mode::Available)
-        } else {
-            Vec::new()
-        };
+        evidence = EvidenceIndex::load(app, mode);
         let mut still_unresolved = Vec::new();
         for request in unresolved {
-            match best_match(mode, &index, &request.name, request.backend.clone())? {
+            match best_match(
+                mode,
+                &evidence.visible,
+                &request.name,
+                request.backend.clone(),
+            )? {
                 Some(pkg) => resolved.push(pkg),
                 None => still_unresolved.push(request),
             }
@@ -905,7 +893,10 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             // available AUR row from overriding a disabled pacman owner.
             let primary = scan_owners(
                 app,
-                full_index.iter().map(|(mode, entry)| (entry, *mode, false)),
+                evidence
+                    .full
+                    .iter()
+                    .map(|(mode, entry)| (entry, *mode, false)),
                 &request.name,
             )?;
             let scan = if primary.allowed.is_none()
@@ -914,7 +905,8 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             {
                 scan_owners(
                     app,
-                    available_evidence
+                    evidence
+                        .available
                         .iter()
                         .map(|entry| (entry, Mode::Available, true)),
                     &request.name,
@@ -947,7 +939,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
             // A pinned request still uses cached rows for version/source and
             // installed state. Verify every matching record before falling
             // through to a synthetic pass-through.
-            for (evidence_mode, entry) in &full_index {
+            for (evidence_mode, entry) in &evidence.full {
                 if !entry_matches_presence(entry, &request.name) {
                     continue;
                 }
@@ -962,7 +954,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                     )));
                 }
             }
-            for entry in &available_evidence {
+            for entry in &evidence.available {
                 if !entry_matches_presence(entry, &request.name) {
                     continue;
                 }
@@ -982,7 +974,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
         {
             let mut available_match = false;
             let mut installed_evidence = false;
-            for entry in &available_evidence {
+            for entry in &evidence.available {
                 if !entry_matches_presence(entry, &request.name) {
                     continue;
                 }
@@ -1004,7 +996,7 @@ fn resolve_names(app: &App, action: Action, mode: Mode, names: &[String]) -> Res
                 }
             }
             if available_match {
-                for (mode, entry) in &full_index {
+                for (mode, entry) in &evidence.full {
                     if *mode == Mode::Available || !entry_matches_presence(entry, &request.name) {
                         continue;
                     }
