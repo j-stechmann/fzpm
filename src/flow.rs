@@ -542,30 +542,16 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
         meta.generation != snapshot.generation || snapshot.generation != cache::generation();
     let cached = snapshot.packages;
     let stale = generation_stale && cached.iter().any(|pkg| app.manager.allows(&pkg.backend));
-    let fresh: HashSet<&str> = meta
-        .backends
-        .iter()
-        .filter(|stat| stat.is_fresh())
-        .map(|stat| stat.backend.as_str())
-        .collect();
-    let incomplete = app.manager.ids().iter().any(|id| {
-        meta.backends
-            .iter()
-            .find(|stat| stat.backend == id.as_str())
-            .is_none_or(|stat| !stat.is_fresh())
-    });
-    let metadata_stale = app.manager.ids().iter().any(|id| {
-        meta.backends
-            .iter()
-            .find(|stat| stat.backend == id.as_str())
-            .is_some_and(crate::model::BackendStat::metadata_is_stale)
-    });
+    let ids = app.manager.ids();
+    let health = crate::stat::CacheHealth::new(true, true, generation_stale, Some(&meta));
+    let incomplete = !health.missing(&ids).is_empty();
+    let metadata_stale = health.any_metadata_stale(&ids);
     let packages = if generation_stale {
         Vec::new()
     } else {
         cached
             .into_iter()
-            .filter(|pkg| app.manager.allows(&pkg.backend) && fresh.contains(pkg.backend.as_str()))
+            .filter(|pkg| app.manager.allows(&pkg.backend) && health.is_fresh(&pkg.backend))
             .collect()
     };
     UpdateCacheState {

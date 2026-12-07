@@ -228,11 +228,8 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
         let is_stale = app.manager.is_stale(*mode);
         let metadata_was_stale = app.manager.metadata_is_stale(*mode);
         if let Some(meta) = cache::load_meta(*mode) {
-            any_backend_succeeded |= app.manager.ids().iter().any(|id| {
-                meta.backends
-                    .iter()
-                    .any(|stat| stat.backend == id.as_str() && stat.is_fresh())
-            });
+            any_backend_succeeded |= crate::stat::CacheHealth::from_meta(&meta)
+                .any_backend_succeeded(&app.manager.ids());
         }
         if is_stale {
             app.out.warn(format!(
@@ -341,8 +338,9 @@ pub fn cache_info(app: &App) -> Result<i32> {
             },
             stale: no_view_backend
                 || (report.has_data && !report.coherent)
-                || app.manager.is_stale_report_deep(&report),
-            metadata_stale: meta.is_some_and(|meta| app.manager.metadata_is_stale_in(meta)),
+                || crate::stat::CacheHealth::from_report(&report).is_stale_for(&view_ids),
+            metadata_stale: crate::stat::CacheHealth::from_report(&report)
+                .any_metadata_stale(&view_ids),
             coherent: report.coherent,
             missing: !report.has_data || view_empty,
             backends,

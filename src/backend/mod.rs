@@ -370,22 +370,13 @@ impl Manager {
     /// mistaken for a valid empty result.
     pub fn cache_has_backends(&self, mode: Mode) -> bool {
         let state = crate::cache::snapshot_state(mode);
-        state.coherent
-            && state
-                .meta
-                .as_ref()
-                .is_some_and(|meta| self.backends_are_fresh(meta))
+        let health = crate::stat::CacheHealth::from_state(&state);
+        state.coherent && health.all_fresh(&self.ids())
     }
 
     /// Whether every enabled backend has a fresh statistic in this snapshot.
     pub(crate) fn backends_are_fresh(&self, meta: &crate::cache::CacheMeta) -> bool {
-        let ids = self.ids();
-        !ids.is_empty()
-            && ids.iter().all(|id| {
-                meta.backends
-                    .iter()
-                    .any(|stat| stat.backend == id.as_str() && stat.is_fresh())
-            })
+        crate::stat::CacheHealth::from_meta(meta).all_fresh(&self.ids())
     }
 
     /// Whether cached data for this invocation's backends was refreshed under
@@ -398,54 +389,8 @@ impl Manager {
     /// refresh does not count as fresh either, so another invocation retries
     /// it.
     pub fn is_stale(&self, mode: Mode) -> bool {
-        self.is_stale_report(&crate::cache::snapshot_state(mode))
-    }
-
-    pub(crate) fn is_stale_report(&self, state: &crate::cache::SnapshotState) -> bool {
-        if !state.has_data {
-            return false;
-        }
-        if !state.coherent || state.generation_stale {
-            return true;
-        }
-        let Some(meta) = &state.meta else {
-            return true;
-        };
-        let present: std::collections::HashSet<&str> = meta
-            .backends
-            .iter()
-            .filter(|stat| stat.is_fresh())
-            .map(|stat| stat.backend.as_str())
-            .collect();
-        self.ids().iter().any(|id| !present.contains(id.as_str()))
-    }
-
-    pub(crate) fn is_stale_report_deep(&self, report: &crate::cache::SnapshotReport) -> bool {
-        if !report.has_data {
-            return false;
-        }
-        if !report.coherent || report.generation_stale {
-            return true;
-        }
-        let Some(meta) = &report.meta else {
-            return true;
-        };
-        let present: std::collections::HashSet<&str> = meta
-            .backends
-            .iter()
-            .filter(|stat| stat.is_fresh())
-            .map(|stat| stat.backend.as_str())
-            .collect();
-        self.ids().iter().any(|id| !present.contains(id.as_str()))
-    }
-
-    pub(crate) fn metadata_is_stale_in(&self, meta: &crate::cache::CacheMeta) -> bool {
-        self.ids().iter().any(|id| {
-            meta.backends
-                .iter()
-                .find(|stat| stat.backend == id.as_str())
-                .is_some_and(BackendStat::metadata_is_stale)
-        })
+        let state = crate::cache::snapshot_state(mode);
+        crate::stat::CacheHealth::from_state(&state).is_stale_for(&self.ids())
     }
 
     /// Whether a backend in this view was listed without its required
@@ -459,12 +404,7 @@ impl Manager {
         let Some(meta) = crate::cache::load_meta(mode) else {
             return false;
         };
-        self.ids().iter().any(|id| {
-            meta.backends
-                .iter()
-                .find(|stat| stat.backend == id.as_str())
-                .is_some_and(BackendStat::metadata_is_stale)
-        })
+        crate::stat::CacheHealth::from_meta(&meta).any_metadata_stale(&self.ids())
     }
 
     /// Refreshes that need root before this mode's cache can be fresh.
