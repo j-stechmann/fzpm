@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Action, Backend, CommandSpec, FlatpakConfig, Plan, Preview};
+use super::{Action, Backend, BackendError, CommandSpec, FlatpakConfig, Plan, Preview};
 use crate::model::{BackendId, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, Package, Status};
 use crate::util::run_capture;
 
@@ -713,76 +713,8 @@ fn installed_flatpak_text(pkg: &Package) -> String {
     text
 }
 
-impl Backend for Flatpak {
-    fn id(&self) -> BackendId {
-        BackendId::Flatpak
-    }
-
-    fn is_available(&self) -> bool {
-        crate::util::command_exists(&self.cfg.flatpak_cmd)
-    }
-
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_available(sink)
-    }
-
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_installed(sink)
-    }
-
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_updates(sink)
-    }
-
-    fn preview(&self, package: &Package, installed: bool) -> Preview {
-        if installed || matches!(package.status, Status::Upgrade { .. }) {
-            return Preview::Text(installed_flatpak_text(package));
-        }
-        Preview::Command(CommandSpec {
-            program: self.cfg.flatpak_cmd.clone(),
-            args: vec!["search".to_string(), package.name.clone()],
-        })
-    }
-
-    fn resolve_install_details(&self, packages: &mut [Package]) {
-        for pkg in packages.iter_mut() {
-            if pkg.backend != BackendId::Flatpak {
-                continue;
-            }
-            let args = vec![
-                "search".to_string(),
-                "--columns=application,name,version,branch,remotes".to_string(),
-                pkg.name.clone(),
-            ];
-            let Ok(output) = run_capture(&self.cfg.flatpak_cmd, &args) else {
-                continue;
-            };
-            if !output.status.success() {
-                continue;
-            }
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let fields: Vec<&str> = line.split('\t').collect();
-                if fields.len() >= 5 && fields[0] == pkg.name {
-                    pkg.version = fields[2].to_string();
-                    // flatpak search returns all remotes comma-joined; a remote
-                    // argument must be exactly one name.
-                    let remotes: Vec<&str> = fields[4]
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|remote| !remote.is_empty())
-                        .collect();
-                    pkg.repo = if remotes.len() == 1 {
-                        remotes[0].to_string()
-                    } else {
-                        String::new()
-                    };
-                    break;
-                }
-            }
-        }
-    }
-
-    fn plans(
+impl Flatpak {
+    fn collect_plans(
         &self,
         action: Action,
         packages: &[Package],
@@ -956,6 +888,96 @@ impl Backend for Flatpak {
         }
         plans.extend(cleanup_plans);
         Ok(plans)
+    }
+}
+
+impl Backend for Flatpak {
+    fn id(&self) -> BackendId {
+        BackendId::Flatpak
+    }
+
+    fn is_available(&self) -> bool {
+        crate::util::command_exists(&self.cfg.flatpak_cmd)
+    }
+
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
+    }
+
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
+    }
+
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
+    }
+
+    fn preview(&self, package: &Package, installed: bool) -> Preview {
+        if installed || matches!(package.status, Status::Upgrade { .. }) {
+            return Preview::Text(installed_flatpak_text(package));
+        }
+        Preview::Command(CommandSpec {
+            program: self.cfg.flatpak_cmd.clone(),
+            args: vec!["search".to_string(), package.name.clone()],
+        })
+    }
+
+    fn resolve_install_details(&self, packages: &mut [Package]) {
+        for pkg in packages.iter_mut() {
+            if pkg.backend != BackendId::Flatpak {
+                continue;
+            }
+            let args = vec![
+                "search".to_string(),
+                "--columns=application,name,version,branch,remotes".to_string(),
+                pkg.name.clone(),
+            ];
+            let Ok(output) = run_capture(&self.cfg.flatpak_cmd, &args) else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let fields: Vec<&str> = line.split('\t').collect();
+                if fields.len() >= 5 && fields[0] == pkg.name {
+                    pkg.version = fields[2].to_string();
+                    // flatpak search returns all remotes comma-joined; a remote
+                    // argument must be exactly one name.
+                    let remotes: Vec<&str> = fields[4]
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|remote| !remote.is_empty())
+                        .collect();
+                    pkg.repo = if remotes.len() == 1 {
+                        remotes[0].to_string()
+                    } else {
+                        String::new()
+                    };
+                    break;
+                }
+            }
+        }
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
     }
 }
 

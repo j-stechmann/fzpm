@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use flate2::read::GzDecoder;
 use tar::Archive;
 
-use super::{Action, Backend, CommandSpec, PacmanConfig, Plan, Preview, RefreshRequest};
+use super::{
+    Action, Backend, BackendError, CommandSpec, PacmanConfig, Plan, Preview, RefreshRequest,
+};
 use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::model::{BackendId, Package, Status};
@@ -585,6 +587,75 @@ impl Pacman {
     }
 }
 
+impl Pacman {
+    fn collect_plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, String> {
+        let names = super::unique_names(packages);
+        let cmd = self.cfg.pacman_cmd.clone();
+
+        // A full sysupgrade syncs itself. Anything narrower (install, or a
+        // selected update) must refresh the real database first, otherwise
+        // pacman would reinstall the stale version. That is a partial upgrade
+        // on a rolling release, which the flow warns about.
+        let (label, argv, sync_first) = match action {
+            Action::Install => {
+                let Some(selected) = super::require_names(&names) else {
+                    return Ok(Vec::new());
+                };
+                let label =
+                    super::plan_label("pacman", "install", selected.len(), "package", "packages");
+                let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
+                argv.push("--".into());
+                argv.extend(selected.iter().cloned());
+                (label, argv, true)
+            }
+            Action::Update if all => (
+                "pacman — full system upgrade".to_string(),
+                vec![cmd, "-Syu".into(), "--noconfirm".into()],
+                false,
+            ),
+            Action::Update => {
+                let Some(selected) = super::require_names(&names) else {
+                    return Ok(Vec::new());
+                };
+                let label =
+                    super::plan_label("pacman", "update", selected.len(), "package", "packages");
+                let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
+                argv.push("--".into());
+                argv.extend(selected.iter().cloned());
+                (label, argv, true)
+            }
+            Action::Remove => {
+                let Some(selected) = super::require_names(&names) else {
+                    return Ok(Vec::new());
+                };
+                let label =
+                    super::plan_label("pacman", "remove", selected.len(), "package", "packages");
+                let mut argv = vec![
+                    cmd,
+                    if remove_deps { "-Rs" } else { "-R" }.into(),
+                    "--noconfirm".into(),
+                ];
+                argv.push("--".into());
+                argv.extend(selected.iter().cloned());
+                (label, argv, false)
+            }
+        };
+
+        let mut plans = Vec::new();
+        if sync_first {
+            plans.push(self.sync_plan());
+        }
+        plans.push(Plan::new(BackendId::Pacman, label, argv).requiring_root());
+        Ok(plans)
+    }
+}
+
 impl Backend for Pacman {
     fn id(&self) -> BackendId {
         BackendId::Pacman
@@ -595,16 +666,25 @@ impl Backend for Pacman {
             && crate::util::command_exists(&self.cfg.pacman_cmd)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_available(sink)
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
     }
 
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_installed(sink)
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_updates(sink)
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
     }
 
     fn preview(&self, package: &Package, installed: bool) -> Preview {
@@ -688,65 +768,9 @@ impl Backend for Pacman {
         packages: &[Package],
         all: bool,
         remove_deps: bool,
-    ) -> std::result::Result<Vec<Plan>, String> {
-        let names = super::unique_names(packages);
-        let cmd = self.cfg.pacman_cmd.clone();
-
-        // A full sysupgrade syncs itself. Anything narrower (install, or a
-        // selected update) must refresh the real database first, otherwise
-        // pacman would reinstall the stale version. That is a partial upgrade
-        // on a rolling release, which the flow warns about.
-        let (label, argv, sync_first) = match action {
-            Action::Install => {
-                let Some(selected) = super::require_names(&names) else {
-                    return Ok(Vec::new());
-                };
-                let label =
-                    super::plan_label("pacman", "install", selected.len(), "package", "packages");
-                let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
-                argv.push("--".into());
-                argv.extend(selected.iter().cloned());
-                (label, argv, true)
-            }
-            Action::Update if all => (
-                "pacman — full system upgrade".to_string(),
-                vec![cmd, "-Syu".into(), "--noconfirm".into()],
-                false,
-            ),
-            Action::Update => {
-                let Some(selected) = super::require_names(&names) else {
-                    return Ok(Vec::new());
-                };
-                let label =
-                    super::plan_label("pacman", "update", selected.len(), "package", "packages");
-                let mut argv = vec![cmd, "-S".into(), "--needed".into(), "--noconfirm".into()];
-                argv.push("--".into());
-                argv.extend(selected.iter().cloned());
-                (label, argv, true)
-            }
-            Action::Remove => {
-                let Some(selected) = super::require_names(&names) else {
-                    return Ok(Vec::new());
-                };
-                let label =
-                    super::plan_label("pacman", "remove", selected.len(), "package", "packages");
-                let mut argv = vec![
-                    cmd,
-                    if remove_deps { "-Rs" } else { "-R" }.into(),
-                    "--noconfirm".into(),
-                ];
-                argv.push("--".into());
-                argv.extend(selected.iter().cloned());
-                (label, argv, false)
-            }
-        };
-
-        let mut plans = Vec::new();
-        if sync_first {
-            plans.push(self.sync_plan());
-        }
-        plans.push(Plan::new(BackendId::Pacman, label, argv).requiring_root());
-        Ok(plans)
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
     }
 
     fn root_refresh(&self, mode: Mode) -> Option<RefreshRequest> {

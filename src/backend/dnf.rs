@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Action, Backend, CommandSpec, DnfConfig, Plan, Preview};
+use super::{Action, Backend, BackendError, CommandSpec, DnfConfig, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::run_capture_env;
@@ -249,35 +249,8 @@ pub fn parse_update_rows(text: &str, installed: &HashMap<String, String>) -> Vec
     packages
 }
 
-impl Backend for Dnf {
-    fn id(&self) -> BackendId {
-        BackendId::Dnf
-    }
-
-    fn is_available(&self) -> bool {
-        crate::util::command_exists(&self.cfg.dnf_cmd)
-    }
-
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_available(sink)
-    }
-
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_installed(sink)
-    }
-
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_updates(sink)
-    }
-
-    fn preview(&self, package: &Package, _installed: bool) -> Preview {
-        Preview::Command(CommandSpec {
-            program: self.cfg.dnf_cmd.clone(),
-            args: vec!["info".to_string(), package.name.clone()],
-        })
-    }
-
-    fn plans(
+impl Dnf {
+    fn collect_plans(
         &self,
         action: Action,
         packages: &[Package],
@@ -345,6 +318,55 @@ impl Backend for Dnf {
         }
         let plan = Plan::new(BackendId::Dnf, label, argv).requiring_root();
         Ok(vec![plan])
+    }
+}
+
+impl Backend for Dnf {
+    fn id(&self) -> BackendId {
+        BackendId::Dnf
+    }
+
+    fn is_available(&self) -> bool {
+        crate::util::command_exists(&self.cfg.dnf_cmd)
+    }
+
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
+    }
+
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
+    }
+
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
+    }
+
+    fn preview(&self, package: &Package, _installed: bool) -> Preview {
+        Preview::Command(CommandSpec {
+            program: self.cfg.dnf_cmd.clone(),
+            args: vec!["info".to_string(), package.name.clone()],
+        })
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
     }
 
     fn root_refresh(&self, mode: Mode) -> Option<super::RefreshRequest> {

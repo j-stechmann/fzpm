@@ -6,7 +6,7 @@ use std::path::Path;
 use flate2::read::GzDecoder;
 use std::io::Read;
 
-use super::{Action, AptConfig, Backend, CommandSpec, Plan, Preview};
+use super::{Action, AptConfig, Backend, BackendError, CommandSpec, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::{parallel_map, run_capture_env};
@@ -262,35 +262,8 @@ impl Apt {
     }
 }
 
-impl Backend for Apt {
-    fn id(&self) -> BackendId {
-        BackendId::Apt
-    }
-
-    fn is_available(&self) -> bool {
-        self.cfg.dpkg_status.exists() && crate::util::command_exists(&self.cfg.apt_get)
-    }
-
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_available(sink)
-    }
-
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_installed(sink)
-    }
-
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_updates(sink)
-    }
-
-    fn preview(&self, package: &Package, _installed: bool) -> Preview {
-        Preview::Command(CommandSpec {
-            program: self.cfg.apt_list.clone(),
-            args: vec!["show".to_string(), package.name.clone()],
-        })
-    }
-
-    fn plans(
+impl Apt {
+    fn collect_plans(
         &self,
         action: Action,
         packages: &[Package],
@@ -371,6 +344,55 @@ impl Backend for Apt {
                 .requiring_root(),
         );
         Ok(plans)
+    }
+}
+
+impl Backend for Apt {
+    fn id(&self) -> BackendId {
+        BackendId::Apt
+    }
+
+    fn is_available(&self) -> bool {
+        self.cfg.dpkg_status.exists() && crate::util::command_exists(&self.cfg.apt_get)
+    }
+
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
+    }
+
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
+    }
+
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
+    }
+
+    fn preview(&self, package: &Package, _installed: bool) -> Preview {
+        Preview::Command(CommandSpec {
+            program: self.cfg.apt_list.clone(),
+            args: vec!["show".to_string(), package.name.clone()],
+        })
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
     }
 
     fn root_refresh(&self, mode: Mode) -> Option<super::RefreshRequest> {

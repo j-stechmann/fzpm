@@ -6,6 +6,7 @@ pub mod dnf;
 pub mod flatpak;
 pub mod pacman;
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -282,6 +283,53 @@ impl Plan {
     }
 }
 
+/// A backend failure with a user-facing message.
+///
+/// Backends keep producing the same messages as before; the type gives the
+/// manager one place to decide whether the backend already named itself.
+#[derive(Clone, Debug)]
+pub struct BackendError {
+    message: String,
+}
+
+impl BackendError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+impl From<String> for BackendError {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
+impl From<&str> for BackendError {
+    fn from(message: &str) -> Self {
+        Self::new(message)
+    }
+}
+
+impl From<BackendError> for AppError {
+    fn from(err: BackendError) -> Self {
+        AppError::new(err.message)
+    }
+}
+
 /// A program invocation a backend wants the preview or detail path to run.
 #[derive(Clone, Debug)]
 pub struct CommandSpec {
@@ -302,15 +350,24 @@ pub enum Preview {
 pub trait Backend: Send + Sync {
     fn id(&self) -> BackendId;
     fn is_available(&self) -> bool;
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String>;
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String>;
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String>;
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError>;
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError>;
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError>;
     /// Stream every package relevant to `mode` through `sink`.
     fn list(
         &self,
         mode: Mode,
         sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
+    ) -> std::result::Result<usize, BackendError> {
         match mode {
             Mode::Available => self.list_available(sink),
             Mode::Installed => self.list_installed(sink),
@@ -336,7 +393,7 @@ pub trait Backend: Send + Sync {
         packages: &[Package],
         all: bool,
         remove_deps: bool,
-    ) -> std::result::Result<Vec<Plan>, String>;
+    ) -> std::result::Result<Vec<Plan>, BackendError>;
 
     /// A refresh that requires root before `list` can return fresh data.
     /// Rootless refreshes belong inside `list`; this is only for the cases
@@ -459,6 +516,17 @@ fn make_apt(config: &Config) -> Option<Arc<dyn Backend>> {
 
 fn make_dnf(config: &Config) -> Option<Arc<dyn Backend>> {
     make_backend(config, BackendId::Dnf, || dnf::Dnf::new(config.dnf.clone()))
+}
+
+/// Prefix a backend failure with its id unless the message already names it.
+fn plan_error(id: &BackendId, err: BackendError) -> AppError {
+    let message = err.message();
+    let already_named = message.starts_with(id.as_str()) || message.starts_with(id.label());
+    AppError::new(if already_named {
+        message.to_string()
+    } else {
+        format!("{}: {}", id, message)
+    })
 }
 
 impl Manager {
@@ -694,7 +762,7 @@ impl Manager {
                     };
                     let (count, error) = match result {
                         Ok(n) => (n, None),
-                        Err(err) => (count, Some(err)),
+                        Err(err) => (count, Some(err.to_string())),
                     };
                     let _ = tx.send(RefreshMsg::Done {
                         backend: backend.id(),
@@ -742,14 +810,7 @@ impl Manager {
             }
             let mut produced = backend
                 .plans(action, &subset, all, remove_deps)
-                .map_err(|e| {
-                    let already_named = e.starts_with(id.as_str()) || e.starts_with(id.label());
-                    AppError::new(if already_named {
-                        e
-                    } else {
-                        format!("{}: {}", id, e)
-                    })
-                })?;
+                .map_err(|err| plan_error(&id, err))?;
             plans.append(&mut produced);
         }
         Ok(plans)
@@ -907,6 +968,35 @@ mod tests {
         assert_eq!(
             default_pacman_db(&dir.path().join("missing.conf")),
             PathBuf::from("/var/lib/pacman")
+        );
+    }
+
+    #[test]
+    fn backend_errors_preserve_messages_and_prefix_rules() {
+        let err = BackendError::new("pacman -Qu failed");
+        assert_eq!(err.to_string(), "pacman -Qu failed");
+        assert_eq!(err.message(), "pacman -Qu failed");
+
+        let from_string: BackendError = String::from("from string").into();
+        assert_eq!(from_string.to_string(), "from string");
+        let from_str: BackendError = "from str".into();
+        assert_eq!(from_str.to_string(), "from str");
+
+        let app: AppError = err.into();
+        assert_eq!(app.message, "pacman -Qu failed");
+        assert_eq!(app.code, 1);
+
+        assert_eq!(
+            plan_error(&BackendId::Pacman, BackendError::new("pacman exploded")).message,
+            "pacman exploded"
+        );
+        assert_eq!(
+            plan_error(&BackendId::Pacman, BackendError::new("something failed")).message,
+            "pacman: something failed"
+        );
+        assert_eq!(
+            plan_error(&BackendId::Aur, BackendError::new("paru failed")).message,
+            "aur: paru failed"
         );
     }
 

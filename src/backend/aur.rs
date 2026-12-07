@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::pacman;
-use super::{Action, AurConfig, Backend, CommandSpec, Plan, Preview};
+use super::{Action, AurConfig, Backend, BackendError, CommandSpec, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::run_capture_env;
@@ -217,57 +217,8 @@ pub fn parse_updates_output(output: &str, installed: &HashMap<String, String>) -
     packages
 }
 
-impl Backend for Aur {
-    fn id(&self) -> BackendId {
-        BackendId::Aur
-    }
-
-    fn is_available(&self) -> bool {
-        crate::util::command_exists(&self.helper)
-    }
-
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_available(sink)
-    }
-
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_installed(sink)
-    }
-
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
-        self.collect_updates(sink)
-    }
-
-    fn preview(&self, package: &Package, installed: bool) -> Preview {
-        match &self.cfg.aur_helper {
-            Some(helper) => Preview::Command(CommandSpec {
-                program: helper.clone(),
-                args: vec![
-                    if installed { "-Qi" } else { "-Siia" }.to_string(),
-                    package.name.clone(),
-                ],
-            }),
-            None => Preview::Text(format!(
-                "No AUR helper is available.\nAUR URL : https://aur.archlinux.org/packages/{}\n",
-                package.name
-            )),
-        }
-    }
-
-    fn metadata_note(&self, mode: Mode) -> Option<String> {
-        self.fallback()
-            .as_ref()
-            .filter(|fallback| fallback.mode == mode)
-            .map(|fallback| fallback.note.clone())
-    }
-
-    fn metadata_failed(&self, mode: Mode) -> bool {
-        self.fallback()
-            .as_ref()
-            .is_some_and(|fallback| fallback.mode == mode)
-    }
-
-    fn plans(
+impl Aur {
+    fn collect_plans(
         &self,
         action: Action,
         packages: &[Package],
@@ -360,5 +311,76 @@ impl Backend for Aur {
         // AUR helpers run as the user but invoke sudo for the install phase.
         let plan = Plan::new(BackendId::Aur, label, argv).requiring_auth();
         Ok(vec![plan])
+    }
+}
+
+impl Backend for Aur {
+    fn id(&self) -> BackendId {
+        BackendId::Aur
+    }
+
+    fn is_available(&self) -> bool {
+        crate::util::command_exists(&self.helper)
+    }
+
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
+    }
+
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
+    }
+
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
+    }
+
+    fn preview(&self, package: &Package, installed: bool) -> Preview {
+        match &self.cfg.aur_helper {
+            Some(helper) => Preview::Command(CommandSpec {
+                program: helper.clone(),
+                args: vec![
+                    if installed { "-Qi" } else { "-Siia" }.to_string(),
+                    package.name.clone(),
+                ],
+            }),
+            None => Preview::Text(format!(
+                "No AUR helper is available.\nAUR URL : https://aur.archlinux.org/packages/{}\n",
+                package.name
+            )),
+        }
+    }
+
+    fn metadata_note(&self, mode: Mode) -> Option<String> {
+        self.fallback()
+            .as_ref()
+            .filter(|fallback| fallback.mode == mode)
+            .map(|fallback| fallback.note.clone())
+    }
+
+    fn metadata_failed(&self, mode: Mode) -> bool {
+        self.fallback()
+            .as_ref()
+            .is_some_and(|fallback| fallback.mode == mode)
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
     }
 }
