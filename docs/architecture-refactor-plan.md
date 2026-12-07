@@ -60,6 +60,7 @@ change at a time. It is a working plan, not a contract for users.
 | 2.6 | Global + per-backend config | done | `16c70bc` |
 | 2.7 | Static backend registry; no Custom | done | `595d332` |
 | 2.8 | Split backend core into api/config/manager/types/util | done | `65ddf6b` |
+| 2.9 | Split apt parsing into `apt/parse.rs` | done | `a43221c` |
 | 3.2 | ActionRunner + Selection/RemovalMode | done | `6894393` |
 | 3.2b | Split `ActionRunner::run` | done | `32bf45e` |
 | 3.5 | Move action execution to `flow/action.rs` | done | `2eb177d` |

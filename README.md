@@ -807,7 +807,9 @@ src/
     flatpak/
       parse.rs   list/remote-ls text and JSON parsing
       plan.rs    scope grouping and install/update/remove plans
-    apt.rs       Packages/dpkg parsing and apt plans
+    apt.rs       apt backend, listing and plans
+    apt/
+      parse.rs   Packages/dpkg/apt list parsing
     dnf.rs       repoquery-based dnf backend
   util.rs        paths, sizes, timestamps, shell quoting, safe stdout
   output.rs      human/JSON output routing
