@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use super::Flatpak;
 use super::parse::installation_id;
 use crate::backend::plan_label;
-use crate::backend::{Action, BackendId, Plan};
-use crate::model::Package;
+use crate::backend::{Action, Plan};
+use crate::model::{BackendId, Package};
 
 impl Flatpak {
     /// Group the selected rows by installation scope. A full upgrade always
