@@ -15,9 +15,9 @@ change at a time. It is a working plan, not a contract for users.
 
 | Wave | Item | Status | Commit |
 |------|------|--------|--------|
-| 0.1 | Contract tests | done | pending commit |
+| 0.1 | Contract tests | done | `bdcc5e6` |
 | 0.2 | Architecture doc | done | `179142a` |
-| 0.3 | Architecture metrics script | done | pending commit |
+| 0.3 | Architecture metrics script | done | `bdcc5e6` |
 | 1.1 | Mode consolidation | done | `ed4c0c7` |
 | 1.2 | Package key helpers | done | `f51ff26` |
 | 1.3 | Version/extra accessors | done | `09f934c` |
