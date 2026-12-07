@@ -1,0 +1,124 @@
+# fzpm architecture
+
+This document describes the current module boundaries after the architecture
+refactor. The historical problem list and the ordered migration backlog live
+in [`architecture-refactor-plan.md`](architecture-refactor-plan.md).
+
+## Data flow
+
+```
+main.rs (clap)
+  → flow.rs (ActionRunner, explicit-name resolution, commands)
+      → backend/ (Backend trait, Manager, static registry)
+      → cache/ (Snapshot, writers, locks, generation tokens)
+      → picker/ (fzf session, live refresh writer, reload, signals)
+      → preview.rs (backend-owned info-card commands)
+      → sudo.rs / cancel.rs / terminal.rs
+```
+
+The CLI is a thin dispatcher. `flow` owns use-case orchestration; it does not
+spell out package-manager command lines. Backends own their listing, preview,
+install-detail, refresh and plan behavior. The cache is a separate subsystem
+with explicit locking and validation.
+
+## Source modules
+
+- `cli.rs` — clap definitions only.
+- `main.rs` — parse, dispatch, map `AppError` to process exit codes and JSON.
+- `flow.rs` — `App`, `ActionRunner` (`Selection`, `RemovalMode`), name
+  resolution (`NameRequest`, `EvidenceIndex`, `OwnerScan`) and non-interactive
+  command modules under `flow/commands/`.
+- `flow/refresh.rs` — cache rebuild orchestration and the sudo policy for
+  root-requiring metadata refreshes.
+- `flow/report.rs` — JSON action/command result objects.
+- `stat.rs` — `CacheHealth`, the one definition of fresh/stale coverage, and
+  the shared refresh-stat builder used by synchronous refresh and the picker.
+- `key.rs` — cache-key syntax: generic `backend:repo:scope:name` and Flatpak
+  installed/update refs (`flatpak:origin:installation:app:branch:arch`).
+- `backend/` — the `Backend` trait, `Manager`, `Config`/`GlobalConfig` and the
+  `BACKENDS` registry. Each backend owns its config struct, listing commands,
+  plans, preview and install-detail enrichment.
+- `cache/` — paths, metadata, locks, action markers/generation, `Snapshot`
+  reads and validation, atomic writes, clear and session files. The parent
+  `cache.rs` is a re-export surface.
+- `picker/` — `FzfProcess`, `PickerSession`, `RefreshWriter`,
+  `ReloadController` and signal handling. `picker.rs` orchestrates them.
+- `preview.rs` — asks the owning backend for a `CommandSpec` or generated text;
+  it no longer matches on backend ids itself.
+- `model.rs` — `Package`, `BackendId`, `Status`, display helpers and the
+  tab-separated record format.
+- `util.rs`, `output.rs`, `error.rs` — shared process, formatting, output and
+  error utilities.
+
+## Backend contract
+
+`Backend` requires:
+
+- `id` and `is_available`;
+- `list_available`, `list_installed` and `list_updates` (a default `list(mode)`
+  dispatches to them);
+- `plans(action, packages, all, remove_deps)`.
+
+Optional hooks:
+
+- `preview(package, installed) -> Preview` — a `CommandSpec` or generated text;
+- `resolve_install_details(packages)` — fill in the version/source the manager
+  would use;
+- `root_refresh(mode) -> Option<RefreshRequest>`;
+- `metadata_note(mode)` and `metadata_failed(mode)`.
+
+Adding a backend:
+
+1. Add a `BackendId` variant.
+2. Add a per-backend config struct and populate it in `Config::from_env`.
+3. Implement `Backend`.
+4. Add one row to `BACKENDS` in `backend/mod.rs`.
+5. Add packaging and the matrix/docs updates required by `CONTRIBUTING.md`.
+
+Detection order lives only in the `BACKENDS` table; the final manager order is
+still sorted by `BackendId::priority`.
+
+## Cache invariants
+
+- A cache mode is one coherent snapshot: `meta.json` records the index hash,
+  record hash, backend statistics and the record-shard manifest.
+- `Snapshot::read(mode, Validation::{Index, Records})` takes one mode lock and
+  returns partial data plus a coherence verdict. `Snapshot::load` requires
+  coherence.
+- `Index` validates counts, the index digest and the shard manifest;
+  `Records` also parses records and validates their hashes and key equality.
+- Generation tokens invalidate a snapshot when an action started a command;
+  action markers track running writers.
+- `RootLock` and `ModeLock` serialize root-version changes and per-mode
+  read/write cycles. `RootLock::acquire` is fallible; callers either hold the
+  lock or explicitly degrade with a warning/fallback.
+- Writes are atomic (temporary file + rename), and shards are independently
+  hashed so same-size corruption is rejected.
+
+## Picker lifecycle
+
+`picker::pick` coordinates:
+
+1. `ReloadController` for the optional fzf `--listen` socket.
+2. `PickerSession` for snapshot/session file cleanup.
+3. `sigint::SigintGuard` for Ctrl+C handling across the handoff.
+4. `FzfProcess` for spawning, stdin/stdout and reaping fzf.
+5. `RefreshWriter` for streaming refreshed rows, preview session records,
+   cache persistence and the authoritative reload.
+
+Cancellation kills the refresh process group, removes the session/snapshot
+files, and restores the previous SIGINT disposition before any package action
+runs.
+
+## Test layers
+
+- `tests/cli.rs` and `tests/e2e/` — fixture-driven CLI, backend, picker,
+  preview, cache and signal tests. `tests/e2e/main.rs` owns shared fixtures;
+  scenarios live in `tests/e2e/{cli,cache,backends,picker,preview,signals}.rs`.
+- `tests/common/mod.rs` — temporary pacman databases and fake package
+  managers, fzf, sudo and terminals.
+- `tests/fuzz_regressions.rs` and `fuzz/` — deterministic regressions and
+  libFuzzer targets for untrusted parsers.
+- `tests/podman/`, `tests/visual/`, `tests/packaging.sh` — real-container
+  matrices. Their shared scaffolding is `tests/lib/matrix.sh`.
+- `.github/actions/rust-setup/` — the CI toolchain/cache composite action.

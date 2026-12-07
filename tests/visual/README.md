@@ -1,7 +1,10 @@
 # Visual UX distro tests
 
 `run.sh` builds the same statically linked `fzpm` binary and drives the real
-interactive picker inside four ephemeral Podman containers:
+interactive picker inside four ephemeral Podman containers. Shared scaffolding
+(slugging, image pulls, static build, summaries, failure tails) lives in
+`tests/lib/matrix.sh`; this runner keeps its own container invocation,
+assertions and capture handling.
 
 | Image | Package manager | fzf |
 | --- | --- | --- |
@@ -53,7 +56,8 @@ early exit cannot look green just because it emitted one check first.
 
 `.github/workflows/ci.yml` runs this matrix on pull requests and branch pushes
 targeting `develop`, `master`, `release/**` or `hotfix/**`. The job installs
-Podman and the `x86_64-unknown-linux-gnu` Rust target, runs the runner through
+Rust through `.github/actions/rust-setup` (including the
+`x86_64-unknown-linux-gnu` target), installs Podman, runs the runner through
 `sudo` so Podman uses rootful storage, and uploads `target/visual-logs/` and
 `target/visual-artifacts/` as workflow artifacts.
 

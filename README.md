@@ -748,21 +748,38 @@ src/
   main.rs        clap entry point, command dispatch, exit codes
   lib.rs         library entry point shared by the binary, tests and fuzzers
   cli.rs         command-line interface definitions
-  flow.rs        install/update/remove orchestration and confirmation
+  key.rs         cache-key syntax (generic and Flatpak refs)
+  stat.rs        CacheHealth, staleness rules and refresh-stat builder
+  flow.rs        action orchestration, ActionRunner and name resolution
   flow/
-    commands.rs  non-interactive list/search/cache commands
+    commands.rs  shared list/search/cache-readiness helpers
+    commands/
+      list.rs search.rs cache_cmd.rs
     refresh.rs   cache rebuild and root-refresh policy
-    details.rs   manager queries used by the confirmation table
     report.rs    JSON action result objects
-  sudo.rs        shared sudo authentication policy
-  cancel.rs      cancellable refresh scopes and killable process groups
-  picker.rs      fzf launch, live streaming writer, selection table
-  preview.rs     package-manager stanza preview and update ALL plan card
+  picker.rs      picker orchestration and selection table
+  picker/
+    fzf.rs       FzfProcess, command line and selection reading
+    reload.rs    ReloadController and the --listen socket
+    session.rs   PickerSession temporary-file cleanup
+    signals.rs   SIGINT guards and fzf signal forwarding
+    writer.rs    RefreshWriter live cache stream
+  preview.rs     backend-owned preview dispatch and update ALL card
   terminal.rs    desktop launcher: terminal detection, cache and detached spawn
-  cache.rs       atomic cache index/record store, session index, lookups
+  cache.rs       cache module root and public re-exports
+  cache/
+    action.rs    action markers and generation tokens
+    clear.rs     cache clear and pending-directory handling
+    lock.rs      RootLock and ModeLock
+    meta.rs      CacheMeta/ShardInfo and metadata reads
+    paths.rs     cache paths and shard selection
+    read.rs      Snapshot, IndexEntry, lookups
+    session.rs   session/snapshot/prune files
+    validate.rs  hashes, manifests and coherence rules
+    write.rs     atomic snapshot writes and refresh merge
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/
-    mod.rs       Backend trait, Manager, parallel refresh, Plan/action model
+    mod.rs       Backend trait, Manager, registry table, Plan/Preview model
     pacman.rs    sync/local DB parsing (gzip/zstd/tar), updates, pacman plans
     aur.rs       paru/yay listing and AUR plans
     flatpak.rs   remote-ls/list/updates and scoped flatpak plans
@@ -774,7 +791,9 @@ src/
 tests/
   common/mod.rs  temporary pacman DBs, fake package managers, fake fzf
   cli.rs         end-to-end CLI and timing tests
-  e2e.rs         exhaustive command/backend/error/picker/preview coverage
+  e2e/main.rs    shared e2e fixtures and module roots
+  e2e/           cli, cache, backends, picker, preview and signals scenarios
+  lib/matrix.sh  shared podman/visual/packaging runner scaffolding
   fuzz_regressions.rs  deterministic random-input regressions (always on)
   fuzz.sh        libFuzzer runner for every untrusted parser
   coverage.sh    LLVM line/region coverage report
@@ -789,13 +808,15 @@ fuzz/
   dict/          libFuzzer dictionaries (pacman DB magic, sections)
 ```
 
-Adding a backend means implementing `Backend` (`id`, `is_available`, `list`,
-`plans`) and registering it in `Manager::detect`. It also means adding
-packaging for that manager's ecosystem under `packaging/` or `debian/` (and
-the reverse: new packaging must add the matching backend, or document why it
-cannot). See `packaging/README.md` and the rule in `CONTRIBUTING.md`.
-Everything else — the picker, cache format, preview, confirmation, sudo, JSON
-output — is backend-agnostic.
+Adding a backend means implementing `Backend` (`id`, `is_available`,
+`list_available`/`list_installed`/`list_updates`, `plans`, and optional
+`preview`/`resolve_install_details`/`root_refresh` hooks), adding its config
+struct and `Config::from_env` fields, adding one row to the `BACKENDS` registry
+in `backend/mod.rs`, and adding packaging for that manager's ecosystem under
+`packaging/` or `debian/` (and the reverse: new packaging must add the matching
+backend, or document why it cannot). See `packaging/README.md` and the rule in
+`CONTRIBUTING.md`. The flow, cache, picker and output layers stay
+backend-agnostic; each backend owns its own command lines and preview.
 
 ## Testing
 
@@ -817,8 +838,10 @@ it prints a per-layer summary and logs to `target/suite-logs/`. Set
 their targets concurrently and accept `FZPM_FUZZ_JOBS` / `FZPM_PODMAN_JOBS` /
 `FZPM_VISUAL_JOBS` / `FZPM_PACKAGING_JOBS` caps.
 
-See `tests/README.md` for the full matrix and prerequisites. The fixture-based
-suite uses temporary pacman databases (gzip, zstd and plain tar archives), fake
+See `tests/README.md` for the full matrix and prerequisites. End-to-end
+scenarios live under `tests/e2e/`; the Podman, visual and packaging runners
+share `tests/lib/matrix.sh`. The fixture-based suite uses temporary pacman
+databases (gzip, zstd and plain tar archives), fake
 `pacman`/`paru`/`apt`/`dnf`/`flatpak`/`sudo`/`fzf` executables, and a real pty
 via `script` for the confirmation flows.
 
