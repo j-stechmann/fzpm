@@ -30,6 +30,24 @@ struct ScratchState {
     metadata_failed: bool,
 }
 
+impl ScratchState {
+    fn missing(note: impl Into<String>) -> Self {
+        Self {
+            dbpath: None,
+            note: note.into(),
+            metadata_failed: false,
+        }
+    }
+
+    fn failed(note: impl Into<String>) -> Self {
+        Self {
+            dbpath: None,
+            note: note.into(),
+            metadata_failed: true,
+        }
+    }
+}
+
 /// All active sync databases. This is only used to look up metadata for the
 /// names the package manager reports; no repository precedence is applied.
 fn sync_dbs_in(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -219,36 +237,20 @@ impl Pacman {
         let cancel = cancel::current().unwrap_or_default();
 
         if !command_exists(&self.cfg.checkupdates_cmd) {
-            if dir.is_dir()
-                && let Some(_lock) = try_lock_scratch(&dir)
-            {
-                let _ = std::fs::remove_file(&marker);
-            }
-            return ScratchState {
-                dbpath: None,
-                note:
-                    "checkupdates (pacman-contrib) is not installed; using the local sync databases"
-                        .to_string(),
-                metadata_failed: false,
-            };
+            clear_scratch_marker(&dir, &marker);
+            return ScratchState::missing(
+                "checkupdates (pacman-contrib) is not installed; using the local sync databases",
+            );
         }
         // Mark before creating the scratch directory: a crash in this window
         // must not leave an unrecognizable version directory behind.
         let _ = crate::cache::mark_cache_root();
         if let Err(err) = std::fs::create_dir_all(&dir) {
-            if dir.is_dir()
-                && let Some(_lock) = try_lock_scratch(&dir)
-            {
-                let _ = std::fs::remove_file(&marker);
-            }
-            return ScratchState {
-                dbpath: None,
-                note: format!(
-                    "cannot create {}: {err}; using the local sync databases",
-                    dir.display()
-                ),
-                metadata_failed: true,
-            };
+            clear_scratch_marker(&dir, &marker);
+            return ScratchState::failed(format!(
+                "cannot create {}: {err}; using the local sync databases",
+                dir.display()
+            ));
         }
 
         // Several fzpm instances can share this scratch database. Hold a
@@ -256,15 +258,10 @@ impl Pacman {
         // they fight over pacman's lock and retry, multiplying mirror traffic.
         let _lock = match lock_scratch(&dir, &cancel) {
             Ok(lock) => lock,
+            // Even a scratch database left by an earlier successful run is not
+            // evidence that this refresh reached the network.
             Err(err) => {
-                // Even a scratch database left by an earlier successful run is
-                // not evidence that this refresh reached the network, so the
-                // listing must not be presented as current metadata.
-                return ScratchState {
-                    dbpath: None,
-                    note: format!("{err}; using the local sync databases"),
-                    metadata_failed: true,
-                };
+                return ScratchState::failed(format!("{err}; using the local sync databases"));
             }
         };
 
@@ -273,14 +270,14 @@ impl Pacman {
         if let Err(err) = std::fs::remove_file(&marker)
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            return ScratchState {
-                dbpath: None,
-                note: format!(
-                    "cannot withdraw the scratch marker: {err}; using the local sync databases"
-                ),
-                metadata_failed: true,
-            };
+            return ScratchState::failed(format!(
+                "cannot withdraw the scratch marker: {err}; using the local sync databases"
+            ));
         }
+        self.run_checkupdates(dir, &marker, &cancel)
+    }
+
+    fn run_checkupdates(&self, dir: PathBuf, marker: &Path, cancel: &CancelToken) -> ScratchState {
         let mut last_detail = String::new();
         let mut last_status = None;
         for attempt in 0..3 {
@@ -294,14 +291,10 @@ impl Pacman {
             ) {
                 Ok(output) => output,
                 Err(err) => {
-                    let _ = std::fs::remove_file(&marker);
-                    return ScratchState {
-                        dbpath: None,
-                        note: format!(
-                            "checkupdates could not start: {err}; using the local sync databases"
-                        ),
-                        metadata_failed: true,
-                    };
+                    let _ = std::fs::remove_file(marker);
+                    return ScratchState::failed(format!(
+                        "checkupdates could not start: {err}; using the local sync databases"
+                    ));
                 }
             };
             let fresh = matches!(output.status.code(), Some(0) | Some(2)) && sync_dir_has_dbs(&dir);
@@ -309,14 +302,10 @@ impl Pacman {
                 // The marker is what previews and -Si lookups trust. It is
                 // removed only if every attempt fails, so a failed refresh can
                 // never leave a half-written scratch database looking fresh.
-                if let Err(err) = std::fs::write(&marker, b"ok\n") {
-                    return ScratchState {
-                        dbpath: None,
-                        note: format!(
-                            "checkupdates succeeded but the scratch marker could not be written: {err}; using the local sync databases"
-                        ),
-                        metadata_failed: true,
-                    };
+                if let Err(err) = std::fs::write(marker, b"ok\n") {
+                    return ScratchState::failed(format!(
+                        "checkupdates succeeded but the scratch marker could not be written: {err}; using the local sync databases"
+                    ));
                 }
                 return ScratchState {
                     dbpath: Some(dir),
@@ -335,19 +324,8 @@ impl Pacman {
             }
         }
 
-        let _ = std::fs::remove_file(&marker);
-        let note = if !last_detail.is_empty() {
-            format!("checkupdates failed: {last_detail}; using the local sync databases")
-        } else if let Some(status) = last_status {
-            format!("checkupdates failed ({status}); using the local sync databases")
-        } else {
-            "checkupdates produced no sync databases; using the local sync databases".to_string()
-        };
-        ScratchState {
-            dbpath: None,
-            note,
-            metadata_failed: true,
-        }
+        let _ = std::fs::remove_file(marker);
+        ScratchState::failed(checkupdates_failure_note(&last_detail, last_status))
     }
 
     fn with_dbpath(&self, args: &[&str], dbpath: Option<&Path>) -> Vec<String> {
@@ -656,6 +634,23 @@ impl Pacman {
     }
 }
 
+fn clear_scratch_marker(dir: &Path, marker: &Path) {
+    if dir.is_dir()
+        && let Some(_lock) = try_lock_scratch(dir)
+    {
+        let _ = std::fs::remove_file(marker);
+    }
+}
+
+fn checkupdates_failure_note(detail: &str, status: Option<std::process::ExitStatus>) -> String {
+    if !detail.is_empty() {
+        format!("checkupdates failed: {detail}; using the local sync databases")
+    } else if let Some(status) = status {
+        format!("checkupdates failed ({status}); using the local sync databases")
+    } else {
+        "checkupdates produced no sync databases; using the local sync databases".to_string()
+    }
+}
 impl Backend for Pacman {
     fn id(&self) -> BackendId {
         BackendId::Pacman
