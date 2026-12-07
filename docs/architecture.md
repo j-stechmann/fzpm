@@ -38,9 +38,12 @@ with explicit locking and validation.
   the shared refresh-stat builder used by synchronous refresh and the picker.
 - `key.rs` — cache-key syntax: generic `backend:repo:scope:name` and Flatpak
   installed/update refs (`flatpak:origin:installation:app:branch:arch`).
-- `backend/` — the `Backend` trait, `Manager`, `Config`/`GlobalConfig` and the
-  `BACKENDS` registry. Each backend owns its config struct, listing commands,
-  plans, preview and install-detail enrichment.
+- `backend/` — the `Backend` trait (`api.rs`), `Manager` and refresh
+  orchestration (`manager.rs`), `Action`/`Plan`/`Preview`/`BackendError`
+  types (`types.rs`), `Config`/`GlobalConfig` (`config.rs`) and shared plan
+  label/name/command helpers (`util.rs`). `mod.rs` is a re-export surface;
+  each backend owns its listing commands, plans, preview and install-detail
+  enrichment.
 - `cache/` — paths, metadata, locks, action markers/generation, `Snapshot`
   reads and validation, atomic writes, clear and session files. The parent
   `cache.rs` is a re-export surface.

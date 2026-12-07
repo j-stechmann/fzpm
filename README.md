@@ -781,7 +781,12 @@ src/
     write.rs     atomic snapshot writes and refresh merge
   model.rs       Package/BackendId/Status, display and TSV record format
   backend/
-    mod.rs       Backend trait, Manager, registry table, Plan/Preview model
+    mod.rs       module root and public re-export surface
+    api.rs       Backend trait
+    manager.rs   Manager, refresh orchestration, preview/details dispatch
+    types.rs     Action, Plan, Preview, BackendError, RefreshRequest
+    config.rs    GlobalConfig and per-backend config structs
+    util.rs      plan labels, unique names, command capture helpers
     pacman.rs    Pacman backend and plans
     pacman/
       scratch.rs scratch sync, locking and fallback
