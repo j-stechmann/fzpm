@@ -2,17 +2,17 @@
 
 use std::collections::HashMap;
 
-use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
+use super::{Action, Backend, CommandSpec, DnfConfig, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::run_capture_env;
 
 pub struct Dnf {
-    cfg: Config,
+    cfg: DnfConfig,
 }
 
 impl Dnf {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: DnfConfig) -> Self {
         Self { cfg }
     }
 

@@ -78,7 +78,7 @@ pub(super) fn refresh_and_cache(
     match policy {
         RefreshPolicy::Explicit => run_root_refreshes(app, &requests, &mut root_refreshed),
         RefreshPolicy::Automatic => {
-            let remedy = if app.config.no_sudo {
+            let remedy = if app.config.global.no_sudo {
                 "FZPM_NO_SUDO is set; unset it or refresh that metadata as root"
             } else {
                 "run `fzpm cache refresh` to update it"
@@ -265,7 +265,7 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
     // be skipped become warnings in the same position.
     let mut actions = Vec::new();
     for request in requests {
-        if request.needs_root && !is_root() && app.config.no_sudo {
+        if request.needs_root && !is_root() && app.config.global.no_sudo {
             actions.push(RefreshAction::Skip(format!(
                 "skipping {} metadata refresh because sudo is disabled (FZPM_NO_SUDO)",
                 request.backend.label()

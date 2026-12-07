@@ -514,7 +514,7 @@ fn picker_command(
     // enabled backends through the environment. Forward an explicit
     // `--backend`/`FZPM_BACKENDS` filter so the ALL card cannot advertise a
     // manager the action excluded.
-    if let Some(enabled) = &manager.config.enabled {
+    if let Some(enabled) = &manager.config.global.enabled {
         let value = enabled
             .iter()
             .map(|id| id.as_str())
@@ -877,22 +877,35 @@ mod tests {
     #[test]
     fn picker_forwards_the_backend_filter_to_preview() {
         let config = crate::backend::Config {
-            pacman_db: PathBuf::from("/tmp"),
-            pacman_cmd: "pacman".into(),
-            checkupdates_cmd: "checkupdates".into(),
-            aur_helper: None,
-            flatpak_cmd: "flatpak".into(),
-            apt_get: "apt-get".into(),
-            apt_list: "apt".into(),
-            apt_lists: PathBuf::from("/tmp"),
-            dpkg_status: PathBuf::from("/tmp/status"),
-            dnf_cmd: "dnf".into(),
-            no_sudo: false,
-            confirm: false,
-            enabled: Some(vec![
-                crate::model::BackendId::Pacman,
-                crate::model::BackendId::Apt,
-            ]),
+            global: crate::backend::GlobalConfig {
+                no_sudo: false,
+                confirm: false,
+                enabled: Some(vec![
+                    crate::model::BackendId::Pacman,
+                    crate::model::BackendId::Apt,
+                ]),
+            },
+            pacman: crate::backend::PacmanConfig {
+                pacman_db: PathBuf::from("/tmp"),
+                pacman_cmd: "pacman".into(),
+                checkupdates_cmd: "checkupdates".into(),
+            },
+            aur: crate::backend::AurConfig {
+                aur_helper: None,
+                pacman_db: PathBuf::from("/tmp"),
+            },
+            flatpak: crate::backend::FlatpakConfig {
+                flatpak_cmd: "flatpak".into(),
+            },
+            apt: crate::backend::AptConfig {
+                apt_get: "apt-get".into(),
+                apt_list: "apt".into(),
+                apt_lists: PathBuf::from("/tmp"),
+                dpkg_status: PathBuf::from("/tmp/status"),
+            },
+            dnf: crate::backend::DnfConfig {
+                dnf_cmd: "dnf".into(),
+            },
         };
         let manager = Manager::detect(config);
         let options = PickerOptions {

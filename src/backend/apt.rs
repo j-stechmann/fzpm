@@ -6,17 +6,17 @@ use std::path::Path;
 use flate2::read::GzDecoder;
 use std::io::Read;
 
-use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
+use super::{Action, AptConfig, Backend, CommandSpec, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::{parallel_map, run_capture_env};
 
 pub struct Apt {
-    cfg: Config,
+    cfg: AptConfig,
 }
 
 impl Apt {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: AptConfig) -> Self {
         Self { cfg }
     }
 

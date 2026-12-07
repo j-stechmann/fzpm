@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use flate2::read::GzDecoder;
 use tar::Archive;
 
-use super::{Action, Backend, CommandSpec, Config, Plan, Preview, RefreshRequest};
+use super::{Action, Backend, CommandSpec, PacmanConfig, Plan, Preview, RefreshRequest};
 use crate::cache::Mode;
 use crate::cancel::{self, CancelToken};
 use crate::model::{BackendId, Package, Status};
@@ -189,13 +189,13 @@ pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
 }
 
 pub struct Pacman {
-    cfg: Config,
+    cfg: PacmanConfig,
     scratch: OnceLock<ScratchState>,
     scratch_fallback: Arc<AtomicBool>,
 }
 
 impl Pacman {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: PacmanConfig) -> Self {
         Self {
             cfg,
             scratch: OnceLock::new(),

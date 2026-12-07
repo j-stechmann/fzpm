@@ -114,7 +114,7 @@ struct ModeInfo {
 pub fn cache_info(app: &App) -> Result<i32> {
     let _root_lock = cache::RootLock::acquire(false);
     warn_unavailable_backends(app);
-    let view_filtered = app.manager.config.enabled.is_some();
+    let view_filtered = app.manager.config.global.enabled.is_some();
     let view_ids = app.manager.ids();
     let no_view_backend = view_filtered && view_ids.is_empty();
     let mut infos = Vec::new();

@@ -261,7 +261,7 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
 /// empty view. Used only to avoid recommending a command that would skip the
 /// same refresh again.
 fn no_sudo_blocks_refresh(app: &App, mode: Mode) -> bool {
-    !is_root() && app.config.no_sudo && !app.manager.root_refreshes(mode).is_empty()
+    !is_root() && app.config.global.no_sudo && !app.manager.root_refreshes(mode).is_empty()
 }
 
 /// The per-backend reason for an empty view, when the cache metadata has one.
@@ -1324,7 +1324,7 @@ fn completion_message(action: Action, all: bool, package_count: usize) -> String
 fn confirm(app: &App, action: Action) -> Result<bool> {
     // Actions run straight through by default. `FZPM_CONFIRM` opts back
     // into the interactive prompt, which `--yes` can still skip.
-    if !app.config.confirm || app.opts.yes {
+    if !app.config.global.confirm || app.opts.yes {
         return Ok(true);
     }
     if !std::io::stdin().is_terminal() {

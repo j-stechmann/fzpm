@@ -16,7 +16,7 @@ use crate::util::is_root;
 
 /// Whether commands on this system should be escalated with sudo.
 pub fn required(config: &Config) -> bool {
-    !is_root() && !config.no_sudo
+    !is_root() && !config.global.no_sudo
 }
 
 /// The argv actually executed for a plan, including the sudo wrapper and any

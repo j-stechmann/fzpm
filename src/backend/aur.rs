@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::pacman;
-use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
+use super::{Action, AurConfig, Backend, CommandSpec, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
 use crate::util::run_capture_env;
 
 pub struct Aur {
-    cfg: Config,
+    cfg: AurConfig,
     helper: String,
     /// A compatibility fallback that listed from the helper's local name
     /// cache because its live listing failed. It is cleared by a later live
@@ -24,7 +24,7 @@ struct FallbackListing {
 }
 
 impl Aur {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: AurConfig) -> Self {
         let helper = cfg.aur_helper.clone().unwrap_or_else(|| "paru".to_string());
         Self {
             cfg,

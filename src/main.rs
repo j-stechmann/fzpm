@@ -326,7 +326,7 @@ fn apply_backend_filter(values: &[String], config: &mut Config) -> Result<()> {
             }
         }
     }
-    config.enabled = Some(ids);
+    config.global.enabled = Some(ids);
     Ok(())
 }
 

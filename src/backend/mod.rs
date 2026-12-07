@@ -18,23 +18,78 @@ use crate::error::{AppError, Result};
 use crate::model::{BackendId, BackendStat, Package};
 use crate::util::{command_exists, count_label, env_flag, run_capture_env};
 
+/// Settings shared by every backend and the action flow.
 #[derive(Clone, Debug)]
-pub struct Config {
-    pub pacman_db: PathBuf,
-    pub pacman_cmd: String,
-    pub checkupdates_cmd: String,
-    pub aur_helper: Option<String>,
-    pub flatpak_cmd: String,
-    pub apt_get: String,
-    pub apt_list: String,
-    pub apt_lists: PathBuf,
-    pub dpkg_status: PathBuf,
-    pub dnf_cmd: String,
+pub struct GlobalConfig {
     pub no_sudo: bool,
     /// Ask for confirmation before acting (otherwise actions proceed directly).
     pub confirm: bool,
     /// When set, only these backend ids are used.
     pub enabled: Option<Vec<BackendId>>,
+}
+
+impl GlobalConfig {
+    pub fn allows(&self, id: &BackendId) -> bool {
+        match &self.enabled {
+            Some(list) => list.contains(id),
+            None => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PacmanConfig {
+    pub pacman_db: PathBuf,
+    pub pacman_cmd: String,
+    pub checkupdates_cmd: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AurConfig {
+    pub aur_helper: Option<String>,
+    /// AUR-built packages live in pacman's local database.
+    pub pacman_db: PathBuf,
+}
+
+impl AurConfig {
+    pub fn aur_helper_name(&self) -> Option<String> {
+        self.aur_helper.as_ref().map(|helper| {
+            PathBuf::from(helper)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| helper.clone())
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FlatpakConfig {
+    pub flatpak_cmd: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AptConfig {
+    pub apt_get: String,
+    pub apt_list: String,
+    pub apt_lists: PathBuf,
+    pub dpkg_status: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct DnfConfig {
+    pub dnf_cmd: String,
+}
+
+/// Runtime configuration, grouped by owner so a backend only sees its own
+/// settings.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub global: GlobalConfig,
+    pub pacman: PacmanConfig,
+    pub aur: AurConfig,
+    pub flatpak: FlatpakConfig,
+    pub apt: AptConfig,
+    pub dnf: DnfConfig,
 }
 
 impl Config {
@@ -79,41 +134,46 @@ impl Config {
         };
 
         Ok(Self {
-            pacman_db,
-            pacman_cmd: std::env::var("FZPM_PACMAN_CMD").unwrap_or_else(|_| "pacman".into()),
-            checkupdates_cmd: std::env::var("FZPM_CHECKUPDATES_CMD")
-                .unwrap_or_else(|_| "checkupdates".into()),
-            aur_helper,
-            flatpak_cmd: std::env::var("FZPM_FLATPAK_CMD").unwrap_or_else(|_| "flatpak".into()),
-            apt_get: std::env::var("FZPM_APT_GET").unwrap_or_else(|_| "apt-get".into()),
-            apt_list: std::env::var("FZPM_APT_LIST").unwrap_or_else(|_| "apt".into()),
-            apt_lists: std::env::var_os("FZPM_APT_LISTS")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/var/lib/apt/lists")),
-            dpkg_status: std::env::var_os("FZPM_DPKG_STATUS")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/var/lib/dpkg/status")),
-            dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
-            no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
-            confirm: env_flag("FZPM_CONFIRM"),
-            enabled,
+            global: GlobalConfig {
+                no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
+                confirm: env_flag("FZPM_CONFIRM"),
+                enabled,
+            },
+            pacman: PacmanConfig {
+                pacman_db: pacman_db.clone(),
+                pacman_cmd: std::env::var("FZPM_PACMAN_CMD").unwrap_or_else(|_| "pacman".into()),
+                checkupdates_cmd: std::env::var("FZPM_CHECKUPDATES_CMD")
+                    .unwrap_or_else(|_| "checkupdates".into()),
+            },
+            aur: AurConfig {
+                aur_helper,
+                pacman_db,
+            },
+            flatpak: FlatpakConfig {
+                flatpak_cmd: std::env::var("FZPM_FLATPAK_CMD").unwrap_or_else(|_| "flatpak".into()),
+            },
+            apt: AptConfig {
+                apt_get: std::env::var("FZPM_APT_GET").unwrap_or_else(|_| "apt-get".into()),
+                apt_list: std::env::var("FZPM_APT_LIST").unwrap_or_else(|_| "apt".into()),
+                apt_lists: std::env::var_os("FZPM_APT_LISTS")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/var/lib/apt/lists")),
+                dpkg_status: std::env::var_os("FZPM_DPKG_STATUS")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/var/lib/dpkg/status")),
+            },
+            dnf: DnfConfig {
+                dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
+            },
         })
     }
 
     pub fn allows(&self, id: &BackendId) -> bool {
-        match &self.enabled {
-            Some(list) => list.contains(id),
-            None => true,
-        }
+        self.global.allows(id)
     }
 
     pub fn aur_helper_name(&self) -> Option<String> {
-        self.aur_helper.as_ref().map(|helper| {
-            PathBuf::from(helper)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| helper.clone())
-        })
+        self.aur.aur_helper_name()
     }
 }
 
@@ -333,19 +393,20 @@ pub struct Manager {
 }
 
 /// Construct a backend when it is enabled and installed, then register it.
-fn register_backend<B, F>(
-    config: &Config,
+fn register_backend<B, C, F>(
+    global: &GlobalConfig,
     id: BackendId,
+    cfg: C,
     make: F,
     backends: &mut Vec<Arc<dyn Backend>>,
 ) where
     B: Backend + 'static,
-    F: FnOnce(Config) -> B,
+    F: FnOnce(C) -> B,
 {
-    if !config.allows(&id) {
+    if !global.allows(&id) {
         return;
     }
-    let backend = make(config.clone());
+    let backend = make(cfg);
     if backend.is_available() {
         backends.push(Arc::new(backend));
     }
@@ -354,17 +415,42 @@ fn register_backend<B, F>(
 impl Manager {
     pub fn detect(config: Config) -> Self {
         let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
-        let cfg = config.clone();
-        register_backend(&cfg, BackendId::Pacman, pacman::Pacman::new, &mut backends);
-        register_backend(&cfg, BackendId::Aur, aur::Aur::new, &mut backends);
+        let global = config.global.clone();
         register_backend(
-            &cfg,
+            &global,
+            BackendId::Pacman,
+            config.pacman.clone(),
+            pacman::Pacman::new,
+            &mut backends,
+        );
+        register_backend(
+            &global,
+            BackendId::Aur,
+            config.aur.clone(),
+            aur::Aur::new,
+            &mut backends,
+        );
+        register_backend(
+            &global,
             BackendId::Flatpak,
+            config.flatpak.clone(),
             flatpak::Flatpak::new,
             &mut backends,
         );
-        register_backend(&cfg, BackendId::Apt, apt::Apt::new, &mut backends);
-        register_backend(&cfg, BackendId::Dnf, dnf::Dnf::new, &mut backends);
+        register_backend(
+            &global,
+            BackendId::Apt,
+            config.apt.clone(),
+            apt::Apt::new,
+            &mut backends,
+        );
+        register_backend(
+            &global,
+            BackendId::Dnf,
+            config.dnf.clone(),
+            dnf::Dnf::new,
+            &mut backends,
+        );
         backends.sort_by_key(|b| b.id().priority());
         Self { backends, config }
     }
@@ -395,6 +481,7 @@ impl Manager {
     /// warn instead of silently narrowing a multi-backend request.
     pub fn unavailable_enabled(&self) -> Vec<BackendId> {
         self.config
+            .global
             .enabled
             .as_ref()
             .map(|list| list.iter().filter(|id| !self.has(id)).cloned().collect())
@@ -654,19 +741,21 @@ impl Manager {
 /// available; the preview path is also a direct diagnostic command.
 pub fn preview_for(config: &Config, package: &Package, installed: bool) -> Preview {
     match package.backend {
-        BackendId::Pacman => pacman::Pacman::new(config.clone()).preview(package, installed),
-        BackendId::Aur => aur::Aur::new(config.clone()).preview(package, installed),
-        BackendId::Flatpak => flatpak::Flatpak::new(config.clone()).preview(package, installed),
-        BackendId::Apt => apt::Apt::new(config.clone()).preview(package, installed),
-        BackendId::Dnf => dnf::Dnf::new(config.clone()).preview(package, installed),
+        BackendId::Pacman => pacman::Pacman::new(config.pacman.clone()).preview(package, installed),
+        BackendId::Aur => aur::Aur::new(config.aur.clone()).preview(package, installed),
+        BackendId::Flatpak => {
+            flatpak::Flatpak::new(config.flatpak.clone()).preview(package, installed)
+        }
+        BackendId::Apt => apt::Apt::new(config.apt.clone()).preview(package, installed),
+        BackendId::Dnf => dnf::Dnf::new(config.dnf.clone()).preview(package, installed),
         BackendId::Custom(_) => Preview::None,
     }
 }
 
 /// Enrich install rows using the backends that understand them.
 pub fn resolve_install_details(config: &Config, packages: &mut [Package]) {
-    pacman::Pacman::new(config.clone()).resolve_install_details(packages);
-    flatpak::Flatpak::new(config.clone()).resolve_install_details(packages);
+    pacman::Pacman::new(config.pacman.clone()).resolve_install_details(packages);
+    flatpak::Flatpak::new(config.flatpak.clone()).resolve_install_details(packages);
 }
 
 /// Helper for explicit package names that are not in the cache. They are
@@ -806,32 +895,51 @@ mod tests {
     #[test]
     fn config_allows_and_helper_names() {
         let cfg = Config {
-            pacman_db: PathBuf::from("/tmp"),
-            pacman_cmd: "pacman".into(),
-            checkupdates_cmd: "checkupdates".into(),
-            aur_helper: Some("/usr/bin/paru".into()),
-            flatpak_cmd: "flatpak".into(),
-            apt_get: "apt-get".into(),
-            apt_list: "apt".into(),
-            apt_lists: PathBuf::from("/tmp"),
-            dpkg_status: PathBuf::from("/tmp/status"),
-            dnf_cmd: "dnf".into(),
-            no_sudo: false,
-            confirm: false,
-            enabled: None,
+            global: GlobalConfig {
+                no_sudo: false,
+                confirm: false,
+                enabled: None,
+            },
+            pacman: PacmanConfig {
+                pacman_db: PathBuf::from("/tmp"),
+                pacman_cmd: "pacman".into(),
+                checkupdates_cmd: "checkupdates".into(),
+            },
+            aur: AurConfig {
+                aur_helper: Some("/usr/bin/paru".into()),
+                pacman_db: PathBuf::from("/tmp"),
+            },
+            flatpak: FlatpakConfig {
+                flatpak_cmd: "flatpak".into(),
+            },
+            apt: AptConfig {
+                apt_get: "apt-get".into(),
+                apt_list: "apt".into(),
+                apt_lists: PathBuf::from("/tmp"),
+                dpkg_status: PathBuf::from("/tmp/status"),
+            },
+            dnf: DnfConfig {
+                dnf_cmd: "dnf".into(),
+            },
         };
         assert!(cfg.allows(&BackendId::Pacman));
         assert_eq!(cfg.aur_helper_name().as_deref(), Some("paru"));
 
         let restricted = Config {
-            enabled: Some(vec![BackendId::Apt]),
+            global: GlobalConfig {
+                enabled: Some(vec![BackendId::Apt]),
+                ..cfg.global
+            },
             ..cfg
         };
         assert!(restricted.allows(&BackendId::Apt));
         assert!(!restricted.allows(&BackendId::Pacman));
 
         let no_helper = Config {
-            aur_helper: None,
+            aur: AurConfig {
+                aur_helper: None,
+                ..restricted.aur
+            },
             ..restricted
         };
         assert_eq!(no_helper.aur_helper_name(), None);

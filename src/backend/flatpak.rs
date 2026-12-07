@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Action, Backend, CommandSpec, Config, Plan, Preview};
+use super::{Action, Backend, CommandSpec, FlatpakConfig, Plan, Preview};
 use crate::model::{BackendId, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, Package, Status};
 use crate::util::run_capture;
 
 pub struct Flatpak {
-    cfg: Config,
+    cfg: FlatpakConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,7 @@ impl InstalledApp {
 }
 
 impl Flatpak {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: FlatpakConfig) -> Self {
         Self { cfg }
     }
 
