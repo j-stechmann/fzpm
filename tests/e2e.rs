@@ -21,7 +21,7 @@ fn refresh(env: &TestEnv, mode: &str) -> String {
     stdout(&output)
 }
 
-fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
+fn pty_child(env: &TestEnv, args: &str, extra_env: &[(&str, &str)]) -> std::process::Child {
     let exe = env!("CARGO_BIN_EXE_fzpm");
     let mut command = Command::new("script");
     command
@@ -32,9 +32,15 @@ fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.apply_env(&mut command);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command.spawn().expect("spawn script")
+}
+
+fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
     // These helpers exercise the opt-in confirmation prompt.
-    command.env("FZPM_CONFIRM", "1");
-    let mut child = command.spawn().expect("spawn script");
+    let mut child = pty_child(env, args, &[("FZPM_CONFIRM", "1")]);
     child
         .stdin
         .as_mut()
@@ -48,17 +54,7 @@ fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
 /// Like `pty_run`, but writes a single key and keeps stdin open so the hold
 /// prompt must return without Enter or EOF.
 fn pty_run_any_key(env: &TestEnv, args: &str, key: &str) -> std::process::Output {
-    let exe = env!("CARGO_BIN_EXE_fzpm");
-    let mut command = Command::new("script");
-    command
-        .arg("-qec")
-        .arg(format!("{exe} {args}"))
-        .arg("/dev/null")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    env.apply_env(&mut command);
-    let mut child = command.spawn().expect("spawn script");
+    let mut child = pty_child(env, args, &[]);
     let mut stdin = child.stdin.take().expect("stdin");
     stdin.write_all(key.as_bytes()).unwrap();
 

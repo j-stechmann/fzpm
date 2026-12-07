@@ -11,6 +11,24 @@ This document records the architectural problems found in the current codebase,
 the target structure, and a PR-sized backlog that can be executed one reviewable
 change at a time. It is a working plan, not a contract for users.
 
+## Progress log
+
+| Wave | Item | Status | Commit |
+|------|------|--------|--------|
+| 0.2 | Architecture doc | done | `179142a` |
+| 1.1 | Mode consolidation | done | `ed4c0c7` |
+| 1.2 | Package key helpers | done | `f51ff26` |
+| 1.3 | Version/extra accessors | done | `09f934c` |
+| 1.4 | `CacheHealth` | done | `9d7f51b` |
+| 1.5 | Snapshot validation helpers | done | `23d3fe8` |
+| 1.6 | Output through `Out` | done | `38d9502` |
+| 1.7 | Terminal atomic writer | done | `96df991` |
+| 1.8 | Test helper dedupe | done | `ac71414` |
+| 2+ | Backend/flow/cache/picker waves | pending | — |
+
+Every completed item passed `cargo fmt --check`, `cargo clippy --locked
+--all-targets -- -D warnings` and `cargo test --locked --all-targets`.
+
 ---
 
 ## 1. How the system works today
