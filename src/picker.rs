@@ -174,27 +174,16 @@ impl<'a> PickerRun<'a> {
             },
         );
 
-        let stdout = self
-            .stdout
-            .take()
-            .ok_or_else(|| AppError::new("fzf stdout unavailable"))?;
-        let selected_lines = fzf::read_selection_lines(stdout);
-        // fzf has closed stdout, so it is exiting. Disarm before reaping so the
-        // SIGINT handler cannot signal a reused pid.
-        self.fzf.disarm();
-        let status = self.fzf.wait().map_err(|e| AppError::new(e.to_string()))?;
-        let interrupted = signals::SigintGuard::interrupted();
-        closed.store(true, Ordering::SeqCst);
-
-        let code = status.code().unwrap_or(130);
-        let cancelled = interrupted || code == 130 || code == 1;
-
+        let stdout = self.stdout.take();
+        let (selected_lines, status, code, cancelled) = finish_fzf(&mut self.fzf, stdout, &closed)?;
         if cancelled || signals::SigintGuard::interrupted() {
-            cancel.cancel();
-            let outcome = writer::writer_if_done(&done, writer);
-            cache::remove_session_file(&self.session_file_path);
-            self.session.remove_files();
-            return Ok(writer::cancelled_outcome(outcome));
+            return Ok(cancel_finish(
+                &cancel,
+                &done,
+                writer,
+                &mut self.session,
+                &self.session_file_path,
+            ));
         }
 
         // Let the refresh persist its cache; a Ctrl+C here cancels it and runs
@@ -202,29 +191,71 @@ impl<'a> PickerRun<'a> {
         let outcome =
             writer::await_writer(&done, writer, self.options.refresh_timeout.max(1), &cancel);
         let _ = refresh_handle;
-        cache::remove_session_file(&self.session_file_path);
-        self.session.remove_files();
+        cleanup_picker(&mut self.session, &self.session_file_path);
         drop(self.sigint.take());
         if signals::SigintGuard::interrupted() {
             return Ok(writer::cancelled_outcome(Some(outcome)));
         }
-
-        if !status.success() {
-            return Err(AppError::new(format!(
-                "fzf exited with status {code}; an interactive terminal is required for the picker"
-            )));
-        }
-
-        let (selected_keys, all_selected) = parse_selection(&selected_lines);
-        Ok(PickOutcome {
-            selected_keys,
-            cancelled: false,
-            all_selected,
-            errors: outcome.errors,
-            packages: outcome.packages,
-            cache_written: outcome.wrote_cache,
-        })
+        final_outcome(selected_lines, status, code, outcome)
     }
+}
+
+fn finish_fzf(
+    fzf: &mut fzf::FzfProcess,
+    stdout: Option<ChildStdout>,
+    closed: &AtomicBool,
+) -> Result<(Vec<String>, std::process::ExitStatus, i32, bool)> {
+    let stdout = stdout.ok_or_else(|| AppError::new("fzf stdout unavailable"))?;
+    let selected_lines = fzf::read_selection_lines(stdout);
+    // fzf has closed stdout, so it is exiting. Disarm before reaping so the
+    // SIGINT handler cannot signal a reused pid.
+    fzf.disarm();
+    let status = fzf.wait().map_err(|e| AppError::new(e.to_string()))?;
+    let interrupted = signals::SigintGuard::interrupted();
+    closed.store(true, Ordering::SeqCst);
+    let code = status.code().unwrap_or(130);
+    let cancelled = interrupted || code == 130 || code == 1;
+    Ok((selected_lines, status, code, cancelled))
+}
+
+fn cleanup_picker(session: &mut session::PickerSession, session_file_path: &std::path::Path) {
+    cache::remove_session_file(session_file_path);
+    session.remove_files();
+}
+
+fn cancel_finish(
+    cancel: &CancelToken,
+    done: &AtomicBool,
+    writer: std::thread::JoinHandle<writer::WriterOutcome>,
+    session: &mut session::PickerSession,
+    session_file_path: &std::path::Path,
+) -> PickOutcome {
+    cancel.cancel();
+    let outcome = writer::writer_if_done(done, writer);
+    cleanup_picker(session, session_file_path);
+    writer::cancelled_outcome(outcome)
+}
+
+fn final_outcome(
+    selected_lines: Vec<String>,
+    status: std::process::ExitStatus,
+    code: i32,
+    outcome: writer::WriterOutcome,
+) -> Result<PickOutcome> {
+    if !status.success() {
+        return Err(AppError::new(format!(
+            "fzf exited with status {code}; an interactive terminal is required for the picker"
+        )));
+    }
+    let (selected_keys, all_selected) = parse_selection(&selected_lines);
+    Ok(PickOutcome {
+        selected_keys,
+        cancelled: false,
+        all_selected,
+        errors: outcome.errors,
+        packages: outcome.packages,
+        cache_written: outcome.wrote_cache,
+    })
 }
 
 fn acquire_picker_lock() -> Option<cache::RootLock> {
