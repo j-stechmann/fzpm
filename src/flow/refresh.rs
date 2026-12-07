@@ -267,10 +267,7 @@ fn annotate_stats(
 
 /// Explain why an explicit refresh is about to ask for sudo, authenticate
 /// once, and then run the privileged metadata refreshes.
-fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut HashSet<String>) {
-    if requests.is_empty() {
-        return;
-    }
+fn announce_root_refresh(app: &App, requests: &[RefreshRequest]) {
     let labels: Vec<&str> = requests
         .iter()
         .map(|request| request.backend.label())
@@ -279,7 +276,11 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
         "Refreshing {} metadata requires administrator privileges. Without sudo, fzpm can only use the metadata your system last refreshed, which may be out of date.",
         labels.join(", ")
     ));
+}
 
+/// Authenticate once for every root-requiring request. Returns false when the
+/// privileged refreshes must be skipped.
+fn authenticate_root_refresh(app: &App, requests: &[RefreshRequest]) -> bool {
     let needs_sudo = requests
         .iter()
         .any(|request| request.needs_root && sudo::required(&app.config));
@@ -289,11 +290,14 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
     {
         app.out
             .warn(format!("skipping the privileged metadata refresh: {err}"));
-        return;
+        return false;
     }
+    true
+}
 
-    // Resolve every request first, keeping request order. Backends that must
-    // be skipped become warnings in the same position.
+/// Resolve every request first, keeping request order. Backends that must be
+/// skipped become warnings in the same position.
+fn resolve_refresh_actions(app: &App, requests: &[RefreshRequest]) -> Vec<RefreshAction> {
     let mut actions = Vec::new();
     for request in requests {
         if request.needs_root && !is_root() && app.config.global.no_sudo {
@@ -314,33 +318,36 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
             argv,
         }));
     }
+    actions
+}
 
-    let command_count = actions
-        .iter()
-        .filter(|action| matches!(action, RefreshAction::Run(_)))
-        .count();
-
-    // The common case is a single root-requiring backend. Keep its output
-    // live and inherited instead of buffering it.
-    if command_count <= 1 {
-        for action in actions {
-            match action {
-                RefreshAction::Skip(message) => app.out.warn(message),
-                RefreshAction::Run(command) => match execute_refresh(app, &command) {
-                    Ok(()) => {
-                        refreshed.insert(command.backend.as_str().to_string());
-                    }
-                    Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
-                },
-            }
+fn run_refresh_actions_serially(
+    app: &App,
+    actions: Vec<RefreshAction>,
+    refreshed: &mut HashSet<String>,
+) {
+    for action in actions {
+        match action {
+            RefreshAction::Skip(message) => app.out.warn(message),
+            RefreshAction::Run(command) => match execute_refresh(app, &command) {
+                Ok(()) => {
+                    refreshed.insert(command.backend.as_str().to_string());
+                }
+                Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
+            },
         }
-        return;
     }
+}
 
+fn run_refresh_actions_parallel(
+    app: &App,
+    actions: &[RefreshAction],
+    refreshed: &mut HashSet<String>,
+) {
     // Show every skipped backend and every command up front, then run the
     // commands concurrently and replay their captured output in request order.
     // Different package managers use different locks, so they do not contend.
-    for action in &actions {
+    for action in actions {
         if let RefreshAction::Skip(message) = action {
             app.out.warn(message);
         }
@@ -378,6 +385,28 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
             }
             Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
         }
+    }
+}
+
+fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut HashSet<String>) {
+    if requests.is_empty() {
+        return;
+    }
+    announce_root_refresh(app, requests);
+    if !authenticate_root_refresh(app, requests) {
+        return;
+    }
+    let actions = resolve_refresh_actions(app, requests);
+    let command_count = actions
+        .iter()
+        .filter(|action| matches!(action, RefreshAction::Run(_)))
+        .count();
+    // The common case is a single root-requiring backend. Keep its output live
+    // and inherited instead of buffering it.
+    if command_count <= 1 {
+        run_refresh_actions_serially(app, actions, refreshed);
+    } else {
+        run_refresh_actions_parallel(app, &actions, refreshed);
     }
 }
 
