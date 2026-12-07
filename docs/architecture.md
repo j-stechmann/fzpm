@@ -53,8 +53,10 @@ with explicit locking and validation.
   `ReloadController` and signal handling. `picker.rs` orchestrates them.
 - `preview.rs` — asks the owning backend for a `CommandSpec` or generated text;
   it no longer matches on backend ids itself.
-- `model.rs` — `Package`, `BackendId`, `Status`, display helpers and the
-  tab-separated record format.
+- `model.rs` — `Package` identity, constructors and metadata accessors.
+  `model/backend.rs` holds `BackendId`, `Status`, `BackendStat` and the
+  metadata keys; `model/format.rs` holds display, fzf index and
+  tab-separated record formatting.
 - `util.rs`, `output.rs`, `error.rs` — shared process, formatting, output and
   error utilities.
 

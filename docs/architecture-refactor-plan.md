@@ -26,6 +26,7 @@ change at a time. It is a working plan, not a contract for users.
 | 1.6 | Output through `Out` | done | `38d9502` |
 | 1.7 | Terminal atomic writer | done | `96df991` |
 | 1.8 | Test helper dedupe | done | `f90cb54` |
+| 1.9 | Split model into backend/format modules | done | `d589dc8` |
 | 2.2 | Backend list dispatcher | done | `b9e41e8` |
 | 2.2b | Split pacman scratch sync | done | `0658e91` |
 | 2.2c | Split pacman into modules | done | `fee9b0d` |

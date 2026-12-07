@@ -784,7 +784,11 @@ src/
     session.rs   session/snapshot/prune files
     validate.rs  hashes, manifests and coherence rules
     write.rs     atomic snapshot writes and refresh merge
-  model.rs       Package/BackendId/Status, display and TSV record format
+  model.rs       Package identity, constructors and metadata accessors
+  model/
+    backend.rs   BackendId, Status, BackendStat and metadata constants
+    format.rs    display, fzf index and TSV record formatting
+
   backend/
     mod.rs       module root and public re-export surface
     api.rs       Backend trait
