@@ -1340,7 +1340,7 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
             Err(err) => {
                 // The plan may have started (or an earlier plan already ran)
                 // even though its output could not be collected. Keep the
-                // completed records in the JSON result; run_action already
+                // completed records in the JSON result; ActionRunner already
                 // invalidated before execution and will again afterwards.
                 let rendered = render_argv(&sudo::final_argv(&app.config, plan));
                 records.push(
