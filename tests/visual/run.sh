@@ -25,10 +25,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
-if ! command -v podman >/dev/null 2>&1; then
-    echo "error: podman is required" >&2
-    exit 2
-fi
+# shellcheck source=../lib/matrix.sh
+. "$root/tests/lib/matrix.sh"
+
+require_podman
 
 distros="${FZPM_VISUAL_DISTROS:-archlinux:latest debian:sid-slim ubuntu:26.10 fedora:latest}"
 if [ -z "${distros//[[:space:]]/}" ]; then
@@ -39,74 +39,27 @@ target="${FZPM_VISUAL_TARGET_DIR:-$root/target/visual-build}"
 logs="$root/target/visual-logs"
 artifacts_root="$root/target/visual-artifacts"
 jobs="${FZPM_VISUAL_JOBS:-$(nproc 2>/dev/null || echo 1)}"
-if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
-    echo "error: FZPM_VISUAL_JOBS must be a positive integer (got '$jobs')" >&2
-    exit 2
-fi
+require_positive_integer "FZPM_VISUAL_JOBS" "$jobs"
 # A completed distro run prints at least this many assertions. The guard keeps
 # an early exit from looking green just because it emitted one check first.
 min_checks="${FZPM_VISUAL_MIN_CHECKS:-40}"
-if ! [[ "$min_checks" =~ ^[1-9][0-9]*$ ]]; then
-    echo "error: FZPM_VISUAL_MIN_CHECKS must be a positive integer (got '$min_checks')" >&2
-    exit 2
-fi
+require_positive_integer "FZPM_VISUAL_MIN_CHECKS" "$min_checks"
 mkdir -p "$logs" "$artifacts_root"
 
-slug_for() {
-    printf '%s' "$1" | tr '/:' '__'
-}
-
-status_dir="$logs/.status.$$"
-pull_dir="$logs/.pull-status.$$"
-mkdir -p "$status_dir" "$pull_dir"
-cleanup() {
-    rm -rf "$status_dir" "$pull_dir"
-}
-trap cleanup EXIT
+init_run_dirs "$logs"
 
 # Start every distro from empty logs and artifacts so a failed or skipped run
 # cannot leave stale captures behind for inspection.
+clear_logs "$distros" "$logs"
 for image in $distros; do
-    slug="$(slug_for "$image")"
-    : >"$logs/$slug.log"
-    rm -rf "${artifacts_root:?}/$slug"
+    rm -rf "${artifacts_root:?}/$(slug_for "$image")"
 done
 
-echo "==> building a static fzpm binary (works on older glibc distros)"
-CARGO_TARGET_DIR="$target" \
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C target-feature=+crt-static' \
-    cargo build --release --target x86_64-unknown-linux-gnu --locked
-
-binary="$target/x86_64-unknown-linux-gnu/release/fzpm"
-[ -x "$binary" ] || {
-    echo "error: static binary not found at $binary" >&2
-    exit 1
-}
+build_static_binary "$target" 1
+binary="$FZPM_STATIC_BINARY"
 runner="$root/tests/visual/container-test.sh"
 
-echo "==> preparing images"
-pull_running=0
-for image in $distros; do
-    slug="$(slug_for "$image")"
-    if podman image exists "$image"; then
-        printf '0\n' >"$pull_dir/$slug"
-        continue
-    fi
-    echo "    pulling $image"
-    (
-        if podman pull "$image" >>"$logs/$slug.log" 2>&1; then
-            printf '0\n' >"$pull_dir/$slug"
-        else
-            printf '1\n' >"$pull_dir/$slug"
-        fi
-    ) &
-    pull_running=$((pull_running + 1))
-    if [ "$pull_running" -ge "$jobs" ]; then
-        wait -n || true
-        pull_running=$((pull_running - 1))
-    fi
-done
-wait || true
+pull_images "$distros" "$logs" "$pull_dir" "$jobs"
 
 running=0
 for image in $distros; do
@@ -173,20 +126,9 @@ for image in $distros; do
     fi
 done
 
-echo
-echo "==> visual UX summary"
-for summary in "${summaries[@]}"; do
-    echo "    $summary"
-done
+print_summary "visual UX summary" "${summaries[@]}"
 if [ "$failed" -ne 0 ]; then
-    for image in $distros; do
-        slug="$(slug_for "$image")"
-        if [ "$(cat "$status_dir/$slug" 2>/dev/null || echo 1)" -ne 0 ]; then
-            echo
-            echo "    --- $image log tail ($logs/$slug.log) ---"
-            tail -n 60 "$logs/$slug.log" | sed 's/^/    /' || true
-        fi
-    done
+    print_failure_tails "$distros" "$logs" "$status_dir" 60
 fi
 echo
 echo "    screen captures:"
