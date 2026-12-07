@@ -1657,11 +1657,7 @@ fn confirm(app: &App, action: Action) -> Result<bool> {
         Action::Update => "Proceed with update? [y/N] ",
         Action::Remove => "Proceed with removal? [y/N] ",
     };
-    if app.opts.json {
-        eprint!("{prompt}");
-    } else {
-        print!("{prompt}");
-    }
+    app.out.prompt(prompt);
     io::stdout().flush().ok();
     io::stderr().flush().ok();
     let mut line = String::new();

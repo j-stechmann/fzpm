@@ -194,11 +194,9 @@ fn print_packages(app: &App, packages: &[Package], noun: &str, plural: &str) -> 
         return Ok(());
     }
     for pkg in packages {
-        crate::outln!("{}", pkg.display());
+        app.out.essential(pkg.display());
     }
-    if !app.opts.quiet {
-        eprintln!("{}", count_label(packages.len(), noun, plural));
-    }
+    app.out.note(count_label(packages.len(), noun, plural));
     Ok(())
 }
 
@@ -350,7 +348,8 @@ pub fn cache_info(app: &App) -> Result<i32> {
         app.out.print_json(&infos)?;
         return Ok(0);
     }
-    crate::outln!("fzpm cache: {}", cache::root().display());
+    app.out
+        .essential(format!("fzpm cache: {}", cache::root().display()));
     for info in &infos {
         let age = match info.age_seconds {
             Some(seconds) => format!("{seconds}s ago"),
@@ -367,14 +366,14 @@ pub fn cache_info(app: &App) -> Result<i32> {
         } else {
             ""
         };
-        crate::outln!(
+        app.out.essential(format!(
             "  {:<10} {:>15}   updated {:<24} ({}){}",
             info.mode,
             count_label(info.count, "package", "packages"),
             info.updated.as_deref().unwrap_or("-"),
             age,
             marker
-        );
+        ));
         for backend in &info.backends {
             let status = match &backend.error {
                 Some(err) if backend.count > 0 => format!(
@@ -390,13 +389,10 @@ pub fn cache_info(app: &App) -> Result<i32> {
                 .as_ref()
                 .map(|note| format!(" — {}", one_line(note)))
                 .unwrap_or_default();
-            crate::outln!(
+            app.out.essential(format!(
                 "      {:<10} {} ({} ms){}",
-                backend.backend,
-                status,
-                backend.duration_ms,
-                note
-            );
+                backend.backend, status, backend.duration_ms, note
+            ));
         }
     }
     Ok(0)
@@ -468,7 +464,7 @@ pub fn cache_path(app: &App) -> Result<i32> {
         }
         app.out.print_json(&PathJson { path })?;
     } else {
-        crate::outln!("{path}");
+        app.out.essential(&path);
     }
     Ok(0)
 }

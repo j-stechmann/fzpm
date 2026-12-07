@@ -46,6 +46,27 @@ impl Out {
         eprintln!("error: {}", message.as_ref());
     }
 
+    /// A human-facing note that belongs on stderr, such as a trailing count.
+    ///
+    /// Keeping it off stdout means `fzpm list | head` still yields clean rows,
+    /// and `--quiet` suppresses it.
+    pub fn note(&self, message: impl AsRef<str>) {
+        if self.quiet {
+            return;
+        }
+        eprintln!("{}", message.as_ref());
+    }
+
+    /// Write an interactive prompt to the stream that keeps stdout clean in
+    /// `--json` mode. The caller flushes afterwards.
+    pub fn prompt(&self, message: &str) {
+        if self.json {
+            eprint!("{message}");
+        } else {
+            print!("{message}");
+        }
+    }
+
     pub fn print_json<T: Serialize>(&self, value: &T) -> Result<()> {
         if !self.json {
             return Ok(());
@@ -73,10 +94,13 @@ mod tests {
         human.info("human info");
         human.warn("human warning");
         human.error("human error");
+        human.note("human note");
+        human.prompt("prompt? ");
         assert!(human.print_json(&Sample { ok: true }).is_ok());
 
         let quiet = Out::new(false, true);
         quiet.info("suppressed");
+        quiet.note("suppressed note");
         quiet.warn("still visible warning");
         assert!(quiet.print_json(&Sample { ok: true }).is_ok());
 
