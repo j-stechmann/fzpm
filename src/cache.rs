@@ -1267,7 +1267,7 @@ fn write_lines_atomic(tmp: &Path, final_path: &Path, lines: &[String]) -> Result
     Ok(())
 }
 
-fn write_atomic_bytes(tmp: &Path, final_path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic_bytes(tmp: &Path, final_path: &Path, bytes: &[u8]) -> Result<()> {
     let (mut file, tmp_path) = create_temp_file(tmp)?;
     file.write_all(bytes)?;
     file.flush()?;

@@ -233,10 +233,8 @@ fn write_cache(terminal: &Terminal) {
         return;
     };
     let tmp = root.join(CACHE_TMP);
-    if std::fs::write(&tmp, data).is_err() {
-        return;
-    }
-    let _ = std::fs::rename(&tmp, root.join(CACHE_FILE));
+    let path = root.join(CACHE_FILE);
+    let _ = crate::cache::write_atomic_bytes(&tmp, &path, &data);
 }
 
 /// Spawn the terminal running this same binary with the original arguments,
