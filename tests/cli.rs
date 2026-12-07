@@ -431,21 +431,103 @@ fn install_dry_run_then_execute() {
 }
 
 #[test]
-fn requires_yes_without_a_terminal() {
+fn actions_proceed_without_confirmation_by_default() {
     let env = TestEnv::new();
     env.pacman_script();
     env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
     refresh(&env, "available");
     env.clear_log();
 
-    let output = env.run(&["install", "neovim"]);
+    let output = env
+        .command()
+        .args(["install", "neovim"])
+        .env_remove("FZPM_CONFIRM")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run fzpm");
+    assert_success(&output);
+    assert!(
+        !stdout(&output).contains("Proceed with installation?"),
+        "the default must not prompt:\n{}",
+        stdout(&output)
+    );
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- neovim"),
+        "log:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn fzpm_confirm_requires_yes_without_a_terminal() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
+    refresh(&env, "available");
+    env.clear_log();
+
+    let output = env.run_with_env(&["install", "neovim"], &[("FZPM_CONFIRM", "1")]);
     assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
     assert!(
         stderr(&output).contains("pass --yes"),
         "stderr:\n{}",
         stderr(&output)
     );
+    assert!(
+        stderr(&output).contains("FZPM_CONFIRM"),
+        "stderr:\n{}",
+        stderr(&output)
+    );
     assert!(env.log_contents().is_empty());
+
+    let forced = env.run_with_env(&["--yes", "install", "neovim"], &[("FZPM_CONFIRM", "1")]);
+    assert_success(&forced);
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- neovim"),
+        "--yes must skip the configured prompt:\n{}",
+        env.log_contents()
+    );
+}
+
+#[test]
+fn accept_without_prompt_in_a_terminal() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "neovim", "0.11-1", "Fork of Vim");
+    refresh(&env, "available");
+    env.clear_log();
+
+    let exe = env!("CARGO_BIN_EXE_fzpm");
+    let mut command = Command::new("script");
+    command
+        .arg("-qec")
+        .arg(format!("{exe} install neovim"))
+        .arg("/dev/null")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    env.apply_env(&mut command);
+    let mut child = command.spawn().expect("spawn script");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for script");
+    assert_success(&output);
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("Installation complete"),
+        "a terminal run must install without a prompt:\n{text}"
+    );
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- neovim"),
+        "log:\n{}",
+        env.log_contents()
+    );
 }
 
 #[test]
@@ -470,6 +552,7 @@ fn decline_with_a_terminal_aborts() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.apply_env(&mut command);
+    command.env("FZPM_CONFIRM", "1");
     let mut child = command.spawn().expect("spawn script");
     child
         .stdin
@@ -497,12 +580,25 @@ fn remove_executes_pacman_without_prompts() {
     env.pacman_script();
     env.add_installed("foo", "1.0-1", "Installed test package");
     refresh(&env, "installed");
-    env.clear_log();
 
+    let dry = env.run(&["--yes", "--dry-run", "remove", "--no-autoremove", "foo"]);
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("pacman -R --noconfirm -- foo") && !text.contains("pacman -Rs"),
+        "--no-autoremove must keep the old removal behavior:\n{text}"
+    );
+
+    env.clear_log();
     let output = env.run(&["--yes", "remove", "foo"]);
     assert_success(&output);
     let log = env.log_contents();
-    assert!(log.contains("pacman -R --noconfirm -- foo"), "log:\n{log}");
+    assert!(log.contains("pacman -Rs --noconfirm -- foo"), "log:\n{log}");
+    assert!(
+        stdout(&output).contains("Pass --no-autoremove"),
+        "the confirmation must disclose dependency removal:\n{}",
+        stdout(&output)
+    );
     assert!(stdout(&output).contains("Removal complete"));
 }
 
@@ -1186,6 +1282,7 @@ fn accept_with_a_terminal_runs_the_action() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.apply_env(&mut command);
+    command.env("FZPM_CONFIRM", "1");
     let mut child = command.spawn().expect("spawn script");
     child
         .stdin
@@ -1325,14 +1422,41 @@ exit 0
 
     let installed = run(&["cache", "refresh", "--mode", "installed", "--json"], &[]);
     assert_success(&installed);
+
+    let sudo_dry = run(
+        &["--yes", "--dry-run", "remove", "flatpak:org.example.App"],
+        &[("FZPM_NO_SUDO", "")],
+    );
+    assert_success(&sudo_dry);
+    let sudo_text = stdout(&sudo_dry);
+    let uninstall_line = sudo_text
+        .lines()
+        .find(|line| {
+            line.contains(
+                "flatpak uninstall -y --noninteractive --system org.example.App/x86_64/stable",
+            )
+        })
+        .unwrap_or_default();
+    let cleanup_line = sudo_text
+        .lines()
+        .find(|line| line.contains("flatpak uninstall -y --noninteractive --system --unused"))
+        .unwrap_or_default();
+    assert!(
+        uninstall_line.starts_with("$ sudo -- ") && cleanup_line.starts_with("$ sudo -- "),
+        "system application and runtime cleanup both need root:\n{sudo_text}"
+    );
+
     env.clear_log();
     let remove = run(&["--yes", "remove", "flatpak:org.example.App"], &[]);
     assert_success(&remove);
+    let log = env.log_contents();
     assert!(
-        env.log_contents()
-            .contains("flatpak uninstall -y --noninteractive --system org.example.App"),
-        "log:\n{}",
-        env.log_contents()
+        log.contains("flatpak uninstall -y --noninteractive --system org.example.App"),
+        "log:\n{log}"
+    );
+    assert!(
+        log.contains("flatpak uninstall -y --noninteractive --system --unused"),
+        "remove must clean up unused runtimes by default:\n{log}"
     );
 
     let updates = run(&["cache", "refresh", "--mode", "updates", "--json"], &[]);

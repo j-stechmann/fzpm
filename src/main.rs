@@ -255,7 +255,10 @@ fn run(cli: Cli) -> Result<i32> {
             }
             flow::update(&app, packages, all)
         }
-        Cmd::Remove { packages } => flow::remove(&app, packages),
+        Cmd::Remove {
+            no_autoremove,
+            packages,
+        } => flow::remove(&app, packages, !no_autoremove),
         Cmd::List {
             available,
             installed,

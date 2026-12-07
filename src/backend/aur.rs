@@ -250,6 +250,7 @@ impl Backend for Aur {
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String> {
         let names = super::unique_names(packages);
         let helper = self.helper.clone();
@@ -315,7 +316,7 @@ impl Backend for Aur {
                 );
                 let mut argv = vec![
                     helper,
-                    "-R".into(),
+                    if remove_deps { "-Rs" } else { "-R" }.into(),
                     "--sudoloop".into(),
                     "--noconfirm".into(),
                     "--".into(),

@@ -244,8 +244,8 @@ case "$MANAGER" in
 esac
 out="$(fzpm remove --yes --dry-run "$INSTALLED")"
 case "$MANAGER" in
-    pacman) expect_contains "remove plan" "$out" "pacman -R --noconfirm -- $INSTALLED" ;;
-    apt) expect_contains "remove plan" "$out" "apt-get remove -y -- $INSTALLED" ;;
+    pacman) expect_contains "remove plan" "$out" "pacman -Rs --noconfirm -- $INSTALLED" ;;
+    apt) expect_contains "remove plan" "$out" "apt-get remove --auto-remove -y -- $INSTALLED" ;;
     dnf) expect_contains "remove plan" "$out" "dnf -y remove -- $INSTALLED" ;;
 esac
 

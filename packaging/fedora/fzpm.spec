@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           fzpm
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Instant, automation-friendly fzf frontend for package managers
 License:        GPL-2.0-only
@@ -24,7 +24,8 @@ fzpm is a frontend to package managers rather than a replacement for them.
 It opens fzf immediately from a cached package list and streams fresh results
 from pacman/AUR, apt, dnf and Flatpak in the background.
 
-Explicit package names skip the picker, --yes skips confirmation, --json
+Explicit package names skip the picker; actions run without a confirmation
+prompt by default (set FZPM_CONFIRM=1 to restore it; --yes skips it); --json
 produces machine-readable output, and every command has a stable exit code.
 Preview and action commands are delegated to the package managers themselves.
 
@@ -62,6 +63,9 @@ install -Dm644 assets/desktop/fzpm.png \
 %doc README.md
 
 %changelog
+* Mon Dec 07 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.5.0-1
+- Release 0.5.0 with dependency cleanup and opt-in confirmation.
+
 * Sun Dec 06 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.4.1-1
 - Release 0.4.1 with Ctrl+C picker cleanup.
 

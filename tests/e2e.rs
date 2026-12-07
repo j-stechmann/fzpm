@@ -32,6 +32,8 @@ fn pty_run(env: &TestEnv, args: &str, input: &str) -> std::process::Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.apply_env(&mut command);
+    // These helpers exercise the opt-in confirmation prompt.
+    command.env("FZPM_CONFIRM", "1");
     let mut child = command.spawn().expect("spawn script");
     child
         .stdin
@@ -542,7 +544,7 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     }
 
     // A full upgrade does not need an update cache: the sysupgrade refreshes
-    // metadata itself. It still needs confirmation (or --yes) like any action.
+    // metadata itself. It still needs confirmation when FZPM_CONFIRM=1.
     let all = env.run(&["--yes", "--no-refresh", "update", "--all"]);
     assert_success(&all);
     assert!(
@@ -1185,21 +1187,67 @@ esac
 }
 
 #[test]
-fn non_interactive_update_and_remove_refuse_without_yes() {
+fn non_interactive_update_and_remove_prompt_only_when_configured() {
     let env = TestEnv::new();
     env.pacman_script();
-    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
     env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
     refresh(&env, "available");
     refresh(&env, "installed");
+    refresh(&env, "updates");
 
+    // Unconfigured runs proceed without a prompt.
     let update = env.run(&["update", "foo"]);
-    assert_eq!(update.status.code(), Some(2));
-    assert!(stderr(&update).contains("refusing to update"));
+    assert_success(&update);
+    assert!(
+        !stdout(&update).contains("Proceed with update?"),
+        "{}",
+        stdout(&update)
+    );
+    assert!(
+        env.log_contents()
+            .contains("pacman -S --needed --noconfirm -- foo"),
+        "the default update must run the package command:\n{}",
+        env.log_contents()
+    );
 
+    env.clear_log();
     let remove = env.run(&["remove", "foo"]);
+    assert_success(&remove);
+    assert!(
+        !stdout(&remove).contains("Proceed with removal?"),
+        "{}",
+        stdout(&remove)
+    );
+    assert!(
+        env.log_contents().contains("pacman -Rs --noconfirm -- foo"),
+        "the default remove must run the package command:\n{}",
+        env.log_contents()
+    );
+
+    // FZPM_CONFIRM restores the refusal when there is no terminal to prompt on.
+    env.clear_log();
+    let update = env.run_with_env(&["update", "foo"], &[("FZPM_CONFIRM", "1")]);
+    assert_eq!(update.status.code(), Some(2));
+    assert!(
+        stderr(&update).contains("refusing to update"),
+        "{}",
+        stderr(&update)
+    );
+
+    let remove = env.run_with_env(&["remove", "foo"], &[("FZPM_CONFIRM", "1")]);
     assert_eq!(remove.status.code(), Some(2));
-    assert!(stderr(&remove).contains("refusing to remove"));
+    assert!(
+        stderr(&remove).contains("refusing to remove"),
+        "{}",
+        stderr(&remove)
+    );
+    let log = env.log_contents();
+    assert!(
+        !log.contains("pacman -S") && !log.contains("pacman -R"),
+        "a configured prompt must not run a package action:\n{log}"
+    );
 }
 
 #[test]
@@ -1248,7 +1296,7 @@ fn pty_decline_and_accept_update_and_remove() {
     let text = format!("{}{}", stdout(&accepted_remove), stderr(&accepted_remove));
     assert!(text.contains("Removal complete (1 package)."), "{text}");
     assert!(
-        env.log_contents().contains("pacman -R --noconfirm -- foo"),
+        env.log_contents().contains("pacman -Rs --noconfirm -- foo"),
         "{}",
         env.log_contents()
     );
@@ -1594,6 +1642,17 @@ exit 0
     assert_eq!(json[0]["name"], "bar");
     assert_eq!(json[0]["installed_version"], "1.0");
 
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "remove", "--no-autoremove", "bar"],
+        &extra,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("apt-get remove --no-auto-remove -y -- bar"),
+        "--no-autoremove must keep the old removal behavior:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "bar"], &extra);
     assert_success(&remove);
@@ -1603,7 +1662,8 @@ exit 0
         stdout(&remove)
     );
     assert!(
-        env.log_contents().contains("apt-get remove -y -- bar"),
+        env.log_contents()
+            .contains("apt-get remove --auto-remove -y -- bar"),
         "{}",
         env.log_contents()
     );
@@ -1800,6 +1860,17 @@ exit 0
         stdout(&preview)
     );
 
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "remove", "--no-autoremove", "foo"],
+        &envs,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("dnf -y --setopt=clean_requirements_on_remove=False remove -- foo"),
+        "--no-autoremove must disable dnf's dependency cleanup:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "foo"], &envs);
     assert_success(&remove);
@@ -1929,12 +2000,23 @@ exit 0
         let refreshed = env.run_with_env(&["cache", "refresh", "--mode", mode, "--json"], &both);
         assert_success(&refreshed);
     }
+    let dry = env.run_with_env(
+        &["--yes", "--dry-run", "remove", "--no-autoremove", "aur:foo"],
+        &both,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("paru -R --sudoloop --noconfirm -- foo") && !text.contains("paru -Rs"),
+        "--no-autoremove must keep the old removal behavior:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "aur:foo"], &both);
     assert_success(&remove);
     assert!(
         env.log_contents()
-            .contains("paru -R --sudoloop --noconfirm -- foo"),
+            .contains("paru -Rs --sudoloop --noconfirm -- foo"),
         "{}",
         env.log_contents()
     );
@@ -2470,6 +2552,24 @@ exit 0
     let json = json_array(&list);
     assert_eq!(json[0]["scope"], "user", "{json}");
 
+    let dry = env.run_with_env(
+        &[
+            "--yes",
+            "--dry-run",
+            "remove",
+            "--no-autoremove",
+            "flatpak:org.example.App",
+        ],
+        &envs,
+    );
+    assert_success(&dry);
+    let text = stdout(&dry);
+    assert!(
+        text.contains("flatpak uninstall -y --noninteractive --user org.example.App")
+            && !text.contains("--unused"),
+        "--no-autoremove must not schedule runtime cleanup:\n{text}"
+    );
+
     env.clear_log();
     let remove = env.run_with_env(&["--yes", "remove", "flatpak:org.example.App"], &envs);
     assert_success(&remove);
@@ -2478,11 +2578,14 @@ exit 0
         "{}",
         stdout(&remove)
     );
+    let log = env.log_contents();
     assert!(
-        env.log_contents()
-            .contains("flatpak uninstall -y --noninteractive --user org.example.App"),
-        "{}",
-        env.log_contents()
+        log.contains("flatpak uninstall -y --noninteractive --user org.example.App"),
+        "{log}"
+    );
+    assert!(
+        log.contains("flatpak uninstall -y --noninteractive --user --unused"),
+        "remove must clean up unused runtimes by default:\n{log}"
     );
 
     // A full ref may be installed with no pending update. Rebuild installed
@@ -2540,6 +2643,77 @@ exit 0
             .contains("flatpak update -y --noninteractive --user"),
         "full upgrade skipped flatpak without a cache:\n{}",
         env.log_contents()
+    );
+}
+
+#[test]
+fn flatpak_cleanup_failure_does_not_block_other_selected_removals() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-cleanup-order",
+        r#"#!/bin/sh
+echo "flatpak $*" >> "$FZPM_TEST_LOG"
+case "$1" in
+  list)
+    case " $* " in
+      *" --app --json "*) exit 0 ;;
+      *" --app "*) printf 'org.example.System\tSystem\t1.0\tflathub\tsystem\tstable\tx86_64\norg.example.User\tUser\t1.0\tflathub\tuser\tstable\tx86_64\n' ;;
+      *" --columns=installation "*) printf 'system\nuser\n' ;;
+    esac
+    ;;
+esac
+case " $* " in
+  *" --unused "*)
+    case " $* " in
+      *" --system "*)
+        echo "system cleanup failed" >&2
+        exit 7
+        ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let installed = env.run_with_env(
+        &["cache", "refresh", "--mode", "installed", "--json"],
+        &envs,
+    );
+    assert_success(&installed);
+
+    env.clear_log();
+    let remove = env.run_with_env(
+        &[
+            "--yes",
+            "remove",
+            "flatpak:org.example.System",
+            "flatpak:org.example.User",
+        ],
+        &envs,
+    );
+    assert_eq!(
+        remove.status.code(),
+        Some(1),
+        "the failing cleanup must still fail the action:\n{}",
+        stderr(&remove)
+    );
+    let log = env.log_contents();
+    let system_uninstall = log
+        .find("uninstall -y --noninteractive --system org.example.System/x86_64/stable")
+        .expect("system application uninstall");
+    let user_uninstall = log
+        .find("uninstall -y --noninteractive --user org.example.User/x86_64/stable")
+        .expect("user application uninstall");
+    let system_cleanup = log
+        .find("uninstall -y --noninteractive --system --unused")
+        .expect("system runtime cleanup");
+    assert!(
+        system_uninstall < system_cleanup && user_uninstall < system_cleanup,
+        "a cleanup failure must not leave another selected application installed:\n{log}"
     );
 }
 
@@ -3503,7 +3677,8 @@ fn picker_restores_sigint_before_actions() {
     env.apply_env(&mut command);
     command
         .env("FZPM_FZF_CMD", fzf.to_str().unwrap())
-        .env("FZPM_TEST_SESSION_COPY", session_copy.to_str().unwrap());
+        .env("FZPM_TEST_SESSION_COPY", session_copy.to_str().unwrap())
+        .env("FZPM_CONFIRM", "1");
     // The suite runs this layer in a background subshell, where SIGINT is
     // inherited as ignored. Start from the disposition an interactive fzpm
     // would have so the post-picker SIGINT assertion is meaningful.

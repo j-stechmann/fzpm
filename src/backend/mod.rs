@@ -31,6 +31,8 @@ pub struct Config {
     pub dpkg_status: PathBuf,
     pub dnf_cmd: String,
     pub no_sudo: bool,
+    /// Ask for confirmation before acting (otherwise actions proceed directly).
+    pub confirm: bool,
     /// When set, only these backend ids are used.
     pub enabled: Option<Vec<BackendId>>,
 }
@@ -93,6 +95,7 @@ impl Config {
                 .unwrap_or_else(|| PathBuf::from("/var/lib/dpkg/status")),
             dnf_cmd: std::env::var("FZPM_DNF_CMD").unwrap_or_else(|_| "dnf".into()),
             no_sudo: env_flag("FZPM_NO_SUDO") || env_flag("FZPM_NO_ROOT"),
+            confirm: env_flag("FZPM_CONFIRM"),
             enabled,
         })
     }
@@ -215,11 +218,16 @@ pub trait Backend: Send + Sync {
     /// Stream every package relevant to `mode` through `sink`.
     fn list(&self, mode: Mode, sink: &mut dyn FnMut(Package))
     -> std::result::Result<usize, String>;
+    /// Build the commands for `action`.
+    ///
+    /// `remove_deps` asks removal plans to also clean up dependencies that are
+    /// no longer needed. Backends that have no such concept ignore it.
     fn plans(
         &self,
         action: Action,
         packages: &[Package],
         all: bool,
+        remove_deps: bool,
     ) -> std::result::Result<Vec<Plan>, String>;
 
     /// A refresh that requires root before `list` can return fresh data.
@@ -606,7 +614,13 @@ impl Manager {
         })
     }
 
-    pub fn plans(&self, action: Action, packages: &[Package], all: bool) -> Result<Vec<Plan>> {
+    pub fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> Result<Vec<Plan>> {
         let aur_available = self.has(&BackendId::Aur);
         let mut plans = Vec::new();
         for backend in &self.backends {
@@ -626,14 +640,16 @@ impl Manager {
             } else if subset.is_empty() {
                 continue;
             }
-            let mut produced = backend.plans(action, &subset, all).map_err(|e| {
-                let already_named = e.starts_with(id.as_str()) || e.starts_with(id.label());
-                AppError::new(if already_named {
-                    e
-                } else {
-                    format!("{}: {}", id, e)
-                })
-            })?;
+            let mut produced = backend
+                .plans(action, &subset, all, remove_deps)
+                .map_err(|e| {
+                    let already_named = e.starts_with(id.as_str()) || e.starts_with(id.label());
+                    AppError::new(if already_named {
+                        e
+                    } else {
+                        format!("{}: {}", id, e)
+                    })
+                })?;
             plans.append(&mut produced);
         }
         Ok(plans)
@@ -756,6 +772,7 @@ mod tests {
             dpkg_status: PathBuf::from("/tmp/status"),
             dnf_cmd: "dnf".into(),
             no_sudo: false,
+            confirm: false,
             enabled: None,
         };
         assert!(cfg.allows(&BackendId::Pacman));

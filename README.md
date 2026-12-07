@@ -9,9 +9,9 @@ frontend for package managers. It is written in Rust and is designed to be a
 frontend *to* package managers rather than a replacement for them.
 
 ```
-$ fzpm install          # pick packages in fzf, confirm, install
+$ fzpm install          # pick packages in fzf and install them
 $ fzpm update           # pick from packages that actually have updates
-$ fzpm remove           # pick installed packages, confirm, remove
+$ fzpm remove           # pick installed packages and remove them
 ```
 
 ## Design goals
@@ -26,8 +26,9 @@ $ fzpm remove           # pick installed packages, confirm, remove
 2. **A frontend to any package manager.** Backends implement a small trait
    (`list` + `plans`, with optional metadata-refresh hooks). pacman/AUR,
    flatpak, apt and dnf are included.
-3. **Automation first.** Explicit package names skip the picker, `--yes` skips
-   confirmation, `--json` produces machine-readable output, and every command
+3. **Automation first.** Explicit package names skip the picker, actions run
+   without a confirmation prompt (`FZPM_CONFIRM` restores it), `--json`
+   produces machine-readable output, and every command
    has a stable exit code. `--dry-run` shows the planned commands without
    executing a package action, a cache refresh or a cache deletion.
 4. **Cache the managers' answers, refreshed by the managers.** Backends ask the
@@ -38,7 +39,7 @@ $ fzpm remove           # pick installed packages, confirm, remove
    pacman uses `checkupdates`, AUR helpers and flatpak query their servers.
    apt and dnf need root to refresh, so fzpm uses their existing metadata
    automatically, explains and asks for sudo on an explicit refresh, and
-   refreshes as part of a confirmed install/update. The cache stores one row
+   refreshes as part of an install/update that proceeds. The cache stores one row
    per package identity per manager; exact duplicate identities are collapsed,
    but fzpm does not merge different backends/repositories, choose a
    repository/remote, or compare versions itself. Most previews run the
@@ -176,7 +177,8 @@ the matching backend (or document why it cannot, as the Flatpak does). See
 ```
 fzpm install [PACKAGE...]         install packages (picker when no names given)
 fzpm update [--all] [PACKAGE...]  update packages ("all" is also accepted)
-fzpm remove [PACKAGE...]          remove installed packages
+fzpm remove [--no-autoremove] [PACKAGE...]
+                                  remove installed packages (and unneeded dependencies)
 fzpm list [--available|--installed|--updates] [--refresh] [--limit N]
 fzpm search <QUERY> [--installed|--updates] [--refresh] [--limit N]
 fzpm cache refresh [--mode available,installed,updates,all]
@@ -222,15 +224,17 @@ pins apt and passes `flatpak:amd64` as the package name.
    results (for example a slow AUR index) stream in while you type.
 3. Select one or more packages with `TAB`, confirm with `ENTER`.
 4. fzpm prints the selected packages with backend, version and source.
-5. It asks `Proceed with installation? [y/N]`.
-6. If accepted, it authenticates with sudo **only if** a selected backend needs
+5. By default it proceeds immediately. With `FZPM_CONFIRM=1`, it asks
+   `Proceed with installation? [y/N]`.
+6. If proceeding, it authenticates with sudo **only if** a selected backend needs
    root, then runs each backend without asking again. When root is already
    needed, fzpm first refreshes that manager's metadata if the manager does not
    do it itself (`pacman -Sy` then `-S --needed --noconfirm`, `apt-get update`,
    `dnf --refresh`, `flatpak` resolving against the remote). The
    package-manager output is shown live.
-7. If declined, it prints `Installation declined. Nothing was installed.` and
-   exits without touching the system.
+7. When `FZPM_CONFIRM=1` and the prompt is declined, it prints
+   `Installation declined. Nothing was installed.` and exits without touching
+   the system.
 
 ### Update
 
@@ -242,9 +246,9 @@ pins apt and passes `flatpak:amd64` as the package name.
    to `pacman -Qu`. When there is at least one update, the first entry, `ALL`,
    updates every backend (including a full `paru -Syu` when an AUR helper is
    available).
-3. Select updates (or `ALL`), confirm. The confirmation table uses the
-   old/new versions and source already recorded from the manager's update
-   query; fzpm does not run `pacman -Si` once per update.
+3. Select updates (or `ALL`); with `FZPM_CONFIRM=1`, confirm. The confirmation
+   table uses the old/new versions and source already recorded from the
+   manager's update query; fzpm does not run `pacman -Si` once per update.
 4. As with install, sudo is requested once after acceptance and every backend is
    run non-interactively. Selective pacman updates refresh the real database
    first (`pacman -Sy`), so they are still a partial upgrade; `ALL` uses the
@@ -257,15 +261,25 @@ pins apt and passes `flatpak:amd64` as the package name.
    statistic; if a backend failed, a required privileged metadata refresh was
    skipped or failed, or the empty snapshot is stale and `--no-refresh` was
    given, fzpm reports the incomplete cache and exits non-zero instead.
-6. Declining prints `Update declined. Nothing was changed.`
+6. When `FZPM_CONFIRM=1`, declining prints
+   `Update declined. Nothing was changed.`
 
 ### Remove
 
-1. Launch `fzpm remove`.
+1. Launch `fzpm remove` (use `fzpm remove --no-autoremove` to remove only the
+   selected packages).
 2. Installed packages from every backend are listed (pacman, flatpak, …).
-3. Select packages, confirm.
+3. Select packages; with `FZPM_CONFIRM=1`, confirm. By default fzpm also
+   removes dependencies that are no longer needed: pacman and the AUR helper
+   use `-Rs`, apt uses `--auto-remove`, Flatpak runs `uninstall --unused` after
+   the selected apps, and dnf follows its `clean_requirements_on_remove`
+   configuration (enabled
+   upstream by default). With `--no-autoremove`, pacman and the AUR keep `-R`,
+   apt uses `--no-auto-remove`, Flatpak skips the unused-runtime pass, and dnf
+   is told to disable its dependency cleanup for the command.
 4. sudo is requested once if needed, then removals run non-interactively.
-5. Declining prints `Removal declined. Nothing was removed.`
+5. When `FZPM_CONFIRM=1`, declining prints
+   `Removal declined. Nothing was removed.`
 
 Pressing `ESC` or `Ctrl+C` cancels the picker and prints the corresponding
 `... cancelled.` message. Ctrl+C also stops in-flight refresh commands and
@@ -329,11 +343,11 @@ Key bindings in fzf: `TAB` select, `ENTER` confirm, `ESC`/`Ctrl+C` cancel,
 
 | Backend | Data source | Non-interactive action |
 | --- | --- | --- |
-| pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-R --noconfirm` |
-| AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm` |
-| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for available previews and a cached ref summary for installed/update rows | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` |
-| apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/remove/upgrade -y` with `DEBIAN_FRONTEND=noninteractive` |
-| dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` |
+| pacman | `checkupdates` (rootless scratch DB) for updates, `pacman -Slq` package names, `pacman -Qu` fallback; `pacman -Sii` for the preview stanza | `pacman -Sy` then `-S --needed --noconfirm`, `-Syu --noconfirm`, `-Rs --noconfirm` (`-R` with `--no-autoremove`) |
+| AUR (paru/yay) | `<helper> -Sl aur` and `<helper> -Qua`, used as given | `<helper> -S --refresh --sudoloop --aur --needed --noconfirm`, `-Syu --noconfirm`, `-Rs` (`-R` with `--no-autoremove`) |
+| flatpak | app IDs from `flatpak list`/`remote-ls`/`remote-ls --updates`; `flatpak search` for available previews and a cached ref summary for installed/update rows | `flatpak install -y --noninteractive [--system|--user|--installation=<id>]`, `update`, `uninstall` followed by `uninstall --unused` (skipped with `--no-autoremove`) |
+| apt | `apt list` (native candidate), `/var/lib/apt/lists/*_Packages[.gz]`, `/var/lib/dpkg/status`, `apt list --upgradable` | `apt-get update` then `apt-get install/upgrade -y`, `apt-get remove --auto-remove -y` (`--no-auto-remove` with `--no-autoremove`), with `DEBIAN_FRONTEND=noninteractive` |
+| dnf | `dnf repoquery --latest-limit=1`, authoritative `dnf check-update` | `dnf --refresh install/upgrade -y`, `dnf remove -y` (follows `clean_requirements_on_remove`; `--no-autoremove` passes `--setopt=clean_requirements_on_remove=False`) |
 
 Backends are detected automatically; `--backend` limits the set. pacman,
 AUR/paru and flatpak are exercised on Arch Linux. apt is covered by end-to-end
@@ -410,8 +424,8 @@ Backend details that matter for correctness:
   `repoquery --latest-limit=1` and the authoritative `dnf check-update` output;
   its preview is `dnf info <name>`. Neither backend performs a local version
   comparison. dnf/Copr repository selection stays with dnf. Both managers
-  refresh their metadata as part of a confirmed action, because the action
-  already needs root.
+  refresh their metadata as part of the action, because the action already needs
+  root.
 - The AUR `-Qua` command exits with status 1 and no stdout when there are no
   AUR updates. Warnings on stderr are tolerated; an explicit `error:` line (or
   any other non-zero status) is a failure even when stdout is empty. The same
@@ -423,8 +437,12 @@ Backend details that matter for correctness:
   requested only when a selected plan actually needs it. A named non-default
   installation (`--installation=NAME`) is system-wide and therefore needs root
   too.
-- Removal uses `pacman -R` (not `-Rns`) so fzpm never removes more than the
-  packages you selected. Use pacman directly for cascading removals.
+- Removal uses `pacman -Rs` by default so dependencies that are no longer
+  needed are cleaned up with the selected packages. It deliberately does not
+  use `-Rns` (which would also delete configuration files) or `-c` (which would
+  remove reverse dependencies). Pass `--no-autoremove` to use plain `pacman -R`
+  and remove only the selected packages. Use pacman directly for cascading
+  removals.
 
 ## Cache
 
@@ -576,8 +594,9 @@ Available rows may have an empty `version` because the cache stores the
 manager's package list, not a resolved candidate for every name; installed and
 update rows carry the version the manager reported.
 
-- Without `--yes`, a non-interactive session refuses to make changes and exits
-  with code 2 instead of hanging on a prompt.
+- With `FZPM_CONFIRM=1`, a non-interactive session without `--yes` refuses
+  to make changes and exits with code 2 instead of hanging on a prompt.
+  Actions do not prompt by default.
 - `--json` writes exactly one JSON object (or array for `list`/`search`/
   `cache info`) to stdout; all human output, including package-manager output,
   goes to stderr.
@@ -594,7 +613,7 @@ update rows carry the version the manager reported.
 - Exit codes: `0` success (also a declined prompt, a genuinely empty fresh
   view, or nothing to do), `1` a backend command failed during an action, a
   `cache refresh` where every enabled backend failed, or `search` found
-  nothing, `2` usage error or confirmation required without a terminal, `130`
+  nothing, `2` usage error or a required confirmation without a terminal, `130`
   the picker was cancelled. An empty stale/incomplete view exits 1 normally,
   or 2 when `--no-refresh` leaves no usable cache. A `cache refresh` that
   writes a partial cache (at least one backend succeeded) exits 0; its warning
@@ -695,6 +714,7 @@ and the sudo prefix.
 | `FZPM_FZF_CMD` | fzf executable (default `fzf`; also used by tests) |
 | `FZPM_TERMINAL` | Terminal command line for `--terminal` desktop launches; takes precedence over `$TERMINAL` (the exec argument such as `-e` is appended when missing) |
 | `FZPM_NO_SUDO` | Set to `1` to disable sudo handling |
+| `FZPM_CONFIRM` | Set to `1` to ask for confirmation before install/update/remove (`0` or unset runs without a prompt; `--yes` still skips it) |
 | `FZPM_SESSION_INDEX` | Internal: live session records used by the preview process |
 | `FZPM_PICKER_MODE` | Internal: which cache mode the picker is showing (used for previews) |
 | `FZPM_RELOAD_FILE` | Internal: snapshot path passed to fzf's `reload-sync` command |
@@ -704,9 +724,9 @@ fzpm does not download package databases or metadata itself. It runs the
 package managers' own refresh tools: `checkupdates` (which drives pacman against
 a scratch database), `paru`/`yay`, `flatpak`, `apt-get update`, and
 `dnf makecache --refresh`. Rootless refreshes happen automatically; root-requiring
-ones are surfaced on explicit refresh and included in confirmed actions. Previews
-and actions likewise run the manager's own commands, so repository syncs, AUR
-lookups, and Flatpak remote access are always done by that manager.
+ones are surfaced on explicit refresh and included in actions that proceed.
+Previews and actions likewise run the manager's own commands, so repository
+syncs, AUR lookups, and Flatpak remote access are always done by that manager.
 
 ## Source layout
 
@@ -855,10 +875,14 @@ Covered end to end:
   still run;
 - install executes `pacman -Sy` and then
   `pacman -S --needed --noconfirm -- <pkg>`;
-- accepting with `y` in a pty runs the install;
+- accepting with `y` in a pty runs the install when `FZPM_CONFIRM=1`;
 - declining with `n` in a pty prints the decline message and invokes nothing;
-- a non-interactive session without `--yes` exits with code 2;
-- remove executes `pacman -R --noconfirm -- <pkg>`;
+- by default actions proceed without a confirmation prompt;
+- with `FZPM_CONFIRM=1`, a non-interactive session without `--yes` exits with
+  code 2;
+- remove executes `pacman -Rs --noconfirm -- <pkg>` by default and
+  `pacman -R` with `--no-autoremove`; Flatpak schedules `uninstall --unused`
+  by default and skips it with `--no-autoremove`;
 - only updatable packages are listed; specific and `--all` updates use the
   expected commands;
 - the picker's `ALL` entry updates everything;
@@ -890,14 +914,20 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 
 ## Limitations and notes
 
-- The interactive UI requires a terminal. Without one, pass package names and
-  use `--yes` (or use `list`/`search`/`cache` which are fully non-interactive).
+- The interactive UI requires a terminal. Without one, pass package names
+  (or use `list`/`search`/`cache` which are fully non-interactive). If
+  `FZPM_CONFIRM=1`, also pass `--yes`.
 - fzpm is not a dependency solver: it delegates to the package managers.
   Selecting a single pacman update runs `pacman -Sy` first so the selected
   version is installable, but that is still a partial upgrade and pacman's
   output may warn about it. fzpm prints a warning too. Use `fzpm update --all`
   for a full upgrade.
-- `pacman -R` removes only the selected packages, not orphaned dependencies.
+- Removal cleans up dependencies that are no longer needed by default, but
+  fzpm does not run a separate orphan sweep. pacman only removes dependencies of
+  the selected targets; apt and dnf's removal-time cleanup can also remove other
+  automatically installed packages that are already unneeded, and Flatpak
+  `--unused` can remove any unused runtimes in the affected installation.
+  `--no-autoremove` keeps all dependencies.
 - AUR packages have no local version/description index; the preview runs the
   AUR helper's `-Siia` (and therefore needs the network the helper needs).
   Without a helper or network access it prints the AUR package URL instead.

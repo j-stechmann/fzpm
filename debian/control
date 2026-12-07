@@ -19,7 +19,8 @@ Description: instant, automation-friendly fzf frontend for package managers
  them. It opens fzf immediately from a cached package list and streams
  fresh results from pacman/AUR, apt, dnf and Flatpak in the background.
  .
- Explicit package names skip the picker, --yes skips confirmation, --json
- produces machine-readable output, and every command has a stable exit
+ Explicit package names skip the picker, actions run without a confirmation
+ prompt by default (set FZPM_CONFIRM=1 to restore it; --yes skips it), and
+ --json produces machine-readable output. Every command has a stable exit
  code. Preview and action commands are delegated to the package managers
  themselves.

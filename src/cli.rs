@@ -11,13 +11,15 @@ use clap::{Parser, Subcommand};
 packages immediately, while package-manager backends refresh the cache and stream new \
 results into the picker live.\n\nIt works with pacman/AUR (paru or yay), flatpak, apt and \
 dnf, and can run fully non-interactively for automation with --yes, --json and explicit \
-package names.",
+package names. Actions do not ask for confirmation unless FZPM_CONFIRM=1; --yes \
+skips that prompt.",
     after_help = "EXAMPLES:\n  \
 fzpm install                       pick packages interactively and install them\n  \
 fzpm install -y neovim ripgrep     non-interactive install (no picker, no prompt)\n  \
 fzpm update                        pick from packages that have updates\n  \
 fzpm update --all -y               update everything non-interactively\n  \
 fzpm remove                        pick installed packages and remove them\n  \
+fzpm remove --no-autoremove foo    remove only foo, keeping unneeded dependencies\n  \
 fzpm search --json neovim          machine-readable search of the cache\n  \
 fzpm cache refresh                 refresh the enabled backend cache\n  \
 fzpm list --updates --json         list cached updates as JSON\n\n\
@@ -30,13 +32,14 @@ manager for details, and the install command lets the manager choose. Different 
 managers remain separate entries. Typing in the picker matches package names only; \
 versions, repositories and descriptions are available in the preview card.\n\n\
 AUTOMATION:\n  \
-Passing explicit package names skips fzf; --yes skips the confirmation; --json writes a \
-single JSON result to stdout and human output to stderr. Without --yes a non-interactive \
-session refuses to make changes (exit code 2).",
+Passing explicit package names skips fzf; actions run without a confirmation prompt unless \
+FZPM_CONFIRM=1; --json writes a \
+single JSON result to stdout and human output to stderr. With FZPM_CONFIRM=1, a \
+non-interactive session refuses to make changes unless --yes is given (exit code 2).",
     disable_help_subcommand = true
 )]
 pub struct Cli {
-    /// Assume yes; do not ask for confirmation.
+    /// Skip the confirmation prompt that FZPM_CONFIRM enables.
     #[arg(short = 'y', long, global = true)]
     pub yes: bool,
 
@@ -97,6 +100,9 @@ pub enum Cmd {
 
     /// Remove installed packages.
     Remove {
+        /// Keep dependencies that are no longer needed installed.
+        #[arg(long)]
+        no_autoremove: bool,
         /// Package names; skips the picker when present.
         #[arg(value_name = "PACKAGE")]
         packages: Vec<String>,
