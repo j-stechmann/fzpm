@@ -301,7 +301,15 @@ pub fn pick(
 ) -> Result<PickOutcome> {
     // Hold the shared root lock for the whole interactive session so
     // `cache clear` treats an open picker as in use (and fails immediately).
-    let _picker_root_lock = cache::RootLock::acquire(false);
+    let _picker_root_lock = match cache::RootLock::acquire(false) {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            eprintln!(
+                "warning: could not acquire the fzpm cache lock ({err}); continuing without it"
+            );
+            None
+        }
+    };
     // The caller already validated and filtered this index through the same
     // manager visibility predicate.
 
@@ -370,7 +378,19 @@ pub fn pick(
     let (initial, pipe_open, all_initial) =
         write_initial_list(stdin, &cached_all, options.show_all);
 
-    let root_lock = options.refresh.then(|| cache::RootLock::acquire(false));
+    let root_lock = if options.refresh {
+        match cache::RootLock::acquire(false) {
+            Ok(lock) => Some(lock),
+            Err(err) => {
+                eprintln!(
+                    "warning: could not acquire the fzpm cache lock ({err}); continuing without it"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let (tx, rx) = mpsc::channel::<RefreshMsg>();
     let cancel = CancelToken::new();
     let refresh_handle = if options.refresh {

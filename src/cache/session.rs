@@ -92,7 +92,7 @@ pub fn append_session(file: &mut File, pkg: &Package) -> Result<()> {
 }
 
 pub fn create_session_file() -> Result<(PathBuf, File)> {
-    let _root_lock = RootLock::acquire(false);
+    let _root_lock = RootLock::acquire(false)?;
     let path = session_path();
     mark_cache_root()?;
     crate::util::ensure_parent(&path)?;

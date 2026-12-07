@@ -159,7 +159,7 @@ pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
     {
         use std::os::fd::AsRawFd;
 
-        let root_lock = crate::cache::RootLock::acquire(false);
+        let root_lock = crate::cache::RootLock::acquire(false).ok()?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -183,7 +183,7 @@ pub fn fresh_sync_db(checkupdates_cmd: &str) -> Option<ScratchDb> {
     {
         fresh_sync_db_path().map(|dir| ScratchDb {
             dir,
-            _root_lock: crate::cache::RootLock::acquire(false),
+            _root_lock: crate::cache::RootLock::acquire(false).ok()?,
         })
     }
 }

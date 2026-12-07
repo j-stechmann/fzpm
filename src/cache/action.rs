@@ -22,7 +22,7 @@ pub struct ActionGuard {
 
 impl ActionGuard {
     pub fn begin() -> Result<Self> {
-        let root_lock = RootLock::acquire(false);
+        let root_lock = RootLock::acquire(false)?;
         mark_cache_root()?;
         let pid = std::process::id();
         let path = root().join(format!("{ACTION_PREFIX}{pid}"));
@@ -182,7 +182,7 @@ pub(crate) fn mark_cache_root() -> Result<()> {
 /// stale without being deleted, so pickers can still open instantly and then
 /// replace their list with the fresh snapshot.
 pub fn bump_generation() -> Result<String> {
-    let _root_lock = RootLock::acquire(false);
+    let _root_lock = RootLock::acquire(false)?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())

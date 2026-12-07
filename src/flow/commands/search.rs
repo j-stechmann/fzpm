@@ -17,7 +17,15 @@ pub fn search(
     refresh: bool,
     limit: Option<usize>,
 ) -> Result<i32> {
-    let _root_lock = cache::RootLock::acquire(false);
+    let _root_lock = match cache::RootLock::acquire(false) {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            app.out.warn(format!(
+                "could not acquire the fzpm cache lock ({err}); reading without it"
+            ));
+            None
+        }
+    };
     warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;

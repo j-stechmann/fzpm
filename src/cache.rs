@@ -271,7 +271,7 @@ mod tests {
         unsafe {
             std::env::set_var("FZPM_CACHE_DIR", dir.path());
         }
-        let shared = RootLock::acquire(false);
+        let shared = RootLock::acquire(false).expect("shared root lock");
         assert!(matches!(RootLock::try_exclusive(), Err(LockError::Busy)));
         drop(shared);
         assert!(RootLock::try_exclusive().is_ok());

@@ -47,13 +47,11 @@ pub(super) fn refresh_and_cache(
     }
     // Hold the root shared lock for the whole refresh so `cache clear` cannot
     // delete the version directory between the backend queries and the write.
-    let root_lock = crate::cache::RootLock::acquire(false);
-    if !root_lock.is_locked() {
-        return Err(AppError::new(
-            "could not acquire the fzpm cache lock; check permissions and retry",
-        ));
-    }
-    let _root_lock = root_lock;
+    let _root_lock = crate::cache::RootLock::acquire(false).map_err(|err| {
+        AppError::new(format!(
+            "could not acquire the fzpm cache lock: {err}; check permissions and retry"
+        ))
+    })?;
     // Reap crash-left markers before capturing the token, so this refresh is
     // not immediately stale relative to the generation bump from reaping.
     cache::reap_dead_action_markers();

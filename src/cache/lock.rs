@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
+
+use crate::error::AppError;
 
 use super::{Mode, mode_dir};
 
@@ -9,28 +12,39 @@ pub(crate) struct RootLock {
     file: Option<File>,
 }
 
+#[derive(Debug)]
 pub(crate) enum LockError {
     Busy,
     Other(std::io::Error),
 }
 
+impl fmt::Display for LockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LockError::Busy => f.write_str("the cache lock is held by another process"),
+            LockError::Other(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for LockError {}
+
+impl From<LockError> for AppError {
+    fn from(err: LockError) -> Self {
+        AppError::new(format!("could not acquire the fzpm cache lock: {err}"))
+    }
+}
+
 #[cfg(unix)]
 impl RootLock {
-    pub(crate) fn acquire(exclusive: bool) -> Self {
-        match Self::acquire_result(exclusive, false) {
-            Ok(lock) => lock,
-            Err(_) => Self { file: None },
-        }
+    pub(crate) fn acquire(exclusive: bool) -> std::result::Result<Self, LockError> {
+        Self::acquire_result(exclusive, false)
     }
 
     /// Try to take the exclusive lock without waiting. Used by `cache clear`
     /// so it reports an in-use cache instead of hanging behind a long refresh.
     pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
         Self::acquire_result(true, true)
-    }
-
-    pub(crate) fn is_locked(&self) -> bool {
-        self.file.is_some()
     }
 
     fn acquire_result(exclusive: bool, nonblocking: bool) -> std::result::Result<Self, LockError> {
@@ -79,16 +93,12 @@ pub(crate) struct RootLock;
 
 #[cfg(not(unix))]
 impl RootLock {
-    pub(crate) fn acquire(_exclusive: bool) -> Self {
-        Self
+    pub(crate) fn acquire(_exclusive: bool) -> std::result::Result<Self, LockError> {
+        Ok(Self)
     }
 
     pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
         Ok(Self)
-    }
-
-    pub(crate) fn is_locked(&self) -> bool {
-        true
     }
 }
 
