@@ -25,7 +25,7 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     }
     let mode = std::env::var("FZPM_PICKER_MODE")
         .ok()
-        .and_then(|value| crate::util::parse_mode_name(&value));
+        .and_then(|value| crate::cache::Mode::from_name(&value));
     let pkg = mode
         .and_then(|mode| cache::lookup_in_mode(mode, key))
         .or_else(|| cache::lookup(key));

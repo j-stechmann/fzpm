@@ -18,7 +18,7 @@ mod details;
 mod refresh;
 mod report;
 
-pub use commands::{ListKind, cache_clear, cache_info, cache_path, cache_refresh, list, search};
+pub use commands::{cache_clear, cache_info, cache_path, cache_refresh, list, search};
 use refresh::{no_backend_error, no_cache_error, refresh_and_cache, refresh_policy_for};
 use report::{JsonCommand, JsonResult, cap};
 

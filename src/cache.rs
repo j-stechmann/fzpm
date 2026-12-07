@@ -35,8 +35,44 @@ impl Mode {
         }
     }
 
+    /// Parse a canonical mode name (`available`, `installed`, `updates`).
+    pub fn from_name(value: &str) -> Option<Self> {
+        value.parse().ok()
+    }
+
+    /// Parse a `--mode` alias (`install`, `remove`, `update`, ...).
+    ///
+    /// `all` is handled by the caller because it expands to every mode.
+    pub fn from_cli_alias(value: &str) -> Option<Self> {
+        match value {
+            "available" | "install" => Some(Mode::Available),
+            "installed" | "remove" => Some(Mode::Installed),
+            "updates" | "update" => Some(Mode::Updates),
+            _ => None,
+        }
+    }
+
     pub fn all() -> [Mode; 3] {
         [Mode::Available, Mode::Installed, Mode::Updates]
+    }
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for Mode {
+    type Err = ();
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "available" => Ok(Mode::Available),
+            "installed" => Ok(Mode::Installed),
+            "updates" => Ok(Mode::Updates),
+            _ => Err(()),
+        }
     }
 }
 
@@ -1733,6 +1769,19 @@ mod tests {
         p.description = format!("{name} description");
         p.status = Status::Available;
         p
+    }
+
+    #[test]
+    fn mode_names_and_aliases_roundtrip() {
+        for mode in Mode::all() {
+            assert_eq!(Mode::from_name(mode.name()), Some(mode));
+            assert_eq!(mode.to_string(), mode.name());
+        }
+        assert_eq!(Mode::from_cli_alias("install"), Some(Mode::Available));
+        assert_eq!(Mode::from_cli_alias("remove"), Some(Mode::Installed));
+        assert_eq!(Mode::from_cli_alias("update"), Some(Mode::Updates));
+        assert_eq!(Mode::from_cli_alias("all"), None);
+        assert_eq!(Mode::from_name("nope"), None);
     }
 
     #[test]

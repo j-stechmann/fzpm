@@ -15,23 +15,6 @@ use super::refresh::{no_backend_error, no_cache_error, refresh_and_cache};
 use super::report::JsonPackage;
 use super::{App, RefreshPolicy};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListKind {
-    Available,
-    Installed,
-    Updates,
-}
-
-impl ListKind {
-    pub fn mode(&self) -> Mode {
-        match self {
-            ListKind::Available => Mode::Available,
-            ListKind::Installed => Mode::Installed,
-            ListKind::Updates => Mode::Updates,
-        }
-    }
-}
-
 /// Ensure `mode` has a usable cache, rebuilding it when allowed.
 ///
 /// `explicit` is true for `--refresh`: that may ask for sudo. An implicit
@@ -134,9 +117,8 @@ fn warn_stale_view(app: &App, mode: Mode) {
     }
 }
 
-pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> Result<i32> {
+pub fn list(app: &App, mode: Mode, refresh: bool, limit: Option<usize>) -> Result<i32> {
     let _root_lock = cache::RootLock::acquire(false);
-    let mode = kind.mode();
     super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
@@ -163,12 +145,11 @@ pub fn list(app: &App, kind: ListKind, refresh: bool, limit: Option<usize>) -> R
 pub fn search(
     app: &App,
     query: &str,
-    kind: ListKind,
+    mode: Mode,
     refresh: bool,
     limit: Option<usize>,
 ) -> Result<i32> {
     let _root_lock = cache::RootLock::acquire(false);
-    let mode = kind.mode();
     super::warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
