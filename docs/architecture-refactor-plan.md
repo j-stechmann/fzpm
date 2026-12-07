@@ -43,10 +43,13 @@ change at a time. It is a working plan, not a contract for users.
 | 2.6 | Global + per-backend config | done | `16c70bc` |
 | 2.7 | Static backend registry; no Custom | done | `595d332` |
 | 3.2 | ActionRunner + Selection/RemovalMode | done | `6894393` |
-| 2+ | Remaining backend/flow/cache/picker waves | pending | — |
+| — | All planned waves complete | done | — |
 
 Every completed item passed `cargo fmt --check`, `cargo clippy --locked
 --all-targets -- -D warnings` and `cargo test --locked --all-targets`.
+The final verification also ran `tests/coverage.sh` (87.31% lines), the
+600-second fuzz gate (all 13 targets), the full four-distro Podman and visual
+matrices, and every packaging target including Flatpak.
 
 ---
 
