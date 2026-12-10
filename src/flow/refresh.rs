@@ -49,8 +49,10 @@ fn acquire_refresh_lock() -> Result<cache::RootLock> {
     // delete the version directory between the backend queries and the write.
     // A filesystem without advisory locking may continue unlocked, but any
     // other lock failure is fatal: the refresh must not race a clear.
-    cache::RootLock::acquire_shared_checked().map_err(|_| {
-        AppError::new("could not acquire the fzpm cache lock; check permissions and retry")
+    cache::RootLock::acquire_shared_checked().map_err(|err| {
+        AppError::new(format!(
+            "could not acquire the fzpm cache lock: {err}; check permissions and retry"
+        ))
     })
 }
 
@@ -224,16 +226,16 @@ pub(super) fn no_cache_error(app: &App, mode: Mode) -> AppError {
 /// was given. "Empty" is measured against the enabled backends, so a filter
 /// that leaves no visible rows still receives the explicit refresh policy.
 /// Other implicit rebuilds stay rootless.
-pub(super) fn refresh_policy_for(app: &App, mode: Mode) -> RefreshPolicy {
+pub(super) fn refresh_policy_for(app: &App, mode: Mode) -> Result<RefreshPolicy> {
     if app.opts.no_refresh {
-        return RefreshPolicy::Automatic;
+        return Ok(RefreshPolicy::Automatic);
     }
-    let empty = !cache::has_index(mode) || super::visible_index(app, mode).is_empty();
-    if mode == Mode::Updates && empty {
+    let empty = !cache::has_index(mode) || super::visible_index(app, mode)?.is_empty();
+    Ok(if mode == Mode::Updates && empty {
         RefreshPolicy::Explicit
     } else {
         RefreshPolicy::Automatic
-    }
+    })
 }
 
 /// Record how fresh each backend's data is after the refresh.
@@ -289,9 +291,6 @@ fn annotate_unknown_stat(
             Some(existing) => format!("{existing}; {suffix}"),
             None => suffix.to_string(),
         });
-    }
-    if stat.error.is_some() {
-        stat.note = None;
     }
 }
 

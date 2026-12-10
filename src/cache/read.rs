@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use crate::error::Result;
 use crate::model::Package;
 
 use super::validate::{
@@ -29,8 +30,8 @@ pub struct IndexEntry {
 /// A crash or a concurrent writer can otherwise leave an index from one
 /// snapshot with records from another. Such a cache must be rebuilt instead of
 /// being trusted as a complete (or genuinely empty) answer.
-pub fn is_coherent(mode: Mode) -> bool {
-    Snapshot::read(mode, Validation::Index).coherent
+pub fn is_coherent(mode: Mode) -> Result<bool> {
+    Ok(Snapshot::read(mode, Validation::Index)?.coherent)
 }
 
 /// How deeply a snapshot read validates the cache.
@@ -59,8 +60,8 @@ pub struct Snapshot {
 impl Snapshot {
     /// Read the snapshot under one shared lock, reporting partial data and a
     /// coherence verdict even when the cache is missing or corrupt.
-    pub fn read(mode: Mode, validation: Validation) -> Self {
-        let _lock = ModeLock::acquire(mode, false);
+    pub fn read(mode: Mode, validation: Validation) -> Result<Self> {
+        let _lock = ModeLock::acquire(mode, false)?;
         let meta = load_meta(mode);
         let index = load_index_unlocked(mode);
         let (packages, coherent) = match (&meta, validation) {
@@ -78,7 +79,7 @@ impl Snapshot {
         // per-mode lock, so it can change while this read holds the mode lock.
         let current = generation();
         let (has_data, generation_stale) = snapshot_flags(mode, meta.as_ref(), &current);
-        Self {
+        Ok(Self {
             has_data,
             coherent,
             generation_stale,
@@ -86,24 +87,24 @@ impl Snapshot {
             index,
             packages,
             generation: current,
-        }
+        })
     }
 
     /// Read the snapshot and require it to be coherent with metadata present.
-    pub fn load(mode: Mode, validation: Validation) -> Option<Self> {
-        let snapshot = Self::read(mode, validation);
-        (snapshot.coherent && snapshot.meta.is_some()).then_some(snapshot)
+    pub fn load(mode: Mode, validation: Validation) -> Result<Option<Self>> {
+        let snapshot = Self::read(mode, validation)?;
+        Ok((snapshot.coherent && snapshot.meta.is_some()).then_some(snapshot))
     }
 }
 
 /// validation protects previews and name resolution.
-pub fn load_index_coherent(mode: Mode) -> Option<Vec<IndexEntry>> {
-    Snapshot::load(mode, Validation::Index).map(|snapshot| snapshot.index)
+pub fn load_index_coherent(mode: Mode) -> Result<Option<Vec<IndexEntry>>> {
+    Ok(Snapshot::load(mode, Validation::Index)?.map(|snapshot| snapshot.index))
 }
 
 /// Read and validate the index and records together. Returns `None` for a
 /// missing, partial, corrupt or concurrently changing snapshot.
-pub fn load_coherent(mode: Mode) -> Option<Snapshot> {
+pub fn load_coherent(mode: Mode) -> Result<Option<Snapshot>> {
     Snapshot::load(mode, Validation::Records)
 }
 
@@ -113,33 +114,35 @@ pub fn load_coherent(mode: Mode) -> Option<Snapshot> {
 /// already gone. Callers that display them must first check the manager-aware
 /// freshness rule; the planner itself only uses rows from the backends it
 /// handles.
-pub(crate) fn cached_updates() -> Vec<Package> {
-    load_update_snapshot()
+pub(crate) fn cached_updates() -> Result<Vec<Package>> {
+    Ok(load_update_snapshot()?
         .map(|snapshot| snapshot.packages)
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Load an index only when the snapshot was built under the current
 /// generation. Cross-mode ownership decisions use this so a stale installed
 /// row cannot authorize an install/update after an action.
-pub fn load_current_index(mode: Mode) -> Option<Vec<IndexEntry>> {
-    let _lock = ModeLock::acquire(mode, false);
-    let meta = load_meta(mode)?;
+pub fn load_current_index(mode: Mode) -> Result<Option<Vec<IndexEntry>>> {
+    let _lock = ModeLock::acquire(mode, false)?;
+    let Some(meta) = load_meta(mode) else {
+        return Ok(None);
+    };
     let index = load_index_unlocked(mode);
     if meta.count != index.len() || index_hash(&index) != meta.index_hash {
-        return None;
+        return Ok(None);
     }
-    (meta.generation == generation()).then_some(index)
+    Ok((meta.generation == generation()).then_some(index))
 }
 
-pub fn load_index(mode: Mode) -> Vec<IndexEntry> {
-    let _lock = ModeLock::acquire(mode, false);
+pub fn load_index(mode: Mode) -> Result<Vec<IndexEntry>> {
+    let _lock = ModeLock::acquire(mode, false)?;
     let index = load_index_unlocked(mode);
-    match load_meta(mode) {
+    Ok(match load_meta(mode) {
         Some(meta) if meta.count == index.len() && index_hash(&index) == meta.index_hash => index,
         // A missing or mismatched index is not evidence of ownership.
         _ => Vec::new(),
-    }
+    })
 }
 
 fn load_index_unlocked(mode: Mode) -> Vec<IndexEntry> {
@@ -178,9 +181,9 @@ pub fn parse_index_line(line: &str) -> Option<IndexEntry> {
 /// Load every record for a mode. Used by non-interactive list/search and by
 /// the "ALL" update flow; the updates cache is small, the available cache is
 /// larger but still only a few tens of megabytes.
-pub fn load_packages(mode: Mode) -> Vec<Package> {
-    let _lock = ModeLock::acquire(mode, false);
-    load_packages_unlocked(mode)
+pub fn load_packages(mode: Mode) -> Result<Vec<Package>> {
+    let _lock = ModeLock::acquire(mode, false)?;
+    Ok(load_packages_unlocked(mode))
 }
 
 fn load_packages_unlocked(mode: Mode) -> Vec<Package> {
@@ -245,37 +248,39 @@ pub(super) fn load_packages_with_manifest(
 
 /// Read the update metadata, generation token and records under one shared
 /// lock so the table and its warnings describe the same snapshot.
-pub fn load_update_snapshot() -> Option<Snapshot> {
-    let mut snapshot = Snapshot::load(Mode::Updates, Validation::Records)?;
+pub fn load_update_snapshot() -> Result<Option<Snapshot>> {
+    let Some(mut snapshot) = Snapshot::load(Mode::Updates, Validation::Records)? else {
+        return Ok(None);
+    };
     snapshot.packages.sort_by(|a, b| a.name.cmp(&b.name));
-    Some(snapshot)
+    Ok(Some(snapshot))
 }
 
 /// Look up a single record, preferring the live session index (entries that
 /// arrived after fzf was launched) and then the persisted shard store.
-pub fn lookup(key: &str) -> Option<Package> {
+pub fn lookup(key: &str) -> Result<Option<Package>> {
     if let Ok(path) = std::env::var("FZPM_SESSION_INDEX")
         && let Some(pkg) = session::find_in_file(Path::new(&path), key)
     {
-        return Some(pkg);
+        return Ok(Some(pkg));
     }
     let session = session::session_path();
     if let Some(pkg) = session::find_in_file(&session, key) {
-        return Some(pkg);
+        return Ok(Some(pkg));
     }
     for mode in Mode::all() {
-        if let Some(pkg) = find_in_verified_shard(mode, key) {
-            return Some(pkg);
+        if let Some(pkg) = find_in_verified_shard(mode, key)? {
+            return Ok(Some(pkg));
         }
     }
-    None
+    Ok(None)
 }
 
-pub fn lookup_in_mode(mode: Mode, key: &str) -> Option<Package> {
+pub fn lookup_in_mode(mode: Mode, key: &str) -> Result<Option<Package>> {
     if let Ok(path) = std::env::var("FZPM_SESSION_INDEX")
         && let Some(pkg) = session::find_in_file(Path::new(&path), key)
     {
-        return Some(pkg);
+        return Ok(Some(pkg));
     }
     find_in_verified_shard(mode, key)
 }
@@ -283,16 +288,22 @@ pub fn lookup_in_mode(mode: Mode, key: &str) -> Option<Package> {
 /// Look up a key in one shard only after checking that the shard still matches
 /// the hash recorded in the snapshot metadata. A same-size edited record is
 /// therefore never trusted for previews or explicit-name resolution.
-fn find_in_verified_shard(mode: Mode, key: &str) -> Option<Package> {
-    let _lock = ModeLock::acquire(mode, false);
+fn find_in_verified_shard(mode: Mode, key: &str) -> Result<Option<Package>> {
+    let _lock = ModeLock::acquire(mode, false)?;
     let name = format!("{:03}.tsv", shard_for(key));
-    let meta = load_meta(mode)?;
-    let shard = meta.shards.iter().find(|shard| shard.name == name)?;
-    let bytes = fs::read(records_dir(mode).join(&name)).ok()?;
+    let Some(meta) = load_meta(mode) else {
+        return Ok(None);
+    };
+    let Some(shard) = meta.shards.iter().find(|shard| shard.name == name) else {
+        return Ok(None);
+    };
+    let Ok(bytes) = fs::read(records_dir(mode).join(&name)) else {
+        return Ok(None);
+    };
     if fnv1a_bytes(&bytes) != shard.hash {
-        return None;
+        return Ok(None);
     }
-    find_in_text(&String::from_utf8_lossy(&bytes), key)
+    Ok(find_in_text(&String::from_utf8_lossy(&bytes), key))
 }
 
 fn find_in_text(text: &str, key: &str) -> Option<Package> {

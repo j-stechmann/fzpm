@@ -11,19 +11,11 @@ use super::{
 };
 
 pub fn list(app: &App, mode: Mode, refresh: bool, limit: Option<usize>) -> Result<i32> {
-    let _root_lock = match cache::RootLock::acquire(false) {
-        Ok(lock) => Some(lock),
-        Err(err) => {
-            app.out.warn(format!(
-                "could not acquire the fzpm cache lock ({err}); reading without it"
-            ));
-            None
-        }
-    };
+    let _root_lock = cache::RootLock::acquire_shared_checked()?;
     warn_unavailable_backends(app);
     ensure_cache(app, mode, refresh)?;
     ensure_empty_view_is_current(app, mode)?;
-    warn_stale_view(app, mode);
+    warn_stale_view(app, mode)?;
     let mut packages: Vec<Package> = coherent_packages(app, mode)?
         .into_iter()
         .filter(|pkg| app.manager.allows(&pkg.backend))

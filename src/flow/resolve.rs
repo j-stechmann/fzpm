@@ -67,7 +67,7 @@ pub(super) fn resolve_names(
     // since the cache was built (for example a just-published AUR entry).
     if !unresolved.is_empty() && !app.opts.no_refresh && !app.opts.dry_run && !already_refreshed {
         refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
-        evidence = EvidenceIndex::load(app, mode);
+        evidence = EvidenceIndex::load(app, mode)?;
         let (newly_resolved, still_unresolved) = collect_matches(mode, &unresolved, &evidence)?;
         resolved.extend(newly_resolved);
         unresolved = still_unresolved;
@@ -171,7 +171,7 @@ fn resolve_unresolved(
         }
     }
 
-    let invalid_modes = ownership_evidence_invalid();
+    let invalid_modes = ownership_evidence_invalid()?;
     if owner.allowed.is_none() && request.backend.is_none() && !invalid_modes.is_empty() {
         let names = invalid_modes
             .iter()
@@ -188,7 +188,7 @@ fn resolve_unresolved(
         && owner.available_allowed
         && action != Action::Install
     {
-        if !installed_evidence_ready(app) {
+        if !installed_evidence_ready(app)? {
             return Err(installed_evidence_error(&request.name));
         }
         let operation = if action == Action::Update {
@@ -202,23 +202,23 @@ fn resolve_unresolved(
         )));
     }
     if action != Action::Install
-        && !installed_evidence_ready(app)
+        && !installed_evidence_ready(app)?
         && flatpak_ref_parts(&request.name).is_none()
     {
         return Err(installed_evidence_error(&request.name));
     }
     if action != Action::Install
         && request.backend.is_none()
-        && installed_evidence_ready(app)
+        && installed_evidence_ready(app)?
         && flatpak_ref_parts(&request.name).is_none()
     {
-        let installed_has = cache::load_current_index(Mode::Installed).is_some_and(|index| {
+        let installed_has = cache::load_current_index(Mode::Installed)?.is_some_and(|index| {
             index
                 .iter()
                 .any(|entry| entry_matches_presence(entry, &request.name))
         });
         let updates_has = action == Action::Update
-            && cache::load_current_index(Mode::Updates).is_some_and(|index| {
+            && cache::load_current_index(Mode::Updates)?.is_some_and(|index| {
                 index
                     .iter()
                     .any(|entry| entry_matches_presence(entry, &request.name))

@@ -52,9 +52,9 @@ pub fn build_stat(input: StatInput) -> BackendStat {
             None => suffix.to_string(),
         });
     }
-    if input.error.is_some() {
-        note = None;
-    }
+    // Keep the note even when the listing failed: it explains whether the
+    // backend's metadata was refreshed, and callers render it next to the
+    // error instead of dropping one of the two diagnostics.
     BackendStat {
         backend: input.backend.as_str().to_string(),
         count: input.count,
@@ -296,7 +296,11 @@ mod tests {
             needs_root_refresh: true,
             root_refreshed: false,
         });
-        assert_eq!(failed.note, None);
+        assert_eq!(
+            failed.note.as_deref(),
+            Some("x; metadata not refreshed (needs sudo or failed)"),
+            "the metadata note must stay visible next to the listing error"
+        );
         assert!(failed.metadata_stale);
     }
 

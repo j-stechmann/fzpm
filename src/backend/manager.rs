@@ -184,10 +184,10 @@ impl Manager {
     /// `--no-refresh`. A failed or preserved attempt is not coverage: an empty
     /// index from a failed backend must be rebuilt or reported as missing, not
     /// mistaken for a valid empty result.
-    pub fn cache_has_backends(&self, mode: Mode) -> bool {
-        let state = crate::cache::Snapshot::read(mode, crate::cache::Validation::Index);
+    pub fn cache_has_backends(&self, mode: Mode) -> Result<bool> {
+        let state = crate::cache::Snapshot::read(mode, crate::cache::Validation::Index)?;
         let health = crate::stat::CacheHealth::from_snapshot(&state);
-        state.coherent && health.all_fresh(&self.ids())
+        Ok(state.coherent && health.all_fresh(&self.ids()))
     }
 
     /// Whether every enabled backend has a fresh statistic in this snapshot.
@@ -204,9 +204,9 @@ impl Manager {
     /// before the rows are trusted again. A backend that failed its last
     /// refresh does not count as fresh either, so another invocation retries
     /// it.
-    pub fn is_stale(&self, mode: Mode) -> bool {
-        let state = crate::cache::Snapshot::read(mode, crate::cache::Validation::Index);
-        crate::stat::CacheHealth::from_snapshot(&state).is_stale_for(&self.ids())
+    pub fn is_stale(&self, mode: Mode) -> Result<bool> {
+        let state = crate::cache::Snapshot::read(mode, crate::cache::Validation::Index)?;
+        Ok(crate::stat::CacheHealth::from_snapshot(&state).is_stale_for(&self.ids()))
     }
 
     /// Whether a backend in this view was listed without its required

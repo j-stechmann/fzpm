@@ -89,9 +89,9 @@ pub(crate) fn write_refreshed(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<RefreshedCache> {
-    let _root_lock = RootLock::acquire_shared_or_warn("writing the refreshed cache");
+    let _root_lock = RootLock::acquire_shared_checked()?;
     mark_cache_root()?;
-    let _lock = ModeLock::acquire(mode, true);
+    let _lock = ModeLock::acquire(mode, true)?;
     let packages = merge_refresh_locked(mode, fresh, failed, keep_failed, keep_unrefreshed);
     let total = write_cache_at_locked(mode, &packages, stats, generation)?;
     Ok(RefreshedCache { packages, total })
@@ -112,9 +112,9 @@ pub fn write_cache_at(
     stats: &[BackendStat],
     generation: &str,
 ) -> Result<usize> {
-    let _root_lock = RootLock::acquire_shared_or_warn("writing the cache");
+    let _root_lock = RootLock::acquire_shared_checked()?;
     mark_cache_root()?;
-    let _lock = ModeLock::acquire(mode, true);
+    let _lock = ModeLock::acquire(mode, true)?;
     write_cache_at_locked(mode, packages, stats, generation)
 }
 
@@ -339,7 +339,7 @@ pub fn snapshot_lines(packages: &[Package], include_all: bool) -> Vec<String> {
 
 /// Write a ready-to-`cat` snapshot atomically for fzf's `reload` action.
 pub fn write_snapshot(path: &Path, lines: &[String]) -> Result<()> {
-    let _root_lock = RootLock::acquire_shared_or_warn("writing the picker snapshot");
+    let _root_lock = RootLock::acquire_shared_checked()?;
     mark_cache_root()?;
     let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
     write_lines_atomic(&tmp_path, path, lines)

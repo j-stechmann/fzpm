@@ -103,7 +103,7 @@ pub(super) fn verify_pinned_records(
         if crate::key::backend(&entry.key).as_ref() != Some(backend) {
             continue;
         }
-        if cache::lookup_in_mode(*evidence_mode, &entry.key).is_none() {
+        if cache::lookup_in_mode(*evidence_mode, &entry.key)?.is_none() {
             return Err(AppError::usage(format!(
                 "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
                 evidence_mode.name(),
@@ -118,7 +118,7 @@ pub(super) fn verify_pinned_records(
         if crate::key::backend(&entry.key).as_ref() != Some(backend) {
             continue;
         }
-        if cache::lookup_in_mode(Mode::Available, &entry.key).is_none() {
+        if cache::lookup_in_mode(Mode::Available, &entry.key)?.is_none() {
             return Err(AppError::usage(format!(
                 "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
                 entry.key
@@ -153,7 +153,7 @@ pub(super) fn check_pinned_install_evidence(
         if &id != backend {
             continue;
         }
-        let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key) else {
+        let Some(pkg) = cache::lookup_in_mode(Mode::Available, &entry.key)? else {
             return Err(AppError::usage(format!(
                 "the available cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
                 entry.key
@@ -175,7 +175,7 @@ pub(super) fn check_pinned_install_evidence(
             if &id != backend {
                 continue;
             }
-            let Some(pkg) = cache::lookup_in_mode(*mode, &entry.key) else {
+            let Some(pkg) = cache::lookup_in_mode(*mode, &entry.key)? else {
                 return Err(AppError::usage(format!(
                     "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
                     mode.name(),
@@ -188,7 +188,7 @@ pub(super) fn check_pinned_install_evidence(
         }
     }
     if available_match && !installed_evidence {
-        if !installed_evidence_ready(app) {
+        if !installed_evidence_ready(app)? {
             return Err(installed_evidence_error(&request.name));
         }
         let operation = if action == Action::Update {
@@ -214,7 +214,7 @@ pub(super) enum UpdateResolution {
 }
 
 pub(super) fn update_resolution(app: &App, request: &RequestedName) -> Result<UpdateResolution> {
-    let installed_index: Vec<cache::IndexEntry> = cache::load_current_index(Mode::Installed)
+    let installed_index: Vec<cache::IndexEntry> = cache::load_current_index(Mode::Installed)?
         .unwrap_or_default()
         .into_iter()
         .filter(|entry| app.manager.allows_key(&entry.key))
@@ -232,14 +232,14 @@ pub(super) fn update_resolution(app: &App, request: &RequestedName) -> Result<Up
         // Flatpak needs the installed row for its scope/ref. For other
         // managers there is no cached update, so do not present an installed
         // version as an update target.
-        let authoritative = cache::load_current_index(Mode::Updates).is_some()
-            && !app.manager.is_stale(Mode::Updates)
+        let authoritative = cache::load_current_index(Mode::Updates)?.is_some()
+            && !app.manager.is_stale(Mode::Updates)?
             && !app.manager.metadata_is_stale(Mode::Updates);
         if !authoritative {
             return Ok(UpdateResolution::Resolved(Box::new(pkg)));
         }
-    } else if cache::load_current_index(Mode::Updates).is_none()
-        || app.manager.is_stale(Mode::Updates)
+    } else if cache::load_current_index(Mode::Updates)?.is_none()
+        || app.manager.is_stale(Mode::Updates)?
         || app.manager.metadata_is_stale(Mode::Updates)
     {
         return Err(AppError::usage(format!(

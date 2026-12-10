@@ -111,7 +111,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         }
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
-        let UpdateCacheState { packages, notice } = update_cache_state(app);
+        let UpdateCacheState { packages, notice } = update_cache_state(app)?;
         return ActionRunner::new(app, action)
             .all()
             .with_update_notice(notice)
@@ -125,7 +125,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 if all {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
-                    let UpdateCacheState { packages, notice } = update_cache_state(app);
+                    let UpdateCacheState { packages, notice } = update_cache_state(app)?;
                     return ActionRunner::new(app, action)
                         .all()
                         .with_update_notice(notice)
@@ -209,10 +209,10 @@ pub(super) fn warn_unavailable_backends(app: &App) {
 /// refreshed: "no packages" is a valid answer, not a missing cache. A cache
 /// with rows only from disabled or unavailable backends is not usable for a
 /// different view even though the file exists.
-fn cache_is_usable(app: &App, mode: Mode) -> bool {
+pub(super) fn cache_is_usable(app: &App, mode: Mode) -> Result<bool> {
     // One locked snapshot read keeps the coherence verdict, index and backend
     // statistics from different writers from being combined.
-    let state = cache::Snapshot::read(mode, cache::Validation::Index);
+    let state = cache::Snapshot::read(mode, cache::Validation::Index)?;
     let visible_empty = !state
         .index
         .iter()
@@ -221,13 +221,13 @@ fn cache_is_usable(app: &App, mode: Mode) -> bool {
         .meta
         .as_ref()
         .is_some_and(|meta| app.manager.backends_are_fresh(meta));
-    state.coherent && (!visible_empty || fresh)
+    Ok(state.coherent && (!visible_empty || fresh))
 }
 
 /// Explain why an empty view cannot be presented as a current result.
-pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> {
-    if !app.manager.is_stale(mode) && !app.manager.metadata_is_stale(mode) {
-        return None;
+pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Result<Option<AppError>> {
+    if !app.manager.is_stale(mode)? && !app.manager.metadata_is_stale(mode) {
+        return Ok(None);
     }
     let cache = if mode == Mode::Updates {
         "update"
@@ -244,7 +244,7 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
     } else {
         ""
     };
-    Some(if app.opts.no_refresh {
+    Ok(Some(if app.opts.no_refresh {
         let remedy = if no_sudo {
             format!(
                 "remove --no-refresh and unset FZPM_NO_SUDO (or refresh the metadata as root), then run `fzpm cache refresh --mode {}`",
@@ -266,7 +266,7 @@ pub(super) fn stale_empty_view_error(app: &App, mode: Mode) -> Option<AppError> 
             "the {cache} cache is empty and incomplete because at least one backend did not refresh successfully or its metadata refresh was skipped{details}; run `fzpm cache refresh --mode {}` and retry{fallback}",
             mode.name()
         ))
-    })
+    }))
 }
 
 /// Whether disabling sudo prevents a required privileged refresh for this
@@ -338,16 +338,16 @@ fn visible_index_from(
 /// The validated index is returned so the picker does not re-read and re-hash
 /// it immediately afterwards.
 fn prepare_picker_cache(app: &App, mode: Mode) -> Result<PreparedPicker> {
-    let loaded = cache::load_index_coherent(mode);
+    let loaded = cache::load_index_coherent(mode)?;
     let have_snapshot = loaded.is_some();
     let mut index = visible_index_from(loaded, &app.manager);
-    let usable = have_snapshot && (!index.is_empty() || app.manager.cache_has_backends(mode));
+    let usable = have_snapshot && (!index.is_empty() || app.manager.cache_has_backends(mode)?);
     let visible_empty = index.is_empty();
     // An empty view is rebuilt when it is stale, and the update view is rebuilt
     // even when its snapshot is fresh: the point of the update picker is to
     // discover new updates, and that may require the explicit sudo policy.
     let needs_refresh =
-        !usable || (visible_empty && (mode == Mode::Updates || app.manager.is_stale(mode)));
+        !usable || (visible_empty && (mode == Mode::Updates || app.manager.is_stale(mode)?));
     if !needs_refresh {
         return Ok(PreparedPicker {
             refreshed: false,
@@ -369,7 +369,7 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<PreparedPicker> {
             };
         }
         if mode == Mode::Updates && visible_empty && !app.opts.no_refresh {
-            if app.manager.is_stale(mode) || app.manager.metadata_is_stale(mode) {
+            if app.manager.is_stale(mode)? || app.manager.metadata_is_stale(mode) {
                 return Err(AppError::usage(
                     "the cached update view is empty and stale, and --dry-run does not refresh it; re-run without --dry-run to refresh",
                 ));
@@ -395,12 +395,12 @@ fn prepare_picker_cache(app: &App, mode: Mode) -> Result<PreparedPicker> {
         });
     }
     let policy = if mode == Mode::Updates {
-        refresh_policy_for(app, mode)
+        refresh_policy_for(app, mode)?
     } else {
         RefreshPolicy::Automatic
     };
     refresh_and_cache(app, mode, policy)?;
-    index = visible_index_from(cache::load_index_coherent(mode), &app.manager);
+    index = visible_index_from(cache::load_index_coherent(mode)?, &app.manager);
     Ok(PreparedPicker {
         refreshed: true,
         index,
@@ -417,7 +417,7 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         // current statistic. A failed or skipped refresh leaves the cache
         // stale, and claiming there is nothing to do would hide the backends
         // that could not be checked.
-        if let Some(err) = stale_empty_view_error(app, mode) {
+        if let Some(err) = stale_empty_view_error(app, mode)? {
             return Err(err);
         }
         // These caches were just refreshed and are genuinely empty. That is a
@@ -433,19 +433,11 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
         refresh_timeout: app.opts.refresh_timeout,
     };
     let outcome = picker::pick(&app.manager, &options, prepared.index)?;
-    let _root_lock = match cache::RootLock::acquire(false) {
-        Ok(lock) => Some(lock),
-        Err(err) => {
-            app.out.warn(format!(
-                "could not acquire the fzpm cache lock ({err}); reading without it"
-            ));
-            None
-        }
-    };
+    let _root_lock = cache::RootLock::acquire_shared_checked()?;
     for error in &outcome.errors {
         app.out.warn(crate::util::one_line(error));
     }
-    if app.manager.is_stale(mode) {
+    if app.manager.is_stale(mode)? {
         app.out.warn(format!(
             "the {} cache is stale; the shown rows may be outdated and will be retried",
             mode.name()
@@ -471,12 +463,13 @@ fn pick_packages(app: &App, action: Action, mode: Mode) -> Result<Option<Vec<Pac
     let mut packages = Vec::new();
     let mut seen = HashSet::new();
     for key in &outcome.selected_keys {
-        let pkg = outcome
-            .packages
-            .get(key)
-            .cloned()
-            .or_else(|| cache::lookup_in_mode(mode, key))
-            .or_else(|| cache::lookup(key));
+        let mut pkg = outcome.packages.get(key).cloned();
+        if pkg.is_none() {
+            pkg = cache::lookup_in_mode(mode, key)?;
+        }
+        if pkg.is_none() {
+            pkg = cache::lookup(key)?;
+        }
         match pkg {
             Some(pkg) => {
                 if seen.insert(pkg.key.clone()) {
@@ -544,15 +537,15 @@ struct UpdateCacheNotice {
 /// error statistic makes the view stale for retrying, but rows from the
 /// backends that did refresh successfully are still useful. The notice tells
 /// the caller which warning to print.
-fn update_cache_state(app: &App) -> UpdateCacheState {
-    let Some(snapshot) = cache::load_update_snapshot() else {
-        return UpdateCacheState {
+fn update_cache_state(app: &App) -> Result<UpdateCacheState> {
+    let Some(snapshot) = cache::load_update_snapshot()? else {
+        return Ok(UpdateCacheState {
             packages: Vec::new(),
             notice: UpdateCacheNotice {
                 unusable: cache::has_cache_data(Mode::Updates),
                 ..UpdateCacheNotice::default()
             },
-        };
+        });
     };
     let generation = snapshot.generation.clone();
     let meta = snapshot
@@ -575,7 +568,7 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             .filter(|pkg| app.manager.allows(&pkg.backend) && health.is_fresh(&pkg.backend))
             .collect()
     };
-    UpdateCacheState {
+    Ok(UpdateCacheState {
         packages,
         notice: UpdateCacheNotice {
             stale,
@@ -583,13 +576,13 @@ fn update_cache_state(app: &App) -> UpdateCacheState {
             incomplete,
             unusable: false,
         },
-    }
+    })
 }
 
 /// Cache index rows limited to the backends the current invocation handles.
-fn visible_index(app: &App, mode: Mode) -> Vec<cache::IndexEntry> {
-    cache::load_index(mode)
+fn visible_index(app: &App, mode: Mode) -> Result<Vec<cache::IndexEntry>> {
+    Ok(cache::load_index(mode)?
         .into_iter()
         .filter(|entry| app.manager.allows_key(&entry.key))
-        .collect()
+        .collect())
 }

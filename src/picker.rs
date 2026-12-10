@@ -125,7 +125,7 @@ impl<'a> PickerRun<'a> {
     }
 
     fn finish(mut self) -> Result<PickOutcome> {
-        let root_lock = acquire_refresh_lock(self.options.refresh);
+        let root_lock = acquire_refresh_lock(self.options.refresh)?;
         let (tx, rx) = mpsc::channel::<RefreshMsg>();
         let cancel = CancelToken::new();
         let refresh_handle = if self.options.refresh {
@@ -258,11 +258,11 @@ fn final_outcome(
     })
 }
 
-fn acquire_refresh_lock(refresh: bool) -> Option<cache::RootLock> {
+fn acquire_refresh_lock(refresh: bool) -> Result<Option<cache::RootLock>> {
     if refresh {
-        cache::RootLock::acquire_shared_or_warn("refreshing the cache")
+        Ok(Some(cache::RootLock::acquire_shared_checked()?))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -273,7 +273,7 @@ pub fn pick(
 ) -> Result<PickOutcome> {
     // Hold the shared root lock for the whole interactive session so
     // `cache clear` treats an open picker as in use (and fails immediately).
-    let _picker_root_lock = cache::RootLock::acquire_shared_or_warn("opening the picker");
+    let _picker_root_lock = cache::RootLock::acquire_shared_checked()?;
     // The caller already validated and filtered this index through the same
     // manager visibility predicate.
     match PickerRun::start(manager, options, cached_all)? {

@@ -460,12 +460,13 @@ $XDG_CACHE_HOME/fzpm/v11/
 ```
 
 - Index and record files are written atomically (temp file + rename), a
-  per-mode cross-process lock serializes writers, and `meta.json` records the
-  shard manifest plus index/record digests. A reader therefore either sees a
-  coherent snapshot or rejects it as stale instead of returning a mixed or
-  silently empty list. `checkupdates` runs are serialized with the same kind of
-  lock, and transient failures are retried briefly, so instances do not fight
-  over the scratch database.
+  persistent per-mode `.lock` file serializes readers and writers, and
+  `meta.json` records the shard manifest plus index/record digests. Locking a
+  dedicated file rather than the replaced data files keeps the lock inode
+  stable. A reader therefore either sees a coherent snapshot or rejects it as
+  stale instead of returning a mixed or silently empty list. `checkupdates`
+  runs are serialized with the same kind of lock, and transient failures are
+  retried briefly, so instances do not fight over the scratch database.
 - On launch: read the index (milliseconds), start fzf, write the cached
   snapshot, then refresh all backends in parallel. Results are streamed and the
   cache is rewritten when every backend has finished.

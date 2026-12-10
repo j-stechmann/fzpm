@@ -99,9 +99,18 @@ still sorted by `BackendId::priority`.
   `Records` also parses records and validates their hashes and key equality.
 - Generation tokens invalidate a snapshot when an action started a command;
   action markers track running writers.
-- `RootLock` and `ModeLock` serialize root-version changes and per-mode
-  read/write cycles. `RootLock::acquire` is fallible; callers either hold the
-  lock or explicitly degrade with a warning/fallback.
+- `RootLock` locks the cache-root directory inode, which always exists and is
+  the single cross-process identity for global changes. `ModeLock` locks a
+  persistent `.lock` file in each mode directory: the data files are replaced
+  by rename, so locking one of them would split the lock domain. The `.lock`
+  file is never removed on unlock; it is deleted only with the mode directory
+  during `cache clear`, under the root exclusive lock.
+- Both locks are fallible. A filesystem that cannot support advisory locking
+  degrades to an unlocked guard; any other failure is surfaced. Shared mode
+  readers open an existing `.lock` read-only, so populated read-only caches
+  remain readable. If `.lock` is absent and cannot be created because the
+  filesystem is read-only, a shared read proceeds unlocked: no writer can
+  exist on that mount.
 - Writes are atomic (temporary file + rename), and shards are independently
   hashed so same-size corruption is rejected.
 

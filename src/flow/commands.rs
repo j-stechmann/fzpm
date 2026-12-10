@@ -37,8 +37,8 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
             "`--refresh` cannot be combined with --dry-run; remove --dry-run to rebuild the cache",
         ));
     }
-    let usable = super::cache_is_usable(app, mode);
-    if !explicit && usable && !app.manager.is_stale(mode) {
+    let usable = super::cache_is_usable(app, mode)?;
+    if !explicit && usable && !app.manager.is_stale(mode)? {
         return Ok(());
     }
     if app.opts.no_refresh || app.opts.dry_run {
@@ -70,7 +70,7 @@ fn ensure_cache(app: &App, mode: Mode, explicit: bool) -> Result<()> {
 /// Deep-load the record set, rebuilding once if the cheap gate passed but the
 /// records failed validation. This keeps the common path to one full read.
 fn coherent_packages(app: &App, mode: Mode) -> Result<Vec<Package>> {
-    if let Some(snapshot) = cache::load_coherent(mode) {
+    if let Some(snapshot) = cache::load_coherent(mode)? {
         return Ok(snapshot.packages);
     }
     if app.opts.no_refresh || app.opts.dry_run {
@@ -81,7 +81,7 @@ fn coherent_packages(app: &App, mode: Mode) -> Result<Vec<Package>> {
         )));
     }
     refresh_and_cache(app, mode, RefreshPolicy::Automatic)?;
-    cache::load_coherent(mode)
+    cache::load_coherent(mode)?
         .map(|snapshot| snapshot.packages)
         .ok_or_else(|| {
             AppError::new(format!(
@@ -94,8 +94,8 @@ fn coherent_packages(app: &App, mode: Mode) -> Result<Vec<Package>> {
 /// An empty cache view is not a current "nothing to do" answer when the last
 /// rebuild failed or reused stale metadata.
 fn ensure_empty_view_is_current(app: &App, mode: Mode) -> Result<()> {
-    if super::visible_index(app, mode).is_empty()
-        && let Some(err) = super::stale_empty_view_error(app, mode)
+    if super::visible_index(app, mode)?.is_empty()
+        && let Some(err) = super::stale_empty_view_error(app, mode)?
     {
         return Err(err);
     }
@@ -104,11 +104,11 @@ fn ensure_empty_view_is_current(app: &App, mode: Mode) -> Result<()> {
 
 /// A non-empty view can still be built from metadata that was not refreshed.
 /// Surface it instead of presenting the rows as a complete current answer.
-fn warn_stale_view(app: &App, mode: Mode) {
-    if super::visible_index(app, mode).is_empty() {
-        return;
+fn warn_stale_view(app: &App, mode: Mode) -> Result<()> {
+    if super::visible_index(app, mode)?.is_empty() {
+        return Ok(());
     }
-    if app.manager.is_stale(mode) {
+    if app.manager.is_stale(mode)? {
         app.out.warn(format!(
             "the {} cache is stale because a backend did not refresh successfully or the system changed; results may be outdated",
             mode.name()
@@ -119,6 +119,7 @@ fn warn_stale_view(app: &App, mode: Mode) {
             mode.name()
         ));
     }
+    Ok(())
 }
 
 pub(super) fn print_packages(

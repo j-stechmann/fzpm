@@ -177,19 +177,33 @@ fn execute_action(
     // Invalidate before and after: a refresh overlapping the action must not be
     // treated as current, and an interrupted transaction must not leave the
     // cache claiming to be current.
-    let _action = match cache::ActionGuard::begin() {
-        Ok(guard) => Some(guard),
-        Err(err) => {
-            app.out.warn(format!(
-                "could not mark the cache action in progress: {err}; continuing, but concurrent refreshes may need a manual cache refresh"
-            ));
-            None
-        }
-    };
-    mark_cache_stale(app);
+    let _action = cache::ActionGuard::begin().map_err(|err| {
+        AppError::new(format!(
+            "could not mark the cache action in progress: {err}; refusing to run the package manager"
+        ))
+    })?;
+    // Invalidate before running anything. If this fails, the package manager
+    // must not run: its changes would be invisible to a cache that still looks
+    // current.
+    mark_cache_stale()?;
     let result = execute_all(app, plans);
-    mark_cache_stale(app);
-    let (records, success, failure_message) = result?;
+    let post_invalidation = mark_cache_stale();
+    let (records, mut success, mut failure_message) = result?;
+    if let Err(err) = post_invalidation {
+        success = false;
+        // A refresh that overlaps the action can capture the pre-action
+        // generation and write after the action marker is dropped. Without this
+        // second bump, that snapshot can be treated as current even though its
+        // data predates the action, so cached views and name resolution may be
+        // stale until a refresh succeeds.
+        let message = format!(
+            "the package action ran, but the cache could not be marked stale: {err}. A cache snapshot written during or after the action may still be treated as current, so cached package and update views, installed-state checks, and name resolution may be stale until `fzpm cache refresh` succeeds"
+        );
+        failure_message = Some(match failure_message {
+            Some(existing) => format!("{existing}; {message}"),
+            None => message,
+        });
+    }
 
     if success {
         app.out
@@ -359,12 +373,10 @@ fn execute_all(app: &App, plans: &[Plan]) -> Result<(Vec<JsonCommand>, bool, Opt
 /// the generation so every cached mode is treated as stale; the next picker
 /// still opens instantly from it, then replaces its list with the fresh
 /// snapshot, while non-interactive commands rebuild it up front.
-fn mark_cache_stale(app: &App) {
-    if let Err(err) = cache::bump_generation() {
-        app.out.warn(format!(
-            "could not mark the package cache stale; the next run may show old data: {err}"
-        ));
-    }
+fn mark_cache_stale() -> Result<()> {
+    cache::bump_generation()
+        .map(|_| ())
+        .map_err(|err| AppError::new(format!("could not mark the package cache stale: {err}")))
 }
 
 fn completion_message(action: Action, all: bool, package_count: usize) -> String {

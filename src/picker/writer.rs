@@ -206,9 +206,14 @@ fn persist_and_reload(
             // Another writer may have replaced the cache immediately after our
             // write. Reload the coherent snapshot so the fzf reload matches
             // what the cache now contains.
-            cache::load_coherent(context.mode)
-                .map(|snapshot| snapshot.packages)
-                .unwrap_or(refreshed.packages)
+            match cache::load_coherent(context.mode) {
+                Ok(Some(snapshot)) => snapshot.packages,
+                Ok(None) => refreshed.packages,
+                Err(err) => {
+                    outcome.errors.push(format!("cache reload: {err}"));
+                    refreshed.packages
+                }
+            }
         }
         Err(err) => {
             outcome.errors.push(format!("cache write: {err}"));

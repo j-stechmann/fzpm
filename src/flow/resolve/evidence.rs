@@ -12,13 +12,16 @@ use super::matching::{entry_matches_name, entry_matches_presence};
 use crate::flow::refresh::{refresh_and_cache, refresh_policy_for};
 use crate::flow::{App, RefreshPolicy};
 
-pub(super) fn ownership_evidence_invalid() -> Vec<Mode> {
+pub(super) fn ownership_evidence_invalid() -> Result<Vec<Mode>> {
     // Every mode is consulted as ownership evidence for some action; an
     // incoherent one could hide the real owner, so fail closed and name it.
-    Mode::all()
-        .into_iter()
-        .filter(|mode| cache::has_cache_data(*mode) && !cache::is_coherent(*mode))
-        .collect()
+    let mut invalid = Vec::new();
+    for mode in Mode::all() {
+        if cache::has_cache_data(mode) && !cache::is_coherent(mode)? {
+            invalid.push(mode);
+        }
+    }
+    Ok(invalid)
 }
 
 /// Cache rows used as evidence while resolving explicit package names.
@@ -34,12 +37,12 @@ pub(super) struct EvidenceIndex {
 }
 
 impl EvidenceIndex {
-    pub(super) fn load(app: &App, mode: Mode) -> Self {
+    pub(super) fn load(app: &App, mode: Mode) -> Result<Self> {
         // Keep the pre-refresh lookup as well: a refresh only queries the
         // enabled backends, so the fresh index may not contain evidence that an
         // explicit name belongs to a disabled backend. A stale row is still
         // better evidence than passing the name to a different manager.
-        let mut full: Vec<(Mode, cache::IndexEntry)> = cache::load_index(mode)
+        let mut full: Vec<(Mode, cache::IndexEntry)> = cache::load_index(mode)?
             .into_iter()
             .map(|entry| (mode, entry))
             .collect();
@@ -52,7 +55,7 @@ impl EvidenceIndex {
             // Installed rows are ownership evidence even when the current view
             // (available or updates) does not contain the name.
             full.extend(
-                cache::load_index(Mode::Installed)
+                cache::load_index(Mode::Installed)?
                     .into_iter()
                     .map(|entry| (Mode::Installed, entry)),
             );
@@ -60,7 +63,7 @@ impl EvidenceIndex {
         let available = if mode != Mode::Available {
             // Available rows are ownership evidence only when they describe an
             // installed app; otherwise they merely say the package is available.
-            cache::load_index(Mode::Available)
+            cache::load_index(Mode::Available)?
         } else {
             Vec::new()
         };
@@ -68,16 +71,16 @@ impl EvidenceIndex {
             // Pending updates also prove the package is installed and carry its
             // Flatpak scope/ref.
             full.extend(
-                cache::load_index(Mode::Updates)
+                cache::load_index(Mode::Updates)?
                     .into_iter()
                     .map(|entry| (Mode::Updates, entry)),
             );
         }
-        Self {
+        Ok(Self {
             visible,
             full,
             available,
-        }
+        })
     }
 }
 
@@ -118,7 +121,7 @@ pub(super) fn scan_owners<'a>(
         // edit can leave the index hash intact while the shard hash rejects
         // the record; fail closed instead of synthesizing a package for a
         // different manager.
-        let Some(pkg) = cache::lookup_in_mode(evidence_mode, &entry.key) else {
+        let Some(pkg) = cache::lookup_in_mode(evidence_mode, &entry.key)? else {
             return Err(AppError::usage(format!(
                 "the {} cache record for '{}' is missing or corrupt; run `fzpm cache refresh` first",
                 evidence_mode.name(),
@@ -152,8 +155,9 @@ pub(super) fn scan_owners<'a>(
     Ok(scan)
 }
 
-pub(super) fn installed_evidence_ready(app: &App) -> bool {
-    cache::load_current_index(Mode::Installed).is_some() && !app.manager.is_stale(Mode::Installed)
+pub(super) fn installed_evidence_ready(app: &App) -> Result<bool> {
+    Ok(cache::load_current_index(Mode::Installed)?.is_some()
+        && !app.manager.is_stale(Mode::Installed)?)
 }
 
 pub(super) fn installed_evidence_error(name: &str) -> AppError {
@@ -174,7 +178,7 @@ pub(super) fn prepare_evidence(app: &App, action: Action, mode: Mode) -> Result<
     if action != Action::Install
         && app.opts.no_refresh
         && cache::has_cache_data(mode)
-        && cache::load_current_index(mode).is_none()
+        && cache::load_current_index(mode)?.is_none()
     {
         return Err(AppError::usage(format!(
             "the {} cache is stale and --no-refresh/--dry-run cannot rebuild it; run `fzpm cache refresh --mode {}` first",
@@ -185,7 +189,7 @@ pub(super) fn prepare_evidence(app: &App, action: Action, mode: Mode) -> Result<
     if app.opts.dry_run
         && action != Action::Install
         && cache::has_cache_data(mode)
-        && cache::load_current_index(mode).is_none()
+        && cache::load_current_index(mode)?.is_none()
     {
         app.out.warn(format!(
             "the {} cache is stale; --dry-run is showing a stale plan",
@@ -196,15 +200,15 @@ pub(super) fn prepare_evidence(app: &App, action: Action, mode: Mode) -> Result<
 }
 
 pub(super) fn load_evidence(app: &App, mode: Mode) -> Result<(EvidenceIndex, bool)> {
-    let mut evidence = EvidenceIndex::load(app, mode);
+    let mut evidence = EvidenceIndex::load(app, mode)?;
     let mut already_refreshed = false;
-    if (evidence.visible.is_empty() || app.manager.is_stale(mode))
+    if (evidence.visible.is_empty() || app.manager.is_stale(mode)?)
         && !app.opts.no_refresh
         && !app.opts.dry_run
     {
-        let policy = refresh_policy_for(app, mode);
+        let policy = refresh_policy_for(app, mode)?;
         refresh_and_cache(app, mode, policy)?;
-        evidence = EvidenceIndex::load(app, mode);
+        evidence = EvidenceIndex::load(app, mode)?;
         already_refreshed = true;
     }
     Ok((evidence, already_refreshed))

@@ -26,17 +26,14 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
     }
     warn_unavailable_backends(app);
     // Hold the root lock across every requested mode so a concurrent clear
-    // cannot delete a mode between rebuilds. Warn and continue unlocked when
-    // the filesystem does not support the lock.
-    let _root_lock = match cache::RootLock::acquire(false) {
-        Ok(lock) => Some(lock),
-        Err(err) => {
-            app.out.warn(format!(
-                "could not acquire the fzpm cache lock ({err}); refreshing without it"
-            ));
-            None
-        }
-    };
+    // cannot delete a mode between rebuilds. A filesystem that cannot support
+    // the lock degrades to an unlocked guard; any other failure is fatal so a
+    // refresh cannot race a clear on a filesystem that does support locking.
+    let _root_lock = cache::RootLock::acquire_shared_checked().map_err(|err| {
+        AppError::new(format!(
+            "could not acquire the fzpm cache lock: {err}; check permissions and retry"
+        ))
+    })?;
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     let mut refreshed: BTreeMap<String, usize> = BTreeMap::new();
     let mut stale: BTreeMap<String, bool> = BTreeMap::new();
@@ -45,7 +42,7 @@ pub fn cache_refresh(app: &App, modes: &[Mode]) -> Result<i32> {
     let mut any_backend_succeeded = false;
     for mode in modes {
         let counts = refresh_and_cache(app, *mode, RefreshPolicy::Explicit)?;
-        let is_stale = app.manager.is_stale(*mode);
+        let is_stale = app.manager.is_stale(*mode)?;
         let metadata_was_stale = app.manager.metadata_is_stale(*mode);
         if let Some(meta) = cache::load_meta(*mode) {
             any_backend_succeeded |= crate::stat::CacheHealth::from_meta(&meta)
@@ -125,8 +122,8 @@ fn mode_info(
     view_filtered: bool,
     view_ids: &[BackendId],
     no_view_backend: bool,
-) -> ModeInfo {
-    let report = cache::Snapshot::read(mode, cache::Validation::Records);
+) -> Result<ModeInfo> {
+    let report = cache::Snapshot::read(mode, cache::Validation::Records)?;
     let meta = report.meta.as_ref();
     let mut backends = meta.map(|meta| meta.backends.clone()).unwrap_or_default();
     if view_filtered {
@@ -145,7 +142,7 @@ fn mode_info(
         meta.map(|meta| meta.updated_at)
     };
     let health = crate::stat::CacheHealth::from_snapshot(&report);
-    ModeInfo {
+    Ok(ModeInfo {
         mode: mode.name().to_string(),
         count,
         updated_at,
@@ -162,7 +159,7 @@ fn mode_info(
         coherent: report.coherent,
         missing: !report.has_data || view_empty,
         backends,
-    }
+    })
 }
 
 fn mode_line(info: &ModeInfo) -> String {
@@ -224,23 +221,15 @@ fn render_cache_info(app: &App, infos: &[ModeInfo]) {
 }
 
 pub fn cache_info(app: &App) -> Result<i32> {
-    let _root_lock = match cache::RootLock::acquire(false) {
-        Ok(lock) => Some(lock),
-        Err(err) => {
-            app.out.warn(format!(
-                "could not acquire the fzpm cache lock ({err}); reading without it"
-            ));
-            None
-        }
-    };
+    let _root_lock = cache::RootLock::acquire_shared_checked()?;
     warn_unavailable_backends(app);
     let view_filtered = app.manager.config.global.enabled.is_some();
     let view_ids = app.manager.ids();
     let no_view_backend = view_filtered && view_ids.is_empty();
-    let infos: Vec<ModeInfo> = Mode::all()
-        .into_iter()
-        .map(|mode| mode_info(mode, view_filtered, &view_ids, no_view_backend))
-        .collect();
+    let mut infos = Vec::new();
+    for mode in Mode::all() {
+        infos.push(mode_info(mode, view_filtered, &view_ids, no_view_backend)?);
+    }
     if app.opts.json {
         app.out.print_json(&infos)?;
         return Ok(0);

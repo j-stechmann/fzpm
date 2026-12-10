@@ -107,7 +107,7 @@ pub(super) fn best_match(
     }
     let mut candidates: Vec<Package> = Vec::new();
     for entry in matching {
-        let Some(pkg) = cache::lookup_in_mode(mode, &entry.key) else {
+        let Some(pkg) = cache::lookup_in_mode(mode, &entry.key)? else {
             // The per-shard hash rejected this record. Ambiguous Flatpak keys
             // were already rejected above; for everything else fall back to the
             // requested name instead of trusting a corrupt row.

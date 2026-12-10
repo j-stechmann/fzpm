@@ -26,9 +26,13 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     let mode = std::env::var("FZPM_PICKER_MODE")
         .ok()
         .and_then(|value| crate::cache::Mode::from_name(&value));
-    let pkg = mode
-        .and_then(|mode| cache::lookup_in_mode(mode, key))
-        .or_else(|| cache::lookup(key));
+    let mut pkg = None;
+    if let Some(mode) = mode {
+        pkg = cache::lookup_in_mode(mode, key).map_err(|err| err.message)?;
+    }
+    if pkg.is_none() {
+        pkg = cache::lookup(key).map_err(|err| err.message)?;
+    }
     let Some(pkg) = pkg else {
         crate::outln!("Package details are not available yet.");
         crate::outln!("Key: {key}");
@@ -104,7 +108,13 @@ fn all_card_text(manager: &Manager) -> String {
         "Covers each enabled and available backend's full upgrade."
     );
     let _ = writeln!(text);
-    let packages = cache::cached_updates();
+    let packages = match cache::cached_updates() {
+        Ok(packages) => packages,
+        Err(err) => {
+            let _ = writeln!(text, "Could not read the update cache: {err}");
+            return text;
+        }
+    };
     let plans = match manager.plans(Action::Update, &packages, true, false) {
         Ok(plans) => plans,
         Err(err) => {

@@ -2,7 +2,8 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::error::AppError;
 
@@ -15,44 +16,88 @@ const LOCK_RETRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2
 #[cfg(unix)]
 const LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Process-wide knowledge about whether the cache filesystem supports locking.
+/// The device reported when a path cannot be inspected. Lock support is a
+/// filesystem property, so callers key their verdict by `st_dev` where it is
+/// available and fall back to this sentinel otherwise.
+const UNKNOWN_DEVICE: u64 = u64::MAX;
+
+/// A filesystem device plus the cache root path that observed it.
 ///
-/// Once a shared acquisition fails because locking is unsupported, every later
-/// acquisition skips the syscall entirely: the result cannot change, and nested
-/// callers (picker session, refresh writer, cache writes) must not retry a
-/// doomed `flock` or print the same warning again.
+/// `st_dev` identifies the filesystem, but the same device can be reached
+/// through different mounts with different locking options. Including the
+/// cache-root path keeps the verdict scoped to the mount location the process
+/// actually uses; the path is only an over-approximation, so a second cache
+/// root on the same device may retry once, which is harmless.
+type LockKey = (u64, PathBuf);
+
+/// Process-wide knowledge about which cache mount points support locking.
+///
+/// Once an acquisition for a `LockKey` fails because locking is unsupported,
+/// every later acquisition with that key (shared or exclusive) skips the
+/// syscall entirely: the result cannot change, and nested callers (picker
+/// session, refresh writer, cache writes) must not retry a doomed `flock` or
+/// print the same warning again. Other filesystems and mount paths keep trying
+/// normally.
 struct LockSupport {
-    unsupported: AtomicBool,
+    unsupported: Mutex<Vec<LockKey>>,
 }
 
 impl LockSupport {
     const fn new() -> Self {
         Self {
-            unsupported: AtomicBool::new(false),
+            unsupported: Mutex::new(Vec::new()),
         }
     }
 
-    fn is_unsupported(&self) -> bool {
-        self.unsupported.load(Ordering::Relaxed)
+    fn is_unsupported(&self, key: &LockKey) -> bool {
+        self.unsupported
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(key)
     }
 
-    /// Record that locking is unavailable. Returns true only for the caller
-    /// that made the transition, so the diagnostic is emitted once.
-    fn mark_unsupported(&self) -> bool {
-        !self.unsupported.swap(true, Ordering::Relaxed)
+    /// Record that locking is unavailable for `key`. Returns true only for the
+    /// caller that made the transition, so the diagnostic is emitted once per
+    /// mount point.
+    fn mark_unsupported(&self, key: &LockKey) -> bool {
+        let mut unsupported = self
+            .unsupported
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if unsupported.contains(key) {
+            false
+        } else {
+            unsupported.push(key.clone());
+            true
+        }
     }
 }
 
 static LOCK_SUPPORT: LockSupport = LockSupport::new();
 
-fn warn_unavailable(err: &LockError, context: &str) {
-    crate::output::warn_stderr(format!(
-        "could not acquire the fzpm cache lock ({err}); continuing without it ({context})"
-    ));
+/// The filesystem device for `path`, or [`UNKNOWN_DEVICE`] when it cannot be
+/// inspected. Lock support is a filesystem property, not a process property.
+fn device_for(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path)
+            .map(|metadata| metadata.dev())
+            .unwrap_or(UNKNOWN_DEVICE)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        UNKNOWN_DEVICE
+    }
 }
 
-fn mark_locking_unsupported(err: &LockError) {
-    if LOCK_SUPPORT.mark_unsupported() {
+fn lock_key(path: &Path) -> LockKey {
+    (device_for(path), path.to_path_buf())
+}
+
+fn mark_locking_unsupported(key: &LockKey, err: &LockError) {
+    if LOCK_SUPPORT.mark_unsupported(key) {
         crate::output::warn_stderr(format!(
             "the fzpm cache filesystem does not support locking ({err}); cache operations will continue unlocked"
         ));
@@ -102,16 +147,22 @@ impl From<LockError> for AppError {
 #[cfg(unix)]
 impl RootLock {
     pub(crate) fn acquire(exclusive: bool) -> std::result::Result<Self, LockError> {
-        // Once the filesystem has refused a shared lock with `ENOTSUP`, do not
-        // retry it for every nested acquisition: the answer cannot change
-        // within this process, and the diagnostic was already emitted.
-        if !exclusive && LOCK_SUPPORT.is_unsupported() {
+        let cache = crate::util::cache_root();
+        let mut key = lock_key(&cache);
+        // Once a filesystem has refused a shared lock with `ENOTSUP`, do not
+        // retry it for every nested acquisition on that mount: the answer
+        // cannot change within this process, and the diagnostic was already
+        // emitted.
+        if !exclusive && LOCK_SUPPORT.is_unsupported(&key) {
             return Ok(Self { file: None });
         }
         match Self::acquire_result(exclusive, false) {
             Ok(lock) => Ok(lock),
             Err(err) if !exclusive && err.is_unsupported() => {
-                mark_locking_unsupported(&err);
+                if key.0 == UNKNOWN_DEVICE {
+                    key = lock_key(&cache);
+                }
+                mark_locking_unsupported(&key, &err);
                 Ok(Self { file: None })
             }
             // `ENOLCK` is ambiguous: it can be transient exhaustion on a local
@@ -124,8 +175,28 @@ impl RootLock {
 
     /// Try to take the exclusive lock without waiting. Used by `cache clear`
     /// so it reports an in-use cache instead of hanging behind a long refresh.
+    ///
+    /// A filesystem that cannot support advisory locking degrades to an
+    /// unlocked guard, exactly like [`Self::acquire`]. Any other failure is
+    /// returned: `cache clear` must not delete a cache while another process
+    /// holds a lock that the filesystem does support.
     pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
-        Self::acquire_result(true, true)
+        let cache = crate::util::cache_root();
+        let mut key = lock_key(&cache);
+        if LOCK_SUPPORT.is_unsupported(&key) {
+            return Ok(Self { file: None });
+        }
+        match Self::acquire_result(true, true) {
+            Ok(lock) => Ok(lock),
+            Err(err) if err.is_unsupported() => {
+                if key.0 == UNKNOWN_DEVICE {
+                    key = lock_key(&cache);
+                }
+                mark_locking_unsupported(&key, &err);
+                Ok(Self { file: None })
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn acquire_result(exclusive: bool, nonblocking: bool) -> std::result::Result<Self, LockError> {
@@ -197,29 +268,13 @@ impl RootLock {
 }
 
 impl RootLock {
-    /// Acquire the shared root lock, warning and continuing without it when it
-    /// cannot be taken.
-    ///
-    /// Locking is a best-effort serialization aid for operations that can still
-    /// make progress unlocked. `acquire` already degrades a filesystem that
-    /// cannot lock to an unlocked guard and warns once; this helper adds the
-    /// caller's context for failures that are not about lock support.
-    pub(crate) fn acquire_shared_or_warn(context: &str) -> Option<Self> {
-        match Self::acquire(false) {
-            Ok(lock) => Some(lock),
-            Err(err) => {
-                warn_unavailable(&err, context);
-                None
-            }
-        }
-    }
-
     /// Acquire the shared root lock for an operation that must not overlap a
     /// `cache clear`.
     ///
-    /// `acquire` already degrades a filesystem that cannot lock to an unlocked
-    /// guard (with one warning); any other failure is returned so the caller
-    /// keeps the operation's previous hard-error behavior.
+    /// `acquire` degrades a filesystem that cannot support advisory locking to
+    /// an unlocked guard (with one warning). Any other failure is returned:
+    /// callers must not continue unlocked on a filesystem that does support
+    /// locking.
     pub(crate) fn acquire_shared_checked() -> std::result::Result<Self, LockError> {
         Self::acquire(false)
     }
@@ -243,36 +298,85 @@ pub(crate) struct ModeLock {
 
 #[cfg(unix)]
 impl ModeLock {
-    pub(crate) fn acquire(mode: Mode, exclusive: bool) -> Self {
+    /// Lock one mode's snapshot for a shared read or an exclusive write.
+    ///
+    /// The lock is a persistent `.lock` file inside the mode directory. Locking
+    /// a dedicated inode rather than a data file is deliberate: the index,
+    /// metadata and shard files are replaced by rename, so locking one of them
+    /// would let a writer and a reader hold locks on different inodes. The lock
+    /// file is never unlinked on unlock; it disappears only with the mode
+    /// directory during `cache clear` (under the root exclusive lock).
+    ///
+    /// Readers open an existing `.lock` read-only, which works on read-only
+    /// mounts. A missing mode directory for a shared read is not an error:
+    /// there is no snapshot to read. If a reader must create `.lock` and the
+    /// filesystem is read-only, it reads unlocked because no writer can exist
+    /// there. Beyond that, the same rule as the root lock applies: a filesystem
+    /// that cannot support locking degrades to an unlocked guard, while any
+    /// other failure is returned.
+    pub(crate) fn acquire(mode: Mode, exclusive: bool) -> std::result::Result<Self, LockError> {
         use std::os::fd::AsRawFd;
 
         let dir = mode_dir(mode);
         if !exclusive && !dir.is_dir() {
-            return Self { file: None };
+            return Ok(Self { file: None });
         }
-        if fs::create_dir_all(&dir).is_err() {
-            return Self { file: None };
+        fs::create_dir_all(&dir).map_err(LockError::Other)?;
+        let key = lock_key(&crate::util::cache_root());
+        if LOCK_SUPPORT.is_unsupported(&key) {
+            return Ok(Self { file: None });
         }
-        let Ok(file) = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join(".lock"))
-        else {
-            return Self { file: None };
+        let path = dir.join(".lock");
+        let file = if exclusive {
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(LockError::Other)?
+        } else {
+            // Readers only need an existing lock file; opening it read-only
+            // keeps a read-only cache usable even after it was populated.
+            match OpenOptions::new().read(true).open(&path) {
+                Ok(file) => file,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    match OpenOptions::new()
+                        .create(true)
+                        .truncate(false)
+                        .read(true)
+                        .write(true)
+                        .open(&path)
+                    {
+                        Ok(file) => file,
+                        // A read-only filesystem cannot have a concurrent
+                        // writer (including one that could create `.lock`), so
+                        // an unlocked shared read is safe there.
+                        Err(err) if err.kind() == std::io::ErrorKind::ReadOnlyFilesystem => {
+                            return Ok(Self { file: None });
+                        }
+                        Err(err) => return Err(LockError::Other(err)),
+                    }
+                }
+                Err(err) => return Err(LockError::Other(err)),
+            }
         };
         let operation = if exclusive {
             libc::LOCK_EX
         } else {
             libc::LOCK_SH
         };
-        // Best effort: a read-only or unusual filesystem must not make fzpm
-        // unusable. Snapshot validation still catches an interleaved write.
         if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-            Self { file: Some(file) }
+            Ok(Self { file: Some(file) })
         } else {
-            Self { file: None }
+            let err = std::io::Error::last_os_error();
+            let error = LockError::Other(err);
+            if error.is_unsupported() {
+                mark_locking_unsupported(&key, &error);
+                Ok(Self { file: None })
+            } else {
+                Err(error)
+            }
         }
     }
 }
@@ -293,13 +397,15 @@ pub(crate) struct ModeLock;
 
 #[cfg(not(unix))]
 impl ModeLock {
-    pub(crate) fn acquire(_mode: Mode, _exclusive: bool) -> Self {
-        Self
+    pub(crate) fn acquire(_mode: Mode, _exclusive: bool) -> std::result::Result<Self, LockError> {
+        Ok(Self)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::{LockError, LockSupport};
 
     #[test]
@@ -322,14 +428,31 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_locking_is_remembered_and_reported_once() {
+    fn unsupported_locking_is_remembered_per_mount_and_reported_once() {
         let support = LockSupport::new();
-        assert!(!support.is_unsupported());
-        assert!(support.mark_unsupported(), "the first failure must warn");
-        assert!(support.is_unsupported());
+        let first = (1, PathBuf::from("/cache/one"));
+        let same_device_other_path = (1, PathBuf::from("/cache/two"));
+        let other_device = (2, PathBuf::from("/cache/one"));
+
+        assert!(!support.is_unsupported(&first));
         assert!(
-            !support.mark_unsupported(),
-            "later failures must stay silent and must not retry"
+            support.mark_unsupported(&first),
+            "the first failure must warn"
         );
+        assert!(support.is_unsupported(&first));
+        assert!(
+            !support.mark_unsupported(&first),
+            "later failures for the same mount must stay silent and must not retry"
+        );
+        assert!(
+            !support.is_unsupported(&same_device_other_path),
+            "the same device at another mount path must keep trying"
+        );
+        assert!(
+            !support.is_unsupported(&other_device),
+            "a different device must keep trying"
+        );
+        assert!(support.mark_unsupported(&same_device_other_path));
+        assert!(support.mark_unsupported(&other_device));
     }
 }

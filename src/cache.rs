@@ -140,12 +140,14 @@ mod tests {
         ];
         let count = write_cache_at(Mode::Available, &packages, &[], &generation()).unwrap();
         assert_eq!(count, 3);
-        let index = load_index(Mode::Available);
+        let index = load_index(Mode::Available).unwrap();
         assert_eq!(index.len(), 3);
-        let loaded = load_packages(Mode::Available);
+        let loaded = load_packages(Mode::Available).unwrap();
         assert_eq!(loaded.len(), 3);
         let key = packages[0].key.clone();
-        let found = lookup_in_mode(Mode::Available, &key).expect("lookup");
+        let found = lookup_in_mode(Mode::Available, &key)
+            .unwrap()
+            .expect("lookup");
         assert_eq!(found.name, "alpha");
         assert_eq!(found.repo, "core");
     }
@@ -162,7 +164,7 @@ mod tests {
             .collect();
         write_cache_at(Mode::Available, &packages, &[], &generation()).unwrap();
 
-        let loaded = load_packages(Mode::Available);
+        let loaded = load_packages(Mode::Available).unwrap();
         assert_eq!(loaded.len(), packages.len());
         let names: Vec<&str> = loaded.iter().map(|pkg| pkg.name.as_str()).collect();
         let mut sorted = names.clone();
@@ -180,8 +182,8 @@ mod tests {
         let first = pkg("duplicate", "extra");
         let second = first.clone();
         write_cache_at(Mode::Available, &[first, second], &[], &generation()).unwrap();
-        assert_eq!(load_packages(Mode::Available).len(), 1);
-        assert!(is_coherent(Mode::Available));
+        assert_eq!(load_packages(Mode::Available).unwrap().len(), 1);
+        assert!(is_coherent(Mode::Available).unwrap());
     }
 
     #[test]
@@ -200,8 +202,8 @@ mod tests {
             serde_json::to_vec(&meta).unwrap(),
         )
         .unwrap();
-        assert!(!is_coherent(Mode::Available));
-        assert!(load_coherent(Mode::Available).is_none());
+        assert!(!is_coherent(Mode::Available).unwrap());
+        assert!(load_coherent(Mode::Available).unwrap().is_none());
     }
 
     #[test]
@@ -275,6 +277,53 @@ mod tests {
         assert!(matches!(RootLock::try_exclusive(), Err(LockError::Busy)));
         drop(shared);
         assert!(RootLock::try_exclusive().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_mode_lock_opens_an_existing_read_only_lock_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", dir.path());
+        }
+        let dir = mode_dir(Mode::Available);
+        fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join(".lock");
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+
+        // Readers must not need to create or write the lock file.
+        let guard = ModeLock::acquire(Mode::Available, false).expect("shared mode lock");
+        drop(guard);
+    }
+
+    #[test]
+    fn real_lock_errors_are_not_degraded_to_unlocked() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache-is-a-file");
+        fs::write(&cache, b"not a directory").unwrap();
+        unsafe {
+            std::env::set_var("FZPM_CACHE_DIR", &cache);
+        }
+        // Only an unsupported filesystem may degrade; a directory that cannot
+        // be used as a lock must fail instead of silently continuing unlocked.
+        assert!(matches!(
+            RootLock::acquire_shared_checked(),
+            Err(LockError::Other(_))
+        ));
+        assert!(matches!(
+            RootLock::try_exclusive(),
+            Err(LockError::Other(_))
+        ));
+        // The per-mode write lock must not silently degrade either.
+        assert!(matches!(
+            ModeLock::acquire(Mode::Available, true),
+            Err(LockError::Other(_))
+        ));
     }
 
     #[test]
@@ -370,9 +419,9 @@ mod tests {
         }
 
         // Absent cache directories are normal, not errors.
-        assert!(load_index(Mode::Available).is_empty());
-        assert!(load_packages(Mode::Available).is_empty());
-        assert!(lookup("missing:::key").is_none());
+        assert!(load_index(Mode::Available).unwrap().is_empty());
+        assert!(load_packages(Mode::Available).unwrap().is_empty());
+        assert!(lookup("missing:::key").unwrap().is_none());
         assert!(!generation_is_stale(Mode::Available));
         assert!(load_meta(Mode::Available).is_none());
         assert_eq!(cache_age_seconds(Mode::Available), None);
@@ -392,11 +441,13 @@ mod tests {
             std::env::set_var("FZPM_SESSION_INDEX", &session);
         }
         assert_eq!(
-            lookup_in_mode(Mode::Available, &first.key).map(|p| p.name),
+            lookup_in_mode(Mode::Available, &first.key)
+                .unwrap()
+                .map(|p| p.name),
             Some("session-only".to_string())
         );
         assert_eq!(
-            lookup(&first.key).map(|p| p.name),
+            lookup(&first.key).unwrap().map(|p| p.name),
             Some("session-only".to_string())
         );
         unsafe {
@@ -408,7 +459,7 @@ mod tests {
         let (path, mut file) = create_session_file().unwrap();
         append_session(&mut file, &second).unwrap();
         assert_eq!(
-            lookup(&second.key).map(|p| p.name),
+            lookup(&second.key).unwrap().map(|p| p.name),
             Some("process-session".to_string())
         );
         remove_session_file(&path);
