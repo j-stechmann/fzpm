@@ -147,6 +147,9 @@ impl FzfProcess {
     }
 
     pub(super) fn kill_and_wait(&mut self) {
+        // Disarm before reaping: once the child is reaped its pid may be
+        // reused, and the SIGINT handler must not signal that process.
+        self.disarm();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
