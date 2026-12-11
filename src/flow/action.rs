@@ -188,7 +188,23 @@ fn execute_action(
     mark_cache_stale()?;
     let result = execute_all(app, plans);
     let post_invalidation = mark_cache_stale();
-    let (records, mut success, mut failure_message) = result?;
+    let (records, mut success, mut failure_message) = match result {
+        Ok(parts) => parts,
+        Err(err) => {
+            // Do not drop a post-action invalidation failure just because the
+            // execution error is being propagated.
+            if let Err(invalidation) = post_invalidation {
+                return Err(AppError {
+                    code: err.code,
+                    message: format!(
+                        "{}; additionally, the cache could not be marked stale: {invalidation}; run `fzpm cache refresh` before trusting cached data",
+                        err.message
+                    ),
+                });
+            }
+            return Err(err);
+        }
+    };
     if let Err(err) = post_invalidation {
         success = false;
         // A refresh that overlaps the action can capture the pre-action

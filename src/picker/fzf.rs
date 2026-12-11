@@ -114,6 +114,9 @@ pub(super) fn read_selection_lines(stdout: std::process::ChildStdout) -> Vec<Str
 pub(super) struct FzfProcess {
     child: Child,
     signal: FzfSignalTarget,
+    /// Whether the child has already been waited on. Drop must not try to kill
+    /// a reaped pid because it may have been reused by another process.
+    reaped: bool,
 }
 
 impl FzfProcess {
@@ -125,7 +128,11 @@ impl FzfProcess {
             ))
         })?;
         let signal = FzfSignalTarget::register(child.id());
-        Ok(Self { child, signal })
+        Ok(Self {
+            child,
+            signal,
+            reaped: false,
+        })
     }
 
     pub(super) fn take_stdin(&mut self) -> Result<ChildStdin> {
@@ -150,11 +157,27 @@ impl FzfProcess {
         // Disarm before reaping: once the child is reaped its pid may be
         // reused, and the SIGINT handler must not signal that process.
         self.disarm();
+        if self.reaped {
+            return;
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.reaped = true;
     }
 
     pub(super) fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait();
+        if status.is_ok() {
+            self.reaped = true;
+        }
+        status
+    }
+}
+
+impl Drop for FzfProcess {
+    fn drop(&mut self) {
+        // Any early return after spawning fzf (for example a later lock or
+        // setup failure) must not leave the child running on the terminal.
+        self.kill_and_wait();
     }
 }

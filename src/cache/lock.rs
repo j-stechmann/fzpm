@@ -32,12 +32,13 @@ type LockKey = (u64, PathBuf);
 
 /// Process-wide knowledge about which cache mount points support locking.
 ///
-/// Once an acquisition for a `LockKey` fails because locking is unsupported,
-/// every later acquisition with that key (shared or exclusive) skips the
-/// syscall entirely: the result cannot change, and nested callers (picker
-/// session, refresh writer, cache writes) must not retry a doomed `flock` or
-/// print the same warning again. Other filesystems and mount paths keep trying
-/// normally.
+/// Once a shared acquisition for a `LockKey` fails because locking is
+/// unsupported, later shared acquisitions for that key skip the syscall
+/// entirely. `RootLock::try_exclusive` and `ModeLock` also skip; a blocking
+/// exclusive `RootLock::acquire` still attempts the syscall and returns the
+/// error. Nested callers (picker session, refresh writer, cache writes) must
+/// not retry a doomed `flock` or print the same warning again. Other
+/// filesystems and mount paths keep trying normally.
 struct LockSupport {
     unsupported: Mutex<Vec<LockKey>>,
 }
@@ -146,6 +147,12 @@ impl From<LockError> for AppError {
 
 #[cfg(unix)]
 impl RootLock {
+    /// Acquire the root lock.
+    ///
+    /// A shared acquisition degrades to an unlocked guard, with one warning,
+    /// when the filesystem reports that advisory locking is unsupported. An
+    /// exclusive acquisition does not degrade; it returns the error (the
+    /// non-blocking `try_exclusive` path used by `cache clear` does degrade).
     pub(crate) fn acquire(exclusive: bool) -> std::result::Result<Self, LockError> {
         let cache = crate::util::cache_root();
         let mut key = lock_key(&cache);
@@ -177,9 +184,9 @@ impl RootLock {
     /// so it reports an in-use cache instead of hanging behind a long refresh.
     ///
     /// A filesystem that cannot support advisory locking degrades to an
-    /// unlocked guard, exactly like [`Self::acquire`]. Any other failure is
-    /// returned: `cache clear` must not delete a cache while another process
-    /// holds a lock that the filesystem does support.
+    /// unlocked guard, exactly like the shared path of [`Self::acquire`]. Any
+    /// other failure is returned: `cache clear` must not delete a cache while
+    /// another process holds a lock that the filesystem does support.
     pub(crate) fn try_exclusive() -> std::result::Result<Self, LockError> {
         let cache = crate::util::cache_root();
         let mut key = lock_key(&cache);
@@ -271,10 +278,10 @@ impl RootLock {
     /// Acquire the shared root lock for an operation that must not overlap a
     /// `cache clear`.
     ///
-    /// `acquire` degrades a filesystem that cannot support advisory locking to
-    /// an unlocked guard (with one warning). Any other failure is returned:
-    /// callers must not continue unlocked on a filesystem that does support
-    /// locking.
+    /// The shared acquisition degrades on a filesystem that cannot support
+    /// advisory locking to an unlocked guard (with one warning). Any other
+    /// failure is returned: callers must not continue unlocked on a filesystem
+    /// that does support locking.
     pub(crate) fn acquire_shared_checked() -> std::result::Result<Self, LockError> {
         Self::acquire(false)
     }
