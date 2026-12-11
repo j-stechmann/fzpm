@@ -97,7 +97,9 @@ impl Snapshot {
     }
 }
 
-/// validation protects previews and name resolution.
+/// Index-only validated read used by picker startup. It checks the index
+/// digest, counts and shard manifest without parsing every record; per-shard
+/// lookup validation protects previews and name resolution.
 pub fn load_index_coherent(mode: Mode) -> Result<Option<Vec<IndexEntry>>> {
     Ok(Snapshot::load(mode, Validation::Index)?.map(|snapshot| snapshot.index))
 }

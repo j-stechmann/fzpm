@@ -97,6 +97,33 @@ fn lock_key(path: &Path) -> LockKey {
     (device_for(path), path.to_path_buf())
 }
 
+/// Apply a blocking `flock`, retrying `ENOLCK` for a short window.
+///
+/// `ENOLCK` means the kernel could not allocate a lock structure right now.
+/// That is temporary on every filesystem, so a blocking caller waits instead
+/// of turning it into a permanent failure. A non-blocking caller must return
+/// immediately.
+#[cfg(unix)]
+fn flock_with_retry(file: &File, operation: libc::c_int, nonblocking: bool) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let started = std::time::Instant::now();
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOLCK) && !nonblocking {
+            if started.elapsed() >= LOCK_RETRY_TIMEOUT {
+                return Err(err);
+            }
+            std::thread::sleep(LOCK_RETRY_DELAY);
+            continue;
+        }
+        return Err(err);
+    }
+}
+
 fn mark_locking_unsupported(key: &LockKey, err: &LockError) {
     if LOCK_SUPPORT.mark_unsupported(key) {
         crate::output::warn_stderr(format!(
@@ -207,8 +234,6 @@ impl RootLock {
     }
 
     fn acquire_result(exclusive: bool, nonblocking: bool) -> std::result::Result<Self, LockError> {
-        use std::os::fd::AsRawFd;
-
         // Lock the cache directory itself. Its inode is the lock identity, so
         // a relative path, a symlink, a different TMPDIR or sudo all reach the
         // same lock without a predictable world-writable file.
@@ -233,29 +258,14 @@ impl RootLock {
         if nonblocking {
             operation |= libc::LOCK_NB;
         }
-        let started = std::time::Instant::now();
-        loop {
-            if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-                return Ok(Self { file: Some(file) });
-            }
-            let err = std::io::Error::last_os_error();
-            match err.raw_os_error() {
+        match flock_with_retry(&file, operation, nonblocking) {
+            Ok(()) => Ok(Self { file: Some(file) }),
+            Err(err) => match err.raw_os_error() {
                 Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN => {
-                    return Err(LockError::Busy);
+                    Err(LockError::Busy)
                 }
-                // The kernel could not allocate a lock structure right now.
-                // That is temporary, so wait for capacity instead of
-                // degrading immediately. A blocking acquisition that still
-                // cannot lock after the timeout reports the error; a
-                // non-blocking one (`cache clear`) does not wait at all.
-                Some(code) if code == libc::ENOLCK && !nonblocking => {
-                    if started.elapsed() >= LOCK_RETRY_TIMEOUT {
-                        return Err(LockError::Other(err));
-                    }
-                    std::thread::sleep(LOCK_RETRY_DELAY);
-                }
-                _ => return Err(LockError::Other(err)),
-            }
+                _ => Err(LockError::Other(err)),
+            },
         }
     }
 }
@@ -322,8 +332,6 @@ impl ModeLock {
     /// that cannot support locking degrades to an unlocked guard, while any
     /// other failure is returned.
     pub(crate) fn acquire(mode: Mode, exclusive: bool) -> std::result::Result<Self, LockError> {
-        use std::os::fd::AsRawFd;
-
         let dir = mode_dir(mode);
         if !exclusive && !dir.is_dir() {
             return Ok(Self { file: None });
@@ -373,16 +381,16 @@ impl ModeLock {
         } else {
             libc::LOCK_SH
         };
-        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-            Ok(Self { file: Some(file) })
-        } else {
-            let err = std::io::Error::last_os_error();
-            let error = LockError::Other(err);
-            if error.is_unsupported() {
-                mark_locking_unsupported(&key, &error);
-                Ok(Self { file: None })
-            } else {
-                Err(error)
+        match flock_with_retry(&file, operation, false) {
+            Ok(()) => Ok(Self { file: Some(file) }),
+            Err(err) => {
+                let error = LockError::Other(err);
+                if error.is_unsupported() {
+                    mark_locking_unsupported(&key, &error);
+                    Ok(Self { file: None })
+                } else {
+                    Err(error)
+                }
             }
         }
     }
