@@ -160,6 +160,13 @@ configured, use the release assets or build from the recipes above.
 External publishing is optional and secret-gated. Never commit these values;
 add them under **Settings → Secrets and variables → Actions**.
 
+Each secret is handed only to the step that uses it, and every third-party
+action is pinned to a full commit hash, so no other step or action in a job is
+given a secret. Pull request runs do not receive secrets either: GitHub
+withholds them from a workflow that a pull request from a fork triggers, and
+the jobs that read a secret run only for a published release, so a pull
+request from a branch of this repository reaches none of them.
+
 | Secret | Used by | Value |
 | --- | --- | --- |
 | `AUR_SSH_PRIVATE_KEY` | AUR | OpenSSH private key that may push the `fzpm` package on `aur.archlinux.org` |

@@ -6,7 +6,7 @@ The suite has nine layers, each runnable on its own:
 | --- | --- | --- |
 | Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
-| Contract | `cargo test --locked --test contract` | JSON action/error/cache shapes, record/index round-trips and the exit-code matrix |
+| Contract | `cargo test --locked --test contract` | JSON action/error/cache shapes, record/index round-trips, the exit-code matrix, and the workflow rules for secrets and pinned actions |
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |

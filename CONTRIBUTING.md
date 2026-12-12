@@ -115,6 +115,9 @@ screen captures. The visual runner builds its static binary with the
 `x86_64-unknown-linux-gnu` target, which CI installs for that job. The Rust
 toolchain and cargo-cache setup is shared through
 `.github/actions/rust-setup`; keep the toolchain refs and cache behavior there.
+Third-party actions are pinned to full commit hashes there and in the
+workflows, with the version in a comment after the hash. To update one, pin
+the new commit and update that comment.
 
 Notes on the maximum-effort configuration:
 
