@@ -14,9 +14,7 @@ You need:
 - `llvm-tools` (`llvm-profdata` and `llvm-cov`) for the coverage report.
 
 If a prerequisite is missing, set it up first. Skipping a test layer is not an
-acceptable shortcut; the only exception is the documented
-`FZPM_PACKAGING_FLATPAK=0` skip when Flathub is unreachable, and the pull
-request must record the reason.
+acceptable shortcut.
 
 New files that contain code or shell scripts start with an
 `SPDX-License-Identifier: GPL-2.0-only` header, matching the rest of the
@@ -61,8 +59,8 @@ The flow:
 
 Publishing the GitHub Release triggers the packaging workflow, which builds
 the release tag and attaches the package artifacts to the release. Publishing
-never happens from a branch or pull request. External AUR, Copr, PPA and
-Flathub publishing runs only when the matching repository secrets are
+never happens from a branch or pull request. External crates.io, AUR, Copr and
+PPA publishing runs only when the matching repository secrets are
 configured; missing secrets skip those steps without failing the release.
 
 Commit messages use a short imperative subject line, followed by a body that
@@ -132,11 +130,7 @@ Notes on the maximum-effort configuration:
   per-distro logs go to `target/visual-logs/<slug>.log`. Set
   `FZPM_VISUAL_JOBS` to cap concurrency.
 - **Packaging:** `tests/packaging.sh` builds and installs the native Arch, AUR
-  `fzpm-git`, Debian/Ubuntu and Fedora packages, and builds and runs the
-  Flatpak. The Flatpak target runs `flatpak-builder` in a disposable
-  privileged container because it needs a nested sandbox and a large SDK
-  download. If Flathub is unreachable, set `FZPM_PACKAGING_FLATPAK=0` and
-  record the reason in the pull request instead of silently skipping it. Logs
+  `fzpm-git`, Debian/Ubuntu and Fedora packages and the crate package. Logs
   are written to `target/packaging-logs/`.
 - **Fuzzing:** `FZPM_FUZZ_SECONDS=600` runs each libFuzzer target for ten
   minutes. Every target runs in its own process, all at once (one per CPU by
@@ -169,7 +163,7 @@ A change is not complete without tests that would fail without it:
   scaffolding belongs in `tests/lib/matrix.sh`, not a fourth copy.
 - Packaging changes: extend `tests/packaging.sh` and the matrix in
   `packaging/README.md`; a native package must build and install in its native
-  container, and the Flatpak must build and run in its sandbox.
+  container and the crate package must build and install with cargo.
 - User-visible behavior, flags, environment variables, or output: update the
   relevant section of `README.md`.
 
@@ -191,8 +185,10 @@ a backend and its packaging as a single unit:
 - If a manager genuinely cannot be packaged for, or the package cannot drive
   the manager, document the limitation in `packaging/README.md` and in the
   backend table in `README.md` instead of adding a partial package. The
-  Flatpak sandbox is the current documented exception: the Flatpak ships the
-  Flatpak backend only, and the native packages cover pacman, apt and dnf.
+  flatpak backend and the crate package are the documented exceptions: the
+  flatpak backend has no package because a sandbox could not drive the host's
+  pacman, apt or dnf, and the crate installs the binary without a cargo
+  backend. The native packages cover pacman, apt, dnf and the flatpak backend.
 
 Reviewers must reject a backend without packaging, or packaging without a
 backend or a documented limitation. Update `README.md`,

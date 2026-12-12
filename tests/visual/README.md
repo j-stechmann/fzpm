@@ -111,5 +111,5 @@ the run used real or synthetic update rows.
 
 `tests/podman/run.sh` proves the package-manager commands work.
 This layer proves the interactive UI is usable and visually consistent on each
-supported distro. `tests/packaging.sh` separately builds and runs the Flatpak,
-which bundles fzf 0.75 and is not a distro target of this matrix.
+supported distro. `tests/packaging.sh` separately builds and installs the
+native packages and the crate for the supported package managers.

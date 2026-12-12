@@ -128,18 +128,21 @@ can be built and installed with the same manager fzpm uses:
 | pacman / AUR | Arch Linux | `packaging/arch/PKGBUILD`, `packaging/aur/fzpm-git/PKGBUILD` |
 | apt | Debian, Ubuntu | `debian/` |
 | dnf | Fedora | `packaging/fedora/fzpm.spec` |
-| flatpak | Flathub-compatible remotes | `packaging/flatpak/` |
+| cargo | crates.io | `Cargo.toml` (crate package) |
 
 The stable native packages build from the `v<version>` tag with the
 distribution's Rust toolchain; the `fzpm-git` VCS package tracks the
 repository. They require rustc 1.88 or newer and fzf 0.71 or newer. Debian
 trixie and Ubuntu 24.04 ship an older rustc and fzf, and Ubuntu 26.04 ships
 fzf 0.67, so use Debian unstable/sid or Ubuntu 26.10+ (or provide a newer
-fzf). The Flatpak is a documented exception: the sandbox cannot drive the
-host's pacman, apt or dnf, so it sets `FZPM_BACKENDS=flatpak` and reaches the
-host's Flatpak installation through `flatpak-spawn --host flatpak` (and the
-host `sudo` for system actions). Use a native package for full multi-manager
-support.
+fzf). There is no Flatpak of fzpm: a sandbox could not drive the host's
+pacman, apt or dnf and would reach only the host's Flatpak installation
+through host-spawn wrappers, so the native packages and the crate carry the
+flatpak backend instead. crates.io is the other documented exception:
+`cargo install --locked fzpm` builds and installs only the `fzpm` binary (fzf
+0.71 or newer must already be installed), and fzpm has no cargo backend,
+because cargo keeps no local database of available packages and updates to
+list and plan against.
 
 Build one package directly:
 
@@ -149,28 +152,26 @@ Build one package directly:
 dpkg-buildpackage -b -us -uc                       # Debian/Ubuntu
 spectool -g -R packaging/fedora/fzpm.spec && \
     rpmbuild -ba packaging/fedora/fzpm.spec        # Fedora (needs rpmdevtools)
-flatpak-builder --user --install --force-clean \
-    --install-deps-from=flathub build-dir \
-    packaging/flatpak/io.github.j_stechmann.fzpm.yml # Flatpak
+cargo install --locked --path .                    # crate package
 ```
 
-`packaging/README.md` has the per-manager details, the Flatpak limitation and
-the release checklist. `tests/packaging.sh` builds each package in its native
-container and installs the native ones; the Flatpak is built and run in its
-sandbox.
+`packaging/README.md` has the per-manager details and the release checklist.
+`tests/packaging.sh` builds each package in its native container and installs
+the native ones and the crate package with cargo.
 
 Publishing a GitHub Release triggers `.github/workflows/packaging.yml`, which
 builds the release packages from the release tag and attaches the
-`.pkg.tar.zst`, `.deb`, `.rpm` and `.flatpak` artifacts to the release. When
+`.pkg.tar.zst`, `.crate`, `.deb` and `.rpm` artifacts to the release. When
 the corresponding repository secrets are configured, the same workflow also
-publishes to the AUR, Copr, a Launchpad PPA and a Flathub pull request;
-without them those publish steps skip and the GitHub Release assets are still
-attached. The workflow never publishes from a branch or pull request.
+publishes to crates.io, the AUR, Copr and a Launchpad PPA; without them
+those publish steps skip and the GitHub Release assets are still attached.
+The workflow never publishes from a branch or pull request.
 
 Adding a backend and adding packaging are one change: a new backend must also
 ship packaging for that manager's ecosystem, and new packaging must also add
-the matching backend (or document why it cannot, as the Flatpak does). See
-`CONTRIBUTING.md` and `packaging/README.md`.
+the matching backend. The documented exceptions are the crate package, which
+has no cargo backend, and the flatpak backend, which has no package of its
+own. See `CONTRIBUTING.md` and `packaging/README.md`.
 
 ## Commands
 
@@ -739,8 +740,7 @@ packaging/
   arch/          PKGBUILD and .SRCINFO for Arch Linux and the AUR
   aur/           AUR VCS package
   fedora/        RPM spec
-  flatpak/       Flatpak manifest, metainfo and vendored Cargo/Go sources
-  publish/       optional AUR, Copr, PPA and Flathub publishing scripts
+  publish/       optional crates.io, AUR, Copr and PPA publishing
   check-versions.sh   checks the recipes against Cargo.toml
   update-checksums.sh refreshes the Arch checksum and AUR .SRCINFO files
   vendor.sh      creates an offline source tree for Debian, Fedora and archives
@@ -825,7 +825,7 @@ tests/
   fuzz.sh        libFuzzer runner for every untrusted parser
   coverage.sh    LLVM line/region coverage report
   suite.sh       runs the whole pre-commit gate (heavy layers in parallel)
-  packaging.sh   builds each package in its native container (Flatpak runs sandboxed)
+  packaging.sh   builds and installs each package in its native container
   packaging/     per-target container build script
   podman/        real Arch, Debian, Ubuntu and Fedora container tests
   visual/        interactive picker layout/UX tests in distro containers
@@ -854,7 +854,7 @@ tests/coverage.sh              # LLVM coverage summary
 tests/fuzz.sh                  # coverage-guided fuzzing (needs cargo-fuzz)
 tests/podman/run.sh            # real distro matrix (needs podman + network)
 tests/visual/run.sh            # visual UX matrix (needs cargo + x86_64-unknown-linux-gnu target + podman + network)
-tests/packaging.sh             # build/install native packages, build/run Flatpak (needs podman + network)
+tests/packaging.sh             # build and install the native packages and the crate (needs podman + network)
 scripts/arch-metrics.sh        # read-only largest-file/function and duplication metrics
 ```
 
@@ -887,8 +887,8 @@ The complete suite also includes:
   sid, Ubuntu 26.10 and Fedora and captures the layout, preview, inherited
   colors, search, confirmation, cancellation and `ALL` card;
 - a packaging layer that builds and installs the native Arch, AUR `fzpm-git`,
-  Debian/Ubuntu and Fedora packages in containers, and builds and runs the
-  Flatpak in its sandbox;
+  Debian/Ubuntu and Fedora packages in containers, and installs the crate
+  package with cargo;
 - JSON usage-error objects, cancellation/failure picker paths, backend
   fallbacks, stale-generation handling and preview failure paths.
 
@@ -996,7 +996,8 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the Git flow, the mandatory
 pre-commit test suite, testing expectations, clarity standards and the
-independent review requirement.
+independent review requirement. Security reports follow the process in
+[SECURITY.md](SECURITY.md).
 
 ## License
 

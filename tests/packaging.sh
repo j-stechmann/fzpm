@@ -5,20 +5,19 @@
 # packages.
 #
 # The repository is mounted read-only into a native container; the container
-# copies it, builds the package, installs native packages and checks the
-# installed binary and assets. The Flatpak is built and run in its sandbox.
-# Nothing is installed on the host.
+# copies it, builds the package, installs it and checks the installed binary
+# and, for the native packages, their assets. Nothing is installed on the host.
 #
 # Usage:
 #   tests/packaging.sh
 #   FZPM_PACKAGING_TARGETS="arch debian" tests/packaging.sh
-#   FZPM_PACKAGING_FLATPAK=0 tests/packaging.sh   # skip the large Flatpak build
 #   FZPM_PACKAGING_JOBS=2 tests/packaging.sh
+#   FZPM_PACKAGING_TARGETS=crates tests/packaging.sh  # the crate package only
 #
-# Targets: arch (stable), aur (fzpm-git), debian, fedora and flatpak.
+# Targets: arch (stable), aur (fzpm-git), crates (the crate package), debian
+# and fedora.
 #
-# Requires: podman and network access for distro metadata, crates.io and, for
-# the Flatpak target, the Freedesktop SDK/runtime.
+# Requires: podman and network access for distro metadata and crates.io.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,10 +36,7 @@ fi
 
 packaging/check-versions.sh
 
-default_targets="arch aur debian fedora flatpak"
-if [ "${FZPM_PACKAGING_FLATPAK:-1}" = "0" ]; then
-    default_targets="arch aur debian fedora"
-fi
+default_targets="arch aur crates debian fedora"
 targets="${FZPM_PACKAGING_TARGETS:-$default_targets}"
 jobs="${FZPM_PACKAGING_JOBS:-$(nproc 2>/dev/null || echo 1)}"
 require_positive_integer "FZPM_PACKAGING_JOBS" "$jobs"
@@ -56,10 +52,9 @@ fi
 
 image_for() {
     case "$1" in
-    arch | aur) printf '%s\n' "archlinux:latest" ;;
+    arch | aur | crates) printf '%s\n' "archlinux:latest" ;;
     debian) printf '%s\n' "debian:sid-slim" ;;
     fedora) printf '%s\n' "fedora:latest" ;;
-    flatpak) printf '%s\n' "archlinux:latest" ;;
     *)
         echo "error: unknown packaging target: $1" >&2
         exit 2
@@ -107,13 +102,6 @@ for target in $targets; do
     if [ -n "$artifacts" ]; then
         mkdir -p "$artifacts/$target"
         args+=(-v "$artifacts/$target:/artifacts")
-    fi
-    if [ "$target" = "flatpak" ]; then
-        # flatpak-builder runs a nested bubblewrap sandbox; it needs the
-        # privileges that a disposable container can safely provide.
-        args+=(--privileged)
-        mkdir -p "$cache/flatpak-system"
-        args+=(-v "$cache/flatpak-system:/var/lib/flatpak")
     fi
     (
         if podman "${args[@]}" "$image" /bin/sh /usr/local/bin/fzpm-packaging-test \

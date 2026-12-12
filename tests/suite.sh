@@ -24,7 +24,7 @@
 # Podman one distro per CPU, visual one distro per CPU, packaging one target
 # per CPU). Set FZPM_FUZZ_JOBS, FZPM_PODMAN_JOBS, FZPM_VISUAL_JOBS or
 # FZPM_PACKAGING_JOBS to cap them when the suite is sharing the machine with
-# other work. Set FZPM_PACKAGING_FLATPAK=0 to skip the large Flatpak build.
+# other work.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
