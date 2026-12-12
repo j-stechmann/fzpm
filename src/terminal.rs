@@ -232,10 +232,10 @@ fn write_cache(terminal: &Terminal) {
     let Ok(data) = serde_json::to_vec(&entry) else {
         return;
     };
-    // Include the pid: `write_atomic_bytes` opens the temp file with O_EXCL,
-    // so a fixed name would make a leftover from a crashed run (or a
-    // concurrent writer) push this call onto a suffixed temp that is never
-    // cleaned up.
+    // A per-process temp name keeps concurrent writers from contending for the
+    // same candidate. `write_atomic_bytes` creates the temp with O_EXCL and
+    // renames it into place, so a leftover only forces the suffixed-candidate
+    // fallback; it is never truncated or reused.
     let tmp = root.join(format!("{CACHE_TMP}.{}", std::process::id()));
     let path = root.join(CACHE_FILE);
     let _ = crate::cache::write_atomic_bytes(&tmp, &path, &data);
