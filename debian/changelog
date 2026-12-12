@@ -1,3 +1,9 @@
+fzpm (0.6.0-1) unstable; urgency=medium
+
+  * Release 0.6.0 with the modular architecture and strict cache locking.
+
+ -- Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>  Sat, 12 Dec 2026 00:00:00 +0000
+
 fzpm (0.5.0-1) unstable; urgency=medium
 
   * Release 0.5.0 with dependency cleanup and opt-in confirmation.
