@@ -61,8 +61,8 @@ The flow:
 
 Publishing the GitHub Release triggers the packaging workflow, which builds
 the release tag and attaches the package artifacts to the release. Publishing
-never happens from a branch or pull request. External AUR, Copr, PPA and
-Flathub publishing runs only when the matching repository secrets are
+never happens from a branch or pull request. External crates.io, AUR, Copr,
+PPA and Flathub publishing runs only when the matching repository secrets are
 configured; missing secrets skip those steps without failing the release.
 
 Commit messages use a short imperative subject line, followed by a body that
@@ -169,7 +169,8 @@ A change is not complete without tests that would fail without it:
   scaffolding belongs in `tests/lib/matrix.sh`, not a fourth copy.
 - Packaging changes: extend `tests/packaging.sh` and the matrix in
   `packaging/README.md`; a native package must build and install in its native
-  container, and the Flatpak must build and run in its sandbox.
+  container, the crate package must build and install with cargo, and the
+  Flatpak must build and run in its sandbox.
 - User-visible behavior, flags, environment variables, or output: update the
   relevant section of `README.md`.
 
@@ -191,8 +192,9 @@ a backend and its packaging as a single unit:
 - If a manager genuinely cannot be packaged for, or the package cannot drive
   the manager, document the limitation in `packaging/README.md` and in the
   backend table in `README.md` instead of adding a partial package. The
-  Flatpak sandbox is the current documented exception: the Flatpak ships the
-  Flatpak backend only, and the native packages cover pacman, apt and dnf.
+  Flatpak sandbox and the crate package are the documented exceptions: the
+  Flatpak ships the Flatpak backend only, the crate installs the binary without
+  a cargo backend, and the native packages cover pacman, apt and dnf.
 
 Reviewers must reject a backend without packaging, or packaging without a
 backend or a documented limitation. Update `README.md`,

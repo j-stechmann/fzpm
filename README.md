@@ -129,6 +129,7 @@ can be built and installed with the same manager fzpm uses:
 | apt | Debian, Ubuntu | `debian/` |
 | dnf | Fedora | `packaging/fedora/fzpm.spec` |
 | flatpak | Flathub-compatible remotes | `packaging/flatpak/` |
+| cargo | crates.io | `Cargo.toml` (crate package) |
 
 The stable native packages build from the `v<version>` tag with the
 distribution's Rust toolchain; the `fzpm-git` VCS package tracks the
@@ -139,7 +140,11 @@ fzf). The Flatpak is a documented exception: the sandbox cannot drive the
 host's pacman, apt or dnf, so it sets `FZPM_BACKENDS=flatpak` and reaches the
 host's Flatpak installation through `flatpak-spawn --host flatpak` (and the
 host `sudo` for system actions). Use a native package for full multi-manager
-support.
+support. crates.io is the second documented exception:
+`cargo install --locked fzpm` builds and installs only the `fzpm` binary (fzf
+0.71 or newer must already be installed), and fzpm has no cargo backend,
+because cargo keeps no local database of available packages and updates to
+list and plan against.
 
 Build one package directly:
 
@@ -152,25 +157,27 @@ spectool -g -R packaging/fedora/fzpm.spec && \
 flatpak-builder --user --install --force-clean \
     --install-deps-from=flathub build-dir \
     packaging/flatpak/io.github.j_stechmann.fzpm.yml # Flatpak
+cargo install --locked --path .                      # crate package
 ```
 
 `packaging/README.md` has the per-manager details, the Flatpak limitation and
 the release checklist. `tests/packaging.sh` builds each package in its native
-container and installs the native ones; the Flatpak is built and run in its
-sandbox.
+container, installs the native ones and the crate package with cargo, and
+builds and runs the Flatpak in its sandbox.
 
 Publishing a GitHub Release triggers `.github/workflows/packaging.yml`, which
 builds the release packages from the release tag and attaches the
-`.pkg.tar.zst`, `.deb`, `.rpm` and `.flatpak` artifacts to the release. When
-the corresponding repository secrets are configured, the same workflow also
-publishes to the AUR, Copr, a Launchpad PPA and a Flathub pull request;
-without them those publish steps skip and the GitHub Release assets are still
-attached. The workflow never publishes from a branch or pull request.
+`.pkg.tar.zst`, `.crate`, `.deb`, `.rpm` and `.flatpak` artifacts to the
+release. When the corresponding repository secrets are configured, the same
+workflow also publishes to crates.io, the AUR, Copr, a Launchpad PPA and a
+Flathub pull request; without them those publish steps skip and the GitHub
+Release assets are still attached. The workflow never publishes from a branch
+or pull request.
 
 Adding a backend and adding packaging are one change: a new backend must also
 ship packaging for that manager's ecosystem, and new packaging must also add
-the matching backend (or document why it cannot, as the Flatpak does). See
-`CONTRIBUTING.md` and `packaging/README.md`.
+the matching backend (or document why it cannot, as the Flatpak and the crate
+package do). See `CONTRIBUTING.md` and `packaging/README.md`.
 
 ## Commands
 
@@ -740,7 +747,7 @@ packaging/
   aur/           AUR VCS package
   fedora/        RPM spec
   flatpak/       Flatpak manifest, metainfo and vendored Cargo/Go sources
-  publish/       optional AUR, Copr, PPA and Flathub publishing scripts
+  publish/       optional crates.io, AUR, Copr, PPA and Flathub publishing
   check-versions.sh   checks the recipes against Cargo.toml
   update-checksums.sh refreshes the Arch checksum and AUR .SRCINFO files
   vendor.sh      creates an offline source tree for Debian, Fedora and archives

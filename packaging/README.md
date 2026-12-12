@@ -12,6 +12,7 @@ cannot drive the manager it was installed with.
 | apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 26.10+ |
 | dnf | Fedora | `packaging/fedora/fzpm.spec` | Fedora 43+ |
 | flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable, bundled fzf 0.75 |
+| cargo | crates.io | `Cargo.toml` (crate package) | rustc >= 1.88; fzf >= 0.71 installed separately |
 
 The release workflow builds the stable native packages from the `v<version>`
 source tag with the distribution's Rust toolchain; `fzpm-git` is a VCS package
@@ -155,13 +156,44 @@ to run while it is private.
 System-scope Flatpak actions go through the host `sudo`, which the wrapper in
 the manifest invokes.
 
+### crates.io
+
+The crate is published to crates.io as `fzpm`, so it can be installed with:
+
+```sh
+cargo install --locked fzpm
+```
+
+`cargo install` builds and installs only the `fzpm` binary into Cargo's bin
+directory. fzf 0.71 or newer must already be installed, and the desktop
+launchers and the icon are not installed. `cargo install --locked --path .`
+builds the same binary from a checkout.
+
+`Cargo.toml` lists the directories that stay out of the crate package. The
+package carries `src/`, the manifests, the README and the license; the release
+archive and the native packages use the full tree.
+
+crates.io is the second documented exception to the backend/packaging rule.
+fzpm has no cargo backend because cargo keeps no local database of available
+packages and updates for a backend to list and plan against. The crate is a
+way to install fzpm, not a manager it can drive.
+
+The crates.io publish job runs `cargo publish --locked` from the release tag
+when `CARGO_REGISTRY_TOKEN` is set. Without the secret, publish the tagged
+commit by hand:
+
+```sh
+git checkout v<version>
+cargo publish --locked
+```
+
 ## CI and releases
 
 `.github/workflows/packaging.yml` runs `tests/packaging.sh` for changes under
 `packaging/`, `debian/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
 `README.md`, `src/`, `tests/packaging.sh`, `tests/packaging/` or the workflow
 itself. On a published GitHub Release it builds every target from the release
-tag and attaches the built `.pkg.tar.zst`, `.deb` (with
+tag and attaches the built `.pkg.tar.zst`, `.crate`, `.deb` (with
 `.changes`/`.buildinfo`), `.rpm` (with `.src.rpm`) and `.flatpak` artifacts to
 the release. The `fzpm-git` VCS package is built as a test but is not a release
 artifact; on a release its failure remains visible without blocking the other
@@ -173,11 +205,11 @@ each target's artifacts to `DIR/<target>/`, including the `fzpm-git` package
 for local inspection. The workflow sets this automatically and uploads only
 the release packages.
 
-The workflow also has optional jobs for the AUR, Copr, a Launchpad PPA and a
-Flathub PR. Each publish step is skipped when its secrets are absent, so a
-release stays green before those accounts are configured; the GitHub Release
-assets are always attached. Until the external repositories are configured,
-use the release assets or build from the recipes above.
+The workflow also has optional jobs for crates.io, the AUR, Copr, a Launchpad
+PPA and a Flathub PR. Each publish step is skipped when its secrets are absent,
+so a release stays green before those accounts are configured; the GitHub
+Release assets are always attached. Until the external repositories are
+configured, use the release assets or build from the recipes above.
 
 ## Publishing secrets
 
@@ -195,6 +227,7 @@ add them under **Settings → Secrets and variables → Actions**.
 | `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `stonking` (26.10) |
 | `FLATHUB_TOKEN` | Flathub | GitHub token that can fork the Flathub app repository and open a pull request |
 | `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.j_stechmann.fzpm` |
+| `CARGO_REGISTRY_TOKEN` | crates.io | crates.io API token that may publish the `fzpm` crate |
 
 Prerequisites and behavior:
 
@@ -219,6 +252,10 @@ Prerequisites and behavior:
   job forks it, pins the release tag and commit in the manifest, updates the
   Cargo and fzf source lists and the metainfo, and opens or updates a pull
   request. It never pushes directly to Flathub.
+- A crates.io version cannot be replaced or removed once it is published; it
+  can only be yanked. The job publishes from the release tag with
+  `cargo publish --locked` and skips a version that is already on crates.io,
+  so a repeated release run does not fail.
 - Missing secrets skip the corresponding publish steps; the release and its
   GitHub assets still succeed. The Flathub step also skips when the app
   repository does not exist yet; the AUR package, Copr project and PPA are
@@ -233,7 +270,7 @@ Backends and packaging are added together:
   binary and desktop assets, and add the matching package-build test.
 - **New packaging** (a manager fzpm can be installed with): add the matching
   backend, or document why the package cannot drive that manager. The Flatpak
-  sandbox is the current documented exception.
+  sandbox and the crates.io crate are the documented exceptions.
 
 A pull request that adds only one half is incomplete. Update the table above,
 the backend table in `README.md`, `CONTRIBUTING.md`, and the packaging layer
@@ -264,5 +301,7 @@ in `tests/README.md` in the same change.
    configured. The `fzpm-git` `pkgver()` derives the built version from
    `Cargo.toml` and the git history; its `pkgver` variable and `.SRCINFO`
    still carry the release version so `check-versions.sh` keeps them in step.
-5. Optional: configure the publishing secrets below. Without them the AUR,
-   Copr, PPA and Flathub publish steps skip and the release still succeeds.
+5. Optional: configure the publishing secrets below. Without them the
+   crates.io, AUR, Copr, PPA and Flathub publish steps skip and the release
+   still succeeds; publish the crate by hand as described above so that
+   `cargo install fzpm` installs the released version.

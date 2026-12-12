@@ -226,6 +226,48 @@ arch | aur)
     pass "pacman installed $(basename "$package")"
     cp "$package" "$artifacts/"
     ;;
+crates)
+    say "-- installing the Rust toolchain"
+    pacman -Syu --noconfirm --needed base-devel rust >/dev/null
+    check_rust
+
+    say "-- cargo package"
+    (
+        cd "$tree" &&
+            CARGO_HOME="$work/cache/cargo" cargo package --locked
+    ) || fail "cargo package failed"
+    crate="$(find "$tree/target/package" -maxdepth 1 \
+        -name "fzpm-$version.crate" | head -n 1)"
+    [ -n "$crate" ] || fail "cargo package produced no .crate file"
+    contents="$(tar -tf "$crate")"
+    for file in src/main.rs Cargo.toml Cargo.lock LICENSE README.md; do
+        case "$contents" in
+        *"fzpm-$version/$file"*) ;;
+        *) fail "the crate does not contain $file" ;;
+        esac
+    done
+    pass "the crate carries the sources, manifests, README and license"
+    # `cargo install` builds only the binary, so the test, fuzzing, packaging
+    # and workflow files stay out of the package that users download.
+    for directory in .github assets debian docs fuzz packaging scripts tests; do
+        case "$contents" in
+        *"fzpm-$version/$directory/"*)
+            fail "the crate contains $directory/, which cargo install does not build"
+            ;;
+        esac
+    done
+    pass "the crate leaves the test, fuzzing, packaging and workflow files out"
+
+    say "-- cargo install from the packaged sources"
+    CARGO_HOME="$work/cache/cargo" cargo install --locked --root /usr \
+        --path "$tree/target/package/fzpm-$version" >/dev/null ||
+        fail "cargo install failed"
+    check_binary
+    cp "$crate" "$artifacts/"
+    pass "crate written"
+    say "PASS crates ($checks checks)"
+    exit 0
+    ;;
 debian)
     say "-- installing Debian build dependencies"
     export DEBIAN_FRONTEND=noninteractive

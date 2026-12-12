@@ -5,6 +5,22 @@ edition = "2024"
 rust-version = "1.88"
 description = "An instant, automation-friendly fzf frontend for any package manager"
 license = "GPL-2.0-only"
+repository = "https://github.com/j-stechmann/fzpm"
+keywords = ["fzf", "package-manager", "pacman", "apt", "dnf"]
+categories = ["command-line-utilities"]
+# The crate published to crates.io carries what `cargo install` builds. The
+# release archive and the native packages under packaging/ and debian/ use
+# the full tree, so the test, fuzzing, packaging and workflow files stay out.
+exclude = [
+    "/.github/",
+    "/assets/",
+    "/debian/",
+    "/docs/",
+    "/fuzz/",
+    "/packaging/",
+    "/scripts/",
+    "/tests/",
+]
 
 [[bin]]
 name = "fzpm"
