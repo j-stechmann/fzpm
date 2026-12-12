@@ -1,11 +1,12 @@
 # fzpm test suite
 
-The suite has eight layers, each runnable on its own:
+The suite has nine layers, each runnable on its own:
 
 | Layer | Command | What it covers |
 | --- | --- | --- |
 | Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
+| Contract | `cargo test --locked --test contract` | JSON action/error/cache shapes, record/index round-trips and the exit-code matrix |
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
@@ -36,7 +37,9 @@ tests/packaging.sh             # needs podman and network access
 ```
 
 `tests/fuzz.sh`, `tests/podman/run.sh`, `tests/visual/run.sh` and
-`tests/packaging.sh` never install tools on the host. The Podman and visual
+`tests/packaging.sh` share their scaffolding through `tests/lib/matrix.sh`
+(slugging, image pulls, static builds, summaries and failure tails) and never
+install tools on the host. The Podman and visual
 runners build a statically linked fzpm binary so the same artifact runs on
 older glibc distros; package installs happen only inside the disposable
 containers. The runners execute their targets concurrently and accept a jobs
@@ -46,8 +49,10 @@ cap (`FZPM_FUZZ_JOBS`, `FZPM_PODMAN_JOBS`, `FZPM_VISUAL_JOBS`,
 `.github/workflows/ci.yml` runs the Podman and visual matrices on the same
 pull requests and branch pushes as the Rust checks, installs Podman on the
 runner, and uploads `target/podman-logs/` and the visual logs and captures as
-workflow artifacts. Coverage and fuzzing remain local-only because they need
-LLVM tooling and nightly `cargo-fuzz`.
+workflow artifacts. The Rust toolchain and cargo cache come from the
+`.github/actions/rust-setup` composite action, so the fmt/clippy/test/MSRV jobs
+share one setup definition. Coverage and fuzzing remain local-only because
+they need LLVM tooling and nightly `cargo-fuzz`.
 
 ## Fuzzing
 
@@ -87,8 +92,10 @@ synthesis) is defensive and not covered by design.
 
 ## Adding tests
 
-- Put end-to-end scenarios in `tests/e2e.rs` and use the fixtures in
-  `tests/common/mod.rs`.
+- Put end-to-end scenarios in the matching module under `tests/e2e/` (`cli`,
+  `cache`, `backends`, `picker`, `preview` or `signals`); shared fixtures live
+  in `tests/e2e/main.rs` and `tests/common/mod.rs`.
+- Put JSON, exit-code or on-disk record contracts in `tests/contract.rs`.
 - Add parser cases to `tests/fuzz_regressions.rs` as well as the matching
   libFuzzer target so regressions fail normal CI without requiring nightly.
 - Add a distro to `tests/podman/run.sh` with

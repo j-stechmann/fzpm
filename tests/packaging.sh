@@ -24,10 +24,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-if ! command -v podman >/dev/null 2>&1; then
-    echo "error: podman is required" >&2
-    exit 2
-fi
+# shellcheck source=lib/matrix.sh
+. "$root/tests/lib/matrix.sh"
+
+require_podman
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 if [ -z "$version" ]; then
@@ -43,10 +43,7 @@ if [ "${FZPM_PACKAGING_FLATPAK:-1}" = "0" ]; then
 fi
 targets="${FZPM_PACKAGING_TARGETS:-$default_targets}"
 jobs="${FZPM_PACKAGING_JOBS:-$(nproc 2>/dev/null || echo 1)}"
-if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
-    echo "error: FZPM_PACKAGING_JOBS must be a positive integer (got '$jobs')" >&2
-    exit 2
-fi
+require_positive_integer "FZPM_PACKAGING_JOBS" "$jobs"
 
 logs="$root/target/packaging-logs"
 cache="$root/target/packaging-cache"
@@ -56,10 +53,6 @@ if [ -n "$artifacts" ]; then
     mkdir -p "$artifacts"
     artifacts="$(cd "$artifacts" && pwd)"
 fi
-
-slug_for() {
-    printf '%s' "$1" | tr '/:' '__'
-}
 
 image_for() {
     case "$1" in
@@ -75,10 +68,7 @@ image_for() {
 }
 
 runner="$root/tests/packaging/container-test.sh"
-status_dir="$logs/.status.$$"
-pull_dir="$logs/.pull-status.$$"
-mkdir -p "$status_dir" "$pull_dir"
-trap 'rm -rf "$status_dir" "$pull_dir"' EXIT
+init_run_dirs "$logs"
 
 for target in $targets; do
     image="$(image_for "$target")"
@@ -152,18 +142,8 @@ for target in $targets; do
     fi
 done
 
-echo
-echo "==> packaging summary"
-for summary in "${summaries[@]}"; do
-    echo "    $summary"
-done
+print_summary "packaging summary" "${summaries[@]}"
 if [ "$failed" -ne 0 ]; then
-    for target in $targets; do
-        if [ "$(cat "$status_dir/$target" 2>/dev/null || echo 1)" -ne 0 ]; then
-            echo
-            echo "    --- $target log tail ($logs/$target.log) ---"
-            tail -n 60 "$logs/$target.log" | sed 's/^/    /' || true
-        fi
-    done
+    print_failure_tails "$targets" "$logs" "$status_dir" 60
 fi
 exit "$failed"

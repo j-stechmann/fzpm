@@ -1,7 +1,10 @@
 # Podman distro tests
 
 `run.sh` builds a statically linked `fzpm` and runs the same end-to-end checks
-against real package managers in four ephemeral containers:
+against real package managers in four ephemeral containers. Its shared
+scaffolding (slugging, image pulls, static build, summaries, failure tails)
+comes from `tests/lib/matrix.sh`; `run.sh` keeps the Podman invocation and the
+status/exit logic.
 
 | Image | Package manager | Preview command |
 | --- | --- | --- |
@@ -37,7 +40,8 @@ after all of them complete and prints the log tail for each failure.
 
 `.github/workflows/ci.yml` runs this matrix on pull requests and branch pushes
 targeting `develop`, `master`, `release/**` or `hotfix/**`. The job installs
-Podman and the `x86_64-unknown-linux-gnu` Rust target, runs the runner through
+Rust through `.github/actions/rust-setup` (including the
+`x86_64-unknown-linux-gnu` target), installs Podman, runs the runner through
 `sudo` so Podman uses rootful storage, and uploads `target/podman-logs/` as a
 workflow artifact.
 

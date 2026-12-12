@@ -2,17 +2,17 @@
 
 use std::collections::HashMap;
 
-use super::{Action, Backend, Config, Plan};
+use super::{Action, Backend, BackendError, CommandSpec, DnfConfig, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture_env};
+use crate::util::run_capture_env;
 
 pub struct Dnf {
-    cfg: Config,
+    cfg: DnfConfig,
 }
 
 impl Dnf {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: DnfConfig) -> Self {
         Self { cfg }
     }
 
@@ -41,7 +41,10 @@ impl Dnf {
         crate::cancel::with_token(token.unwrap_or_default(), f)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let format = "%{name}\t%{evr}\t%{summary}\t%{repoid}\t%{size}\t%{installsize}\t%{url}\t%{license}\t%{arch}\n";
         // dnf decides the candidate with --latest-limit=1. We store exactly
         // what it reports; there is no local version comparison.
@@ -83,7 +86,10 @@ impl Dnf {
         Ok(count)
     }
 
-    fn list_installed(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let output = super::run_text(
             &self.cfg.dnf_cmd,
             &[
@@ -102,7 +108,7 @@ impl Dnf {
         Ok(count)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         // `check-update` is dnf's authoritative upgrade answer (exit 100
         // means "updates available"). The installed-version query is
         // independent and cache-only, so run it alongside.
@@ -243,28 +249,8 @@ pub fn parse_update_rows(text: &str, installed: &HashMap<String, String>) -> Vec
     packages
 }
 
-impl Backend for Dnf {
-    fn id(&self) -> BackendId {
-        BackendId::Dnf
-    }
-
-    fn is_available(&self) -> bool {
-        crate::util::command_exists(&self.cfg.dnf_cmd)
-    }
-
-    fn list(
-        &self,
-        mode: Mode,
-        sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
-        }
-    }
-
-    fn plans(
+impl Dnf {
+    fn collect_plans(
         &self,
         action: Action,
         packages: &[Package],
@@ -275,14 +261,11 @@ impl Backend for Dnf {
         let cmd = self.cfg.dnf_cmd.clone();
         let (label, sub, with_names, refresh) = match action {
             Action::Install => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "dnf — install {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("dnf", "install", selected.len(), "package", "packages"),
                     "install",
                     true,
                     true,
@@ -295,28 +278,22 @@ impl Backend for Dnf {
                 true,
             ),
             Action::Update => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "dnf — update {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("dnf", "update", selected.len(), "package", "packages"),
                     "upgrade",
                     true,
                     true,
                 )
             }
             Action::Remove => {
-                if names.is_empty() {
+                let Some(selected) = super::require_names(&names) else {
                     return Ok(Vec::new());
-                }
+                };
                 (
-                    format!(
-                        "dnf — remove {}",
-                        count_label(names.len(), "package", "packages")
-                    ),
+                    super::plan_label("dnf", "remove", selected.len(), "package", "packages"),
                     "remove",
                     true,
                     false,
@@ -342,21 +319,69 @@ impl Backend for Dnf {
         let plan = Plan::new(BackendId::Dnf, label, argv).requiring_root();
         Ok(vec![plan])
     }
+}
+
+impl Backend for Dnf {
+    fn id(&self) -> BackendId {
+        BackendId::Dnf
+    }
+
+    fn is_available(&self) -> bool {
+        crate::util::command_exists(&self.cfg.dnf_cmd)
+    }
+
+    fn list_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
+    }
+
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
+    }
+
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
+    }
+
+    fn preview(&self, package: &Package, _installed: bool) -> Preview {
+        Preview::Command(CommandSpec::new(
+            self.cfg.dnf_cmd.clone(),
+            vec!["info".to_string(), package.name.clone()],
+        ))
+    }
+
+    fn plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
+    }
 
     fn root_refresh(&self, mode: Mode) -> Option<super::RefreshRequest> {
         if !matches!(mode, Mode::Available | Mode::Updates) {
             return None;
         }
-        Some(super::RefreshRequest {
-            backend: BackendId::Dnf,
-            label: "dnf — refresh package metadata".to_string(),
-            argv: vec![
+        Some(super::RefreshRequest::root(
+            BackendId::Dnf,
+            "dnf — refresh package metadata",
+            vec![
                 self.cfg.dnf_cmd.clone(),
                 "makecache".into(),
                 "--refresh".into(),
             ],
-            needs_root: true,
-        })
+        ))
     }
 }
 

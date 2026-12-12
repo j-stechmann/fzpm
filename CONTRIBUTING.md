@@ -114,7 +114,9 @@ layers stay local, so the suite evidence in the pull request is how reviewers
 verify them. The Podman and visual matrices need containers and network
 access; CI installs Podman, runs both matrices, and uploads their logs and
 screen captures. The visual runner builds its static binary with the
-`x86_64-unknown-linux-gnu` target, which CI installs for that job.
+`x86_64-unknown-linux-gnu` target, which CI installs for that job. The Rust
+toolchain and cargo-cache setup is shared through
+`.github/actions/rust-setup`; keep the toolchain refs and cache behavior there.
 
 Notes on the maximum-effort configuration:
 
@@ -152,8 +154,10 @@ describe the layers and their prerequisites.
 
 A change is not complete without tests that would fail without it:
 
-- New or changed behavior: add or extend coverage in `tests/cli.rs` or
-  `tests/e2e.rs`.
+- New or changed behavior: add or extend coverage in `tests/cli.rs` or the
+  matching `tests/e2e/` module (`cli`, `cache`, `backends`, `picker`, `preview`
+  or `signals`). JSON shapes, exit codes and record/index formats belong in
+  `tests/contract.rs`.
 - Parser or untrusted-input changes: add a fixture, a deterministic case in
   `tests/fuzz_regressions.rs`, and the matching libFuzzer target plus a seed in
   `fuzz/corpus/`.
@@ -161,7 +165,8 @@ A change is not complete without tests that would fail without it:
 - Backend or distro behavior: extend `tests/podman/container-test.sh` and, when
   needed, the matrix in `tests/podman/run.sh`; update the visual matrix in
   `tests/visual/container-test.sh` and `tests/visual/run.sh` when the
-  interactive UI or a supported distro image changes.
+  interactive UI or a supported distro image changes. Cross-runner
+  scaffolding belongs in `tests/lib/matrix.sh`, not a fourth copy.
 - Packaging changes: extend `tests/packaging.sh` and the matrix in
   `packaging/README.md`; a native package must build and install in its native
   container, and the Flatpak must build and run in its sandbox.
@@ -205,8 +210,9 @@ Clarity applies to both the code and the user experience:
 - Preview, confirmation and destructive operation behavior must stay
   predictable; never add a surprise prompt or silent action.
 - Update the relevant sections of `README.md`, `tests/README.md`,
-  `tests/podman/README.md`, `tests/visual/README.md` and
-  `packaging/README.md` whenever commands, prerequisites or behavior change.
+  `tests/podman/README.md`, `tests/visual/README.md`,
+  `docs/architecture.md` and `packaging/README.md` whenever commands,
+  prerequisites, module boundaries or behavior change.
 
 If a reviewer has to ask what a name, message or test means, the change is not
 ready.

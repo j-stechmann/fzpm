@@ -232,11 +232,13 @@ fn write_cache(terminal: &Terminal) {
     let Ok(data) = serde_json::to_vec(&entry) else {
         return;
     };
-    let tmp = root.join(CACHE_TMP);
-    if std::fs::write(&tmp, data).is_err() {
-        return;
-    }
-    let _ = std::fs::rename(&tmp, root.join(CACHE_FILE));
+    // A per-process temp name keeps concurrent writers from contending for the
+    // same candidate. `write_atomic_bytes` creates the temp with O_EXCL and
+    // renames it into place, so a leftover only forces the suffixed-candidate
+    // fallback; it is never truncated or reused.
+    let tmp = root.join(format!("{CACHE_TMP}.{}", std::process::id()));
+    let path = root.join(CACHE_FILE);
+    let _ = crate::cache::write_atomic_bytes(&tmp, &path, &data);
 }
 
 /// Spawn the terminal running this same binary with the original arguments,

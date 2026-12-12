@@ -1,199 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use std::fmt;
+//! Package identity, constructors and metadata accessors.
+
 use std::hash::{Hash, Hasher};
 
-use serde::{Deserialize, Serialize};
+mod backend;
+mod format;
 
-use crate::util::{pad, sanitize_field, truncate};
-
-pub const LIST_SEP: char = '\u{1f}';
-
-/// Result of refreshing one backend; stored in the cache metadata.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BackendStat {
-    pub backend: String,
-    /// Rows currently cached for this backend, including preserved rows from
-    /// a previous snapshot when `preserved` is true.
-    pub count: usize,
-    #[serde(default)]
-    pub duration_ms: u64,
-    #[serde(default)]
-    pub error: Option<String>,
-    /// How fresh this backend's data is, e.g. "fresh via checkupdates" or
-    /// "metadata not refreshed (needs sudo or failed)".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// The rows were carried over from a previous snapshot because the
-    /// backend was not part of this refresh. Preserved statistics never count
-    /// as fresh coverage.
-    #[serde(default)]
-    pub preserved: bool,
-    /// The backend was listed, but its metadata refresh was skipped or failed
-    /// (privileged or rootless). Its rows may miss updates, so an empty update
-    /// view is not trusted as current.
-    #[serde(default)]
-    pub metadata_stale: bool,
-}
-
-impl BackendStat {
-    /// Whether this statistic proves that the backend was listed in the
-    /// current snapshot. Preserved and failed statistics do not.
-    ///
-    /// Privileged metadata freshness is tracked separately by
-    /// `metadata_stale`: a rootless rebuild may still display cached rows, but
-    /// must not turn an empty update result into a current answer.
-    pub fn is_fresh(&self) -> bool {
-        !self.preserved && self.error.is_none()
-    }
-
-    /// Whether this statistic's metadata is known not to be current.
-    ///
-    /// Older snapshots in the current cache format can carry the evidence only
-    /// in a note, so keep recognising that wording when preserving one.
-    pub fn metadata_is_stale(&self) -> bool {
-        self.metadata_stale
-            || self
-                .note
-                .as_deref()
-                .is_some_and(|note| note.contains("metadata not refreshed"))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum BackendId {
-    Pacman,
-    Aur,
-    Flatpak,
-    Apt,
-    Dnf,
-    Custom(String),
-}
-
-impl BackendId {
-    pub fn as_str(&self) -> &str {
-        match self {
-            BackendId::Pacman => "pacman",
-            BackendId::Aur => "aur",
-            BackendId::Flatpak => "flatpak",
-            BackendId::Apt => "apt",
-            BackendId::Dnf => "dnf",
-            BackendId::Custom(name) => name,
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "pacman" | "arch" => Some(BackendId::Pacman),
-            "aur" | "paru" | "yay" => Some(BackendId::Aur),
-            "flatpak" => Some(BackendId::Flatpak),
-            "apt" | "apt-get" | "debian" => Some(BackendId::Apt),
-            "dnf" | "rpm" | "fedora" => Some(BackendId::Dnf),
-            other if !other.is_empty() => Some(BackendId::Custom(other.to_string())),
-            _ => None,
-        }
-    }
-
-    /// Parse only the canonical backend names used as package-name prefixes.
-    ///
-    /// Aliases such as `rpm` or `debian` stay available for `--backend` and
-    /// `FZPM_BACKENDS`, but a package name like `rpm:amd64` is an apt
-    /// architecture qualifier, not a request to pin the dnf backend.
-    pub fn parse_canonical(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "pacman" => Some(BackendId::Pacman),
-            "aur" => Some(BackendId::Aur),
-            "flatpak" => Some(BackendId::Flatpak),
-            "apt" => Some(BackendId::Apt),
-            "dnf" => Some(BackendId::Dnf),
-            _ => None,
-        }
-    }
-
-    pub fn label(&self) -> &str {
-        match self {
-            BackendId::Pacman => "pacman",
-            BackendId::Aur => "AUR",
-            BackendId::Flatpak => "flatpak",
-            BackendId::Apt => "apt",
-            BackendId::Dnf => "dnf",
-            BackendId::Custom(name) => name,
-        }
-    }
-
-    /// Whether this is one of the built-in backends (not a custom name).
-    pub fn is_builtin(&self) -> bool {
-        !matches!(self, BackendId::Custom(_))
-    }
-
-    /// Order used when several backends provide a package with the same name.
-    pub fn priority(&self) -> u8 {
-        match self {
-            BackendId::Pacman => 10,
-            BackendId::Apt => 10,
-            BackendId::Dnf => 10,
-            BackendId::Aur => 20,
-            BackendId::Flatpak => 30,
-            BackendId::Custom(_) => 50,
-        }
-    }
-}
-
-impl fmt::Display for BackendId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.as_str())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// Available for installation (not currently installed).
-    Available,
-    /// Installed; used by the remove picker.
-    Installed,
-    /// An update is available from `from`.
-    Upgrade { from: String },
-    /// The synthetic "ALL" entry in the update picker.
-    Marker,
-}
-
-impl Status {
-    pub fn code(&self) -> String {
-        match self {
-            Status::Available => "a".to_string(),
-            Status::Installed => "i".to_string(),
-            Status::Upgrade { from } => format!("u:{}", sanitize_field(from)),
-            Status::Marker => "m".to_string(),
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "a" => Some(Status::Available),
-            "i" => Some(Status::Installed),
-            "m" => Some(Status::Marker),
-            other if other.starts_with("u:") => Some(Status::Upgrade {
-                from: sanitize_field(&other[2..]),
-            }),
-            _ => None,
-        }
-    }
-
-    /// Label used by the machine-readable (`--json`) package objects.
-    pub fn json_label(&self) -> String {
-        match self {
-            Status::Available => "available".to_string(),
-            Status::Installed => "installed".to_string(),
-            Status::Upgrade { from } if !from.is_empty() => format!("update:{from}"),
-            Status::Upgrade { .. } => "update".to_string(),
-            Status::Marker => "all".to_string(),
-        }
-    }
-
-    pub fn is_installed(&self) -> bool {
-        matches!(self, Status::Installed | Status::Upgrade { .. })
-    }
-}
+pub use backend::{
+    BackendId, BackendStat, EXTRA_APP_ID, EXTRA_BRANCH, EXTRA_INSTALLATION, LIST_SEP, Status,
+};
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -246,7 +62,7 @@ impl Package {
         let repo = repo.into();
         let scope = scope.into();
         let name = name.into();
-        let key = format!("{}:{}:{}:{}", backend.as_str(), repo, scope, name);
+        let key = crate::key::make(&backend, &repo, &scope, &name);
         Self {
             key,
             name,
@@ -288,250 +104,24 @@ impl Package {
         self.status.is_installed()
     }
 
-    pub fn source_label(&self) -> String {
-        match self.backend {
-            BackendId::Pacman => {
-                if self.repo.is_empty() {
-                    "pacman".to_string()
-                } else {
-                    self.repo.clone()
-                }
-            }
-            BackendId::Aur => "AUR".to_string(),
-            BackendId::Flatpak => {
-                let base = if self.repo.is_empty() {
-                    "flatpak".to_string()
-                } else {
-                    format!("flatpak/{}", self.repo)
-                };
-                if self.scope.is_empty() {
-                    base
-                } else {
-                    let branch = self
-                        .extra
-                        .iter()
-                        .find(|(key, _)| key == "Branch")
-                        .map(|(_, value)| value.as_str())
-                        .unwrap_or("");
-                    if branch.is_empty() {
-                        format!("{base} ({})", self.scope)
-                    } else {
-                        format!("{base} ({}, {branch})", self.scope)
-                    }
-                }
-            }
-            BackendId::Apt => {
-                if self.repo.is_empty() {
-                    "apt".to_string()
-                } else {
-                    format!("apt/{}", self.repo)
-                }
-            }
-            BackendId::Dnf => {
-                if self.repo.is_empty() {
-                    "dnf".to_string()
-                } else {
-                    format!("dnf/{}", self.repo)
-                }
-            }
-            BackendId::Custom(_) => self.backend.label().to_string(),
-        }
-    }
-
-    /// Human readable list line (used by the selection table and `fzpm list`).
-    pub fn display(&self) -> String {
-        if self.is_all_marker() {
-            return format!(
-                "{}  {}",
-                pad("ALL", 30),
-                "update every available update (pacman, AUR, flatpak, …)"
-            );
-        }
-        let marker = if self.is_installed() { "*" } else { " " };
-        let name = pad(&truncate(&self.name, 30), 30);
-        let source = format!("[{}]", self.source_label());
-        // Keep the installation/branch suffix visible; it is what
-        // distinguishes two installed Flatpak refs.
-        let source = pad(&truncate(&source, 40), 40);
-        let desc = truncate(&self.description, 88);
-        match &self.status {
-            Status::Upgrade { from } => {
-                let version = if from.is_empty() {
-                    self.version.clone()
-                } else if self.version.is_empty() {
-                    from.clone()
-                } else {
-                    format!("{from} → {}", self.version)
-                };
-                let version = if version.is_empty() {
-                    "?".to_string()
-                } else {
-                    version
-                };
-                format!(
-                    "{} {}  {}  {}  {}",
-                    marker,
-                    name,
-                    pad(&truncate(&version, 28), 28),
-                    source,
-                    desc
-                )
-            }
-            _ => {
-                let version = if self.version.is_empty() {
-                    "?".to_string()
-                } else {
-                    self.version.clone()
-                };
-                format!(
-                    "{} {}  {}  {}  {}",
-                    marker,
-                    name,
-                    pad(&truncate(&version, 28), 28),
-                    source,
-                    desc
-                )
-            }
-        }
-    }
-
-    /// The line piped into fzf: `<name>\t<key>`. Only the name is shown;
-    /// the full metadata is rendered by the preview card.
-    pub fn index_line(&self) -> String {
-        format!(
-            "{}\t{}",
-            sanitize_field(&self.name),
-            sanitize_field(&self.key)
-        )
-    }
-
-    /// Full record, stored in the per-shard cache and the session index.
-    ///
-    /// Field order (tab-separated): key, name, version, backend, repo, scope,
-    /// status, installed version, description, URL, download size, installed
-    /// size, dependencies, provides, license, architecture, packager, build
-    /// date, extra metadata.
-    pub fn record_line(&self) -> String {
-        let sep = LIST_SEP.to_string();
-        let deps = self
-            .deps
+    /// The first value stored under an `extra` key, if any.
+    pub fn extra_value(&self, key: &str) -> Option<&str> {
+        self.extra
             .iter()
-            .map(|d| sanitize_field(d))
-            .collect::<Vec<_>>()
-            .join(&sep);
-        let provides = self
-            .provides
-            .iter()
-            .map(|p| sanitize_field(p))
-            .collect::<Vec<_>>()
-            .join(&sep);
-        let extra = self
-            .extra
-            .iter()
-            .map(|(k, v)| format!("{}={}", sanitize_field(k), sanitize_field(v)))
-            .collect::<Vec<_>>()
-            .join(&sep);
-        [
-            sanitize_field(&self.key),
-            sanitize_field(&self.name),
-            sanitize_field(&self.version),
-            sanitize_field(self.backend.as_str()),
-            sanitize_field(&self.repo),
-            sanitize_field(&self.scope),
-            sanitize_field(&self.status.code()),
-            sanitize_field(self.installed_version.as_deref().unwrap_or("")),
-            sanitize_field(&self.description),
-            sanitize_field(&self.url),
-            self.download_size.to_string(),
-            self.installed_size.to_string(),
-            deps,
-            provides,
-            sanitize_field(&self.license),
-            sanitize_field(&self.arch),
-            sanitize_field(&self.packager),
-            self.build_date.to_string(),
-            extra,
-        ]
-        .join("\t")
+            .find(|(stored, _)| stored == key)
+            .map(|(_, value)| value.as_str())
     }
 
-    pub fn from_record(line: &str) -> Option<Self> {
-        let fields: Vec<&str> = line.split('\t').collect();
-        // Cache files are normally written by fzpm itself, but a crashed or
-        // edited cache is still untrusted input. Sanitize every string field
-        // so parsing then re-serializing a record is stable and can never
-        // smuggle control characters back into the tab-separated format.
-        let [
-            key,
-            name,
-            version,
-            backend,
-            repo,
-            scope,
-            status,
-            installed_version,
-            description,
-            url,
-            download_size,
-            installed_size,
-            deps,
-            provides,
-            license,
-            arch,
-            packager,
-            build_date,
-            extra,
-            ..,
-        ] = fields.as_slice()
-        else {
-            return None;
-        };
-        let field = |value: &str| sanitize_field(value);
-        let backend = BackendId::parse(&field(backend))?;
-        let status = Status::parse(&field(status))?;
-        let deps = if deps.is_empty() {
-            Vec::new()
-        } else {
-            deps.split(LIST_SEP).map(sanitize_field).collect()
-        };
-        let provides = if provides.is_empty() {
-            Vec::new()
-        } else {
-            provides.split(LIST_SEP).map(sanitize_field).collect()
-        };
-        let extra = if extra.is_empty() {
-            Vec::new()
-        } else {
-            extra
-                .split(LIST_SEP)
-                .filter_map(|entry| entry.split_once('='))
-                .map(|(key, value)| (sanitize_field(key), sanitize_field(value)))
-                .collect()
-        };
-        Some(Self {
-            key: field(key),
-            name: field(name),
-            version: field(version),
-            backend,
-            repo: field(repo),
-            scope: field(scope),
-            status,
-            installed_version: {
-                let value = field(installed_version);
-                if value.is_empty() { None } else { Some(value) }
-            },
-            description: field(description),
-            url: field(url),
-            download_size: download_size.parse().unwrap_or(0),
-            installed_size: installed_size.parse().unwrap_or(0),
-            deps,
-            provides,
-            license: field(license),
-            arch: field(arch),
-            packager: field(packager),
-            build_date: build_date.parse().unwrap_or(0),
-            extra,
-        })
+    pub fn app_id(&self) -> Option<&str> {
+        self.extra_value(EXTRA_APP_ID)
+    }
+
+    pub fn branch(&self) -> Option<&str> {
+        self.extra_value(EXTRA_BRANCH)
+    }
+
+    pub fn installation(&self) -> Option<&str> {
+        self.extra_value(EXTRA_INSTALLATION)
     }
 }
 
@@ -580,6 +170,26 @@ mod tests {
     }
 
     #[test]
+    fn version_labels_cover_update_and_unknown() {
+        let mut pkg = sample();
+        assert_eq!(pkg.version_label(), "0.12.5-1 → 0.12.6-1");
+        pkg.status = Status::Available;
+        assert_eq!(pkg.version_label(), "0.12.6-1");
+        pkg.version.clear();
+        assert_eq!(pkg.version_label(), "?");
+        pkg.status = Status::Upgrade { from: "1.0".into() };
+        assert_eq!(pkg.version_label(), "1.0");
+    }
+
+    #[test]
+    fn extra_values_are_looked_up_by_name() {
+        let pkg = sample();
+        assert_eq!(pkg.extra_value("AUR URL"), Some("https://example"));
+        assert_eq!(pkg.extra_value("missing"), None);
+        assert_eq!(pkg.branch(), None);
+    }
+
+    #[test]
     fn display_contains_identity() {
         let pkg = sample();
         let display = pkg.display();
@@ -619,15 +229,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_backends_are_distinct_from_custom_names() {
-        assert!(BackendId::Pacman.is_builtin());
-        assert!(BackendId::Aur.is_builtin());
-        assert!(BackendId::Flatpak.is_builtin());
-        assert!(BackendId::Apt.is_builtin());
-        assert!(BackendId::Dnf.is_builtin());
-        assert!(!BackendId::Custom("nix".into()).is_builtin());
-        assert!(!BackendId::parse("nix").unwrap().is_builtin());
-        assert!(BackendId::parse("debian").unwrap().is_builtin());
+    fn unknown_backend_names_are_rejected() {
+        assert_eq!(BackendId::parse("pacman"), Some(BackendId::Pacman));
+        assert_eq!(BackendId::parse("arch"), Some(BackendId::Pacman));
+        assert_eq!(BackendId::parse("debian"), Some(BackendId::Apt));
+        assert_eq!(BackendId::parse("nix"), None);
+        assert_eq!(BackendId::parse(""), None);
     }
 
     #[test]

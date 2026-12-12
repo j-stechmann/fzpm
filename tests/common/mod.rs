@@ -175,10 +175,7 @@ impl TestEnv {
 
     pub fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.bin.join(name);
-        fs::write(&path, body).unwrap();
-        let mut perms = fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).unwrap();
+        write_script(&path, body);
         path
     }
 
