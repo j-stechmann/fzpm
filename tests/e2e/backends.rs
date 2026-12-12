@@ -1562,9 +1562,9 @@ exit 0
 #[test]
 fn preview_all_updates_every_installed_flatpak_scope() {
     let env = TestEnv::new();
-    // The packaged Flatpak uses an internal wrapper as FZPM_FLATPAK_CMD. The
-    // card must show the executable the action will actually use instead of
-    // substituting a more familiar name.
+    // A user can point FZPM_FLATPAK_CMD at a wrapper such as flatpak-host.
+    // The card must show the executable the action will actually use instead
+    // of substituting a more familiar name.
     let flatpak = env.script(
         "flatpak-host",
         r#"#!/bin/sh

@@ -45,11 +45,11 @@ jobs:
         target:
           - arch
           - aur
+          - crates
           - debian
           - fedora
-          - flatpak
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
@@ -57,24 +57,12 @@ jobs:
       # Reuse the Cargo registry and any per-target data that the container
       # build writes under target/packaging-cache.
       - name: Restore packaging cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: target/packaging-cache/${{ matrix.target }}
           key: packaging-cache-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             packaging-cache-${{ matrix.target }}-
-
-      # The Freedesktop SDK/runtime download dominates the Flatpak job. Keep it
-      # across runs. Bump the key suffix if the installed refs change (for
-      # example if the install command stops using --no-related).
-      - name: Restore Flatpak runtimes
-        if: matrix.target == 'flatpak'
-        uses: actions/cache@v4
-        with:
-          path: target/packaging-cache/flatpak-system
-          key: packaging-flatpak-system-v1-${{ hashFiles('packaging/flatpak/io.github.j_stechmann.fzpm.yml') }}
-          restore-keys: |
-            packaging-flatpak-system-v1-
 
       - name: Verify release version
         if: github.event_name == 'release'
@@ -106,7 +94,7 @@ jobs:
       - name: Upload package artifact
         # fzpm-git is a VCS package, not a release artifact.
         if: (github.event_name == 'release' || github.event_name == 'workflow_dispatch') && matrix.target != 'aur'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fzpm-${{ matrix.target }}
           path: target/packaging-artifacts/${{ matrix.target }}/*
@@ -123,7 +111,7 @@ jobs:
       contents: write
     steps:
       - name: Download package artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -145,17 +133,48 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
-      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
+      # A condition may not read a secret, and a secret set for the whole job
+      # would reach every step and action in it. The job therefore only gets
+      # this flag, which says whether the secret exists; the secret itself is
+      # handed to the one step that uses it. The other publishing jobs work
+      # the same way.
+      HAS_AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Publish the stable package
-        if: env.AUR_SSH_PRIVATE_KEY != ''
+        if: env.HAS_AUR_KEY == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: packaging/publish/aur.sh
+
+  crates:
+    name: Publish to crates.io
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      HAS_CRATES_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      # The crate is published from the checked-out release tag.
+      - uses: ./.github/actions/rust-setup
+        if: env.HAS_CRATES_TOKEN == 'true'
+
+      - name: Publish the crate
+        if: env.HAS_CRATES_TOKEN == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: packaging/publish/crates.sh
 
   copr:
     name: Publish to Copr
@@ -163,29 +182,31 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
-      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
-      COPR_PROJECT: ${{ secrets.COPR_PROJECT }}
+      HAS_COPR: ${{ secrets.COPR_CONFIG != '' && secrets.COPR_PROJECT != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Install Podman
-        if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
+        if: env.HAS_COPR == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
 
       - name: Download the Fedora source RPM
-        if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
-        uses: actions/download-artifact@v4
+        if: env.HAS_COPR == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: fzpm-fedora
           path: dist/fedora
 
       - name: Submit to Copr
-        if: env.COPR_CONFIG != '' && env.COPR_PROJECT != ''
+        if: env.HAS_COPR == 'true'
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+          COPR_PROJECT: ${{ secrets.COPR_PROJECT }}
         run: |
           umask 077
           config="$RUNNER_TEMP/copr"
@@ -202,25 +223,30 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
-      PPA_GPG_PRIVATE_KEY: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
-      PPA_GPG_KEY_ID: ${{ secrets.PPA_GPG_KEY_ID }}
-      PPA_TARGET: ${{ secrets.PPA_TARGET }}
-      PPA_SERIES: ${{ secrets.PPA_SERIES }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
+      HAS_PPA: >-
+        ${{ secrets.PPA_GPG_PRIVATE_KEY != '' &&
+        secrets.PPA_GPG_KEY_ID != '' && secrets.PPA_TARGET != '' &&
+        secrets.PPA_SERIES != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Install Podman
-        if: env.PPA_GPG_PRIVATE_KEY != '' && env.PPA_GPG_KEY_ID != '' && env.PPA_TARGET != '' && env.PPA_SERIES != ''
+        if: env.HAS_PPA == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
 
       - name: Build and upload the source package
-        if: env.PPA_GPG_PRIVATE_KEY != '' && env.PPA_GPG_KEY_ID != '' && env.PPA_TARGET != '' && env.PPA_SERIES != ''
+        if: env.HAS_PPA == 'true'
+        env:
+          PPA_GPG_PRIVATE_KEY: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
+          PPA_GPG_KEY_ID: ${{ secrets.PPA_GPG_KEY_ID }}
+          PPA_TARGET: ${{ secrets.PPA_TARGET }}
+          PPA_SERIES: ${{ secrets.PPA_SERIES }}
         run: |
           umask 077
           key="$RUNNER_TEMP/ppa-gpg.key"
@@ -233,23 +259,3 @@ jobs:
             PPA_TARGET="$PPA_TARGET" \
             PPA_SERIES="$PPA_SERIES" \
             packaging/publish/ppa.sh
-
-  flathub:
-    name: Update Flathub
-    if: github.event_name == 'release'
-    needs: build
-    runs-on: ubuntu-latest
-    env:
-      FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
-      FLATHUB_REPO: ${{ secrets.FLATHUB_REPO }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      RELEASE_COMMIT: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Open or update the Flathub PR
-        if: env.FLATHUB_TOKEN != ''
-        run: packaging/publish/flathub.sh

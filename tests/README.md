@@ -6,13 +6,13 @@ The suite has nine layers, each runnable on its own:
 | --- | --- | --- |
 | Unit | `cargo test --locked --lib` | Parsers, cache records, formatting, error/output helpers |
 | End-to-end | `cargo test --locked --all-targets` | Every CLI command, backend, picker path and error code, using fake package managers and fake fzf |
-| Contract | `cargo test --locked --test contract` | JSON action/error/cache shapes, record/index round-trips and the exit-code matrix |
+| Contract | `cargo test --locked --test contract` | JSON action/error/cache shapes, record/index round-trips, the exit-code matrix, and the workflow rules for secrets and pinned actions |
 | Fuzz regression | `cargo test --locked --test fuzz_regressions` | Deterministic random inputs against every parser (always on) |
 | Coverage | `tests/coverage.sh` | LLVM line/region coverage summary (run in parallel) |
 | Coverage-guided fuzzing | `tests/fuzz.sh` | libFuzzer targets for every untrusted input format (run in parallel) |
 | Distro E2E | `tests/podman/run.sh` | Real pacman, apt (Debian/Ubuntu) and dnf on ephemeral Podman containers, plus the in-binary terminal launcher for every supported terminal (run in parallel) |
 | Visual UX | `tests/visual/run.sh` | Drives the real picker on Arch, Debian sid, Ubuntu 26.10 and Fedora; captures layout, preview, colors, search, confirmation and cancellation (run in parallel) |
-| Packaging | `tests/packaging.sh` | Builds and installs the native Arch, AUR `fzpm-git`, Debian/Ubuntu and Fedora packages in containers, and builds and runs the Flatpak in its sandbox |
+| Packaging | `tests/packaging.sh` | Builds and installs the native Arch, AUR `fzpm-git`, Debian/Ubuntu and Fedora packages in containers, and installs the crate package with cargo |
 
 ## Run everything locally
 
@@ -142,23 +142,18 @@ each Arch recipe's committed `.SRCINFO` matches `makepkg --printsrcinfo`. The
 Arch build runs `makepkg` as an unprivileged builder; the AUR target builds the
 `fzpm-git` recipe from a temporary local Git repository; Debian and Fedora
 build with `dpkg-buildpackage` and `rpmbuild`, with the Fedora source RPM
-carrying vendored crates for offline Copr builds. The Flatpak target uses
-`flatpak-builder`, runs the sandboxed binary and the bundled fzf, exercises the
-host wrappers, and checks the wrappers, licenses and metadata. Because the
-Flatpak only drives the host Flatpak installation, it is not installed and is
-not asked to plan a host-manager action. Package recipes run their own test
-phase by default; this layer disables it with `--nocheck`/`nocheck` because the
-unit and end-to-end layers already exercise the same tests.
+carrying vendored crates for offline Copr builds. The `crates` target packages
+the crate with `cargo package`, checks that it contains the sources, manifests,
+README and license and none of the test, fuzzing, packaging or workflow
+directories, and installs the packaged sources with `cargo install`. Package
+recipes run their own test phase by default; this layer disables it with
+`--nocheck`/`nocheck` because the unit and end-to-end layers already exercise
+the same tests.
 
-The matrix is `arch aur debian fedora flatpak` by default. The `debian` target
+The matrix is `arch aur crates debian fedora` by default. The `debian` target
 uses Debian sid; the Launchpad PPA job builds the same `debian/` packaging
 against the configured Ubuntu series (26.10+). Select a subset with
-`FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`. The
-Flatpak SDK is cached under `target/packaging-cache/` so repeated runs do not
-download it again. Set `FZPM_PACKAGING_FLATPAK=0` to skip the Flatpak target
-when no Flathub access is available. The Flatpak target runs
-`flatpak-builder` in a disposable privileged container because building a
-Flatpak needs a nested sandbox.
+`FZPM_PACKAGING_TARGETS`, and cap concurrency with `FZPM_PACKAGING_JOBS`.
 
 `.github/workflows/packaging.yml` runs this layer for changes under
 `packaging/`, `debian/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
