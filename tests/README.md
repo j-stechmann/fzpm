@@ -137,9 +137,10 @@ launchers, the icon, the README and the license are present (in the package or
 the installed tree; the Arch and Debian container images exclude
 `/usr/share/doc`), that each package declares its runtime dependencies
 (including `fzf >= 0.71` and the hicolor icon theme), that the distro's fzf
-meets that minimum, and that
-each Arch recipe's committed `.SRCINFO` matches `makepkg --printsrcinfo`. The
-Arch build runs `makepkg` as an unprivileged builder; the AUR target builds the
+meets that minimum, that each Arch recipe's committed `.SRCINFO` matches
+`makepkg --printsrcinfo`, and that a checksum recorded in the stable recipe
+matches the published release archive. The Arch build runs `makepkg` as an
+unprivileged builder; the AUR target builds the
 `fzpm-git` recipe from a temporary local Git repository; Debian and Fedora
 build with `dpkg-buildpackage` and `rpmbuild`, with the Fedora source RPM
 carrying vendored crates for offline Copr builds. The `crates` target packages

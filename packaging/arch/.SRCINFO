@@ -22,6 +22,6 @@ pkgbase = fzpm
 	options = !debug
 	options = docs
 	source = fzpm-0.6.1.tar.gz::https://github.com/j-stechmann/fzpm/archive/refs/tags/v0.6.1.tar.gz
-	sha256sums = SKIP
+	sha256sums = 2823db1bca93e260167c80243491fac215fe27b8040435992e45446560f26dd1
 
 pkgname = fzpm

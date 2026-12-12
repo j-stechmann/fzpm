@@ -170,7 +170,7 @@ case "$target" in
 arch | aur)
     say "-- installing Arch build dependencies"
     pacman -Syu --noconfirm --needed \
-        base-devel rust git fzf hicolor-icon-theme >/dev/null
+        base-devel rust curl git fzf hicolor-icon-theme >/dev/null
     check_rust
     check_fzf
 
@@ -195,6 +195,27 @@ arch | aur)
         pkgdir="$tree/packaging/arch"
         package_pattern="fzpm-$version-*.pkg.tar.*"
         srcdest="$work"
+
+        # A recorded checksum must belong to the archive that the recipe
+        # names. The version bump puts the SKIP placeholder back, so a
+        # download only happens once the release archive exists.
+        recorded="$(sed -n "s/^sha256sums=('\([^']*\)')$/\1/p" \
+            "$pkgdir/PKGBUILD" | head -n 1)"
+        [ -n "$recorded" ] ||
+            fail "could not read the source checksum from the PKGBUILD"
+        if [ "$recorded" != "SKIP" ]; then
+            project_url="$(sed -n "s/^url='\([^']*\)'$/\1/p" "$pkgdir/PKGBUILD" \
+                | head -n 1)"
+            [ -n "$project_url" ] ||
+                fail "could not read the project address from the PKGBUILD"
+            archive="$project_url/archive/refs/tags/v$version.tar.gz"
+            curl --retry 3 -fsSL -o "$work/release-source.tar.gz" "$archive" ||
+                fail "could not download the release archive $archive"
+            actual="$(sha256sum "$work/release-source.tar.gz" | awk '{print $1}')"
+            [ "$actual" = "$recorded" ] ||
+                fail "the recorded source checksum does not match $archive"
+            pass "the recorded source checksum matches the release archive"
+        fi
     fi
     chown -R builder:builder "$work"
 
