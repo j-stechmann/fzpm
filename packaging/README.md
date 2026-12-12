@@ -59,17 +59,20 @@ after a release, or let the optional AUR publish job do it.
 `packaging/aur/fzpm-git/` contains the `fzpm-git` AUR package and its generated
 `.SRCINFO`.
 
-The repository PKGBUILD keeps `sha256sums=('SKIP')` as a placeholder because
-the release archive may not be public when the packaging merge lands. Once the
-`v<version>` tag is reachable, run `packaging/update-checksums.sh`; it runs
+The repository PKGBUILD carries the SHA-256 checksum of the release archive.
+The checksum can only be recorded once the `v<version>` tag is public, so a
+version bump puts the `sha256sums=('SKIP')` placeholder back and
+`packaging/update-checksums.sh` replaces it after the tag exists; it runs
 `updpkgsums` (from `pacman-contrib`) and regenerates `.SRCINFO`. The AUR publish
 job computes the checksum itself before pushing the stable package. The
 packaging test builds the stable package from a local tree and passes
-`--skipinteg`, so it does not depend on the archive URL; it also builds the
-`fzpm-git` recipe from a temporary local Git repository so the VCS package is
-exercised without touching the public repository. Before building either
-recipe it compares the committed `.SRCINFO` with `makepkg --printsrcinfo`, so
-the generated metadata cannot drift from the `PKGBUILD`.
+`--skipinteg`, so the build does not depend on the archive URL. When a checksum
+is recorded, the test downloads the release archive and checks that the
+recorded checksum matches it. The test also builds the `fzpm-git` recipe from a
+temporary local Git repository so the VCS package is exercised without touching
+the public repository. Before building either recipe it compares the committed
+`.SRCINFO` with `makepkg --printsrcinfo`, so the generated metadata cannot
+drift from the `PKGBUILD`.
 
 ### Debian / Ubuntu
 
@@ -230,7 +233,8 @@ in `tests/README.md` in the same change.
 ## Release checklist
 
 1. Bump the version in `Cargo.toml` and `Cargo.lock`; update `pkgver` in
-   `packaging/arch/PKGBUILD` and `packaging/aur/fzpm-git/PKGBUILD`, then
+   `packaging/arch/PKGBUILD` and `packaging/aur/fzpm-git/PKGBUILD`, put the
+   `sha256sums=('SKIP')` placeholder back in `packaging/arch/PKGBUILD`, then
    regenerate both `.SRCINFO` files with `makepkg --printsrcinfo`. Bump
    `Version` in `packaging/fedora/fzpm.spec` and add a matching `%changelog`
    entry; add a `debian/changelog` entry.
@@ -240,15 +244,16 @@ in `tests/README.md` in the same change.
    tag there, and publish the GitHub Release from that tag as described in
    `CONTRIBUTING.md`. The packaging workflow builds the release and attaches
    the package artifacts.
-4. Once the tag is reachable, optionally run
-   `packaging/update-checksums.sh` to refresh the committed Arch checksum and
-   both `.SRCINFO` files (`packaging/arch/.SRCINFO` and
-   `packaging/aur/fzpm-git/.SRCINFO`). The stable recipe may keep
-   `sha256sums=('SKIP')` in the main repository; the AUR publish job computes
-   and writes the archive checksum before pushing the stable package when it is
-   configured. The `fzpm-git` `pkgver()` derives the built version from
-   `Cargo.toml` and the git history; its `pkgver` variable and `.SRCINFO`
-   still carry the release version so `check-versions.sh` keeps them in step.
+4. Once the tag is reachable, run `packaging/update-checksums.sh` to record
+   the checksum of the release archive in `packaging/arch/PKGBUILD`, and
+   merge that change into `develop`. The script also regenerates both
+   `.SRCINFO` files: `packaging/arch/.SRCINFO` carries the checksum, and
+   `packaging/aur/fzpm-git/.SRCINFO` keeps `SKIP` because it is a VCS recipe.
+   The AUR publish job computes and writes the archive checksum before pushing
+   the stable package when it is configured. The `fzpm-git` `pkgver()` derives
+   the built version from `Cargo.toml` and the git history; its `pkgver`
+   variable and `.SRCINFO` still carry the release version so
+   `check-versions.sh` keeps them in step.
 5. Optional: configure the publishing secrets below. Without them the
    crates.io, AUR, Copr and PPA publish steps skip and the release still
    succeeds; publish the crate by hand as described above so that

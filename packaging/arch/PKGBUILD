@@ -24,10 +24,10 @@ optdepends=(
     'xdg-terminal-exec>=0.13: use the desktop default terminal for launchers'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Run packaging/update-checksums.sh before publishing a release. The
-# placeholder lets the packaging test build from a local tarball while the
-# upstream archive is unreachable.
-sha256sums=('SKIP')
+# packaging/update-checksums.sh records the checksum of the release archive
+# once the tag is public. A version bump puts the SKIP placeholder back,
+# because the archive of the new version does not exist before its tag.
+sha256sums=('2823db1bca93e260167c80243491fac215fe27b8040435992e45446560f26dd1')
 
 build() {
     cd "$pkgname-$pkgver"
