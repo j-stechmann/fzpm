@@ -5,8 +5,8 @@
 # packages.
 #
 # The repository is mounted read-only into a native container; the container
-# copies it, builds the package, installs native packages and checks the
-# installed binary and assets. Nothing is installed on the host.
+# copies it, builds the package, installs it and checks the installed binary
+# and, for the native packages, their assets. Nothing is installed on the host.
 #
 # Usage:
 #   tests/packaging.sh

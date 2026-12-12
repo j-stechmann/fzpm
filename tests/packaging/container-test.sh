@@ -247,8 +247,8 @@ crates)
         esac
     done
     pass "the crate carries the sources, manifests, README and license"
-    # `cargo install` builds only the binary, so the test, fuzzing, packaging
-    # and workflow files stay out of the package that users download.
+    # `cargo install` builds only the binary, so the directories that only the
+    # repository needs stay out of the package that users download.
     for directory in .github assets debian docs fuzz packaging scripts tests; do
         case "$contents" in
         *"fzpm-$version/$directory/"*)
@@ -256,7 +256,7 @@ crates)
             ;;
         esac
     done
-    pass "the crate leaves the test, fuzzing, packaging and workflow files out"
+    pass "the crate leaves the repository-only directories out"
 
     say "-- cargo install from the packaged sources"
     CARGO_HOME="$work/cache/cargo" cargo install --locked --root /usr \

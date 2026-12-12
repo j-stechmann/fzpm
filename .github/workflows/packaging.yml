@@ -161,6 +161,7 @@ jobs:
 
       # The crate is published from the checked-out release tag.
       - uses: ./.github/actions/rust-setup
+        if: env.CARGO_REGISTRY_TOKEN != ''
 
       - name: Publish the crate
         if: env.CARGO_REGISTRY_TOKEN != ''

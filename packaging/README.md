@@ -113,8 +113,9 @@ launchers and the icon are not installed. `cargo install --locked --path .`
 builds the same binary from a checkout.
 
 `Cargo.toml` lists the directories that stay out of the crate package. The
-package carries `src/`, the manifests, the README and the license; the release
-archive and the native packages use the full tree.
+package carries `src/`, the manifests, the license and the top-level
+documentation files such as the README; the release archive and the native
+packages use the full tree.
 
 The crate is a documented exception to the backend/packaging rule. fzpm has
 no cargo backend because cargo keeps no local database of available packages

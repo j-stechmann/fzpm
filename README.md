@@ -152,7 +152,7 @@ Build one package directly:
 dpkg-buildpackage -b -us -uc                       # Debian/Ubuntu
 spectool -g -R packaging/fedora/fzpm.spec && \
     rpmbuild -ba packaging/fedora/fzpm.spec        # Fedora (needs rpmdevtools)
-cargo install --locked --path .                      # crate package
+cargo install --locked --path .                    # crate package
 ```
 
 `packaging/README.md` has the per-manager details and the release checklist.
