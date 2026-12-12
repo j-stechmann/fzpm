@@ -9,12 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::{AppError, Result};
 
 pub fn parse_mode_name(value: &str) -> Option<crate::cache::Mode> {
-    match value {
-        "available" => Some(crate::cache::Mode::Available),
-        "installed" => Some(crate::cache::Mode::Installed),
-        "updates" => Some(crate::cache::Mode::Updates),
-        _ => None,
-    }
+    crate::cache::Mode::from_name(value)
 }
 
 /// Render a count with the correct noun form, e.g. `1 package`, `2 packages`.

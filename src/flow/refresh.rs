@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use crate::backend::RefreshRequest;
+use crate::backend::{RefreshRequest, RefreshResult};
 use crate::cache::{self, Mode};
 use crate::error::{AppError, Result};
 use crate::model::BackendId;
@@ -30,11 +30,7 @@ pub(super) struct RefreshSummary {
 ///
 /// `policy` decides whether root-requiring metadata refreshes may prompt for
 /// sudo (`Explicit`) or must be skipped with an explanation (`Automatic`).
-pub(super) fn refresh_and_cache(
-    app: &App,
-    mode: Mode,
-    policy: RefreshPolicy,
-) -> Result<RefreshSummary> {
+fn ensure_refresh_allowed(app: &App) -> Result<()> {
     if app.manager.ids().is_empty() {
         return Err(AppError::new(
             "no enabled package manager backend is available; check --backend/FZPM_BACKENDS and that the manager is installed",
@@ -45,45 +41,40 @@ pub(super) fn refresh_and_cache(
             "a cache refresh cannot run under --dry-run; remove --dry-run to rebuild the cache",
         ));
     }
+    Ok(())
+}
+
+fn acquire_refresh_lock() -> Result<cache::RootLock> {
     // Hold the root shared lock for the whole refresh so `cache clear` cannot
     // delete the version directory between the backend queries and the write.
-    let root_lock = crate::cache::RootLock::acquire(false);
-    if !root_lock.is_locked() {
-        return Err(AppError::new(
-            "could not acquire the fzpm cache lock; check permissions and retry",
-        ));
-    }
-    let _root_lock = root_lock;
-    // Reap crash-left markers before capturing the token, so this refresh is
-    // not immediately stale relative to the generation bump from reaping.
-    cache::reap_dead_action_markers();
-    // Record the generation this refresh observed. If an action that started a command
-    // bumps it while the refresh is in flight, the snapshot is stored as
-    // stale instead of hiding the change.
-    let generation = cache::generation();
-    let generation_stale = cache::generation_is_stale(mode);
-    let started = Instant::now();
-    app.out.info(format!(
-        "Building {} cache from {}…",
-        mode.name(),
-        app.manager.labels().join(", ")
-    ));
+    // A filesystem without advisory locking may continue unlocked, but any
+    // other lock failure is fatal: the refresh must not race a clear.
+    cache::RootLock::acquire_shared_checked().map_err(|err| {
+        AppError::new(format!(
+            "could not acquire the fzpm cache lock: {err}; check permissions and retry"
+        ))
+    })
+}
 
-    let requests = if app.opts.no_refresh {
+fn root_refresh_requests(app: &App, mode: Mode) -> Vec<RefreshRequest> {
+    if app.opts.no_refresh {
         Vec::new()
     } else {
         app.manager.root_refreshes(mode)
-    };
+    }
+}
+
+fn refresh_roots(app: &App, policy: RefreshPolicy, requests: &[RefreshRequest]) -> HashSet<String> {
     let mut root_refreshed = HashSet::new();
     match policy {
-        RefreshPolicy::Explicit => run_root_refreshes(app, &requests, &mut root_refreshed),
+        RefreshPolicy::Explicit => run_root_refreshes(app, requests, &mut root_refreshed),
         RefreshPolicy::Automatic => {
-            let remedy = if app.config.no_sudo {
+            let remedy = if app.config.global.no_sudo {
                 "FZPM_NO_SUDO is set; unset it or refresh that metadata as root"
             } else {
                 "run `fzpm cache refresh` to update it"
             };
-            for request in &requests {
+            for request in requests {
                 app.out.warn(format!(
                     "{} metadata was not refreshed (requires sudo); {remedy}",
                     request.backend.label()
@@ -91,12 +82,16 @@ pub(super) fn refresh_and_cache(
             }
         }
     }
+    root_refreshed
+}
 
-    let mut result = app.manager.refresh_blocking(mode);
-    annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
-    for error in &result.errors {
-        app.out.warn(crate::util::one_line(error));
-    }
+fn persist_refresh(
+    app: &App,
+    mode: Mode,
+    result: RefreshResult,
+    generation: &str,
+    generation_stale: bool,
+) -> Result<(usize, usize)> {
     let failed: HashSet<String> = result
         .stats
         .iter()
@@ -117,9 +112,9 @@ pub(super) fn refresh_and_cache(
         .filter(|pkg| fresh_backends.contains(pkg.backend.as_str()))
         .count();
     // Match the picker writer: keep rows from a failed backend unless the
-    // whole snapshot predates an action that started a command. A view that is merely
-    // incomplete because another backend was preserved is not a generation
-    // change and must not erase this backend's rows.
+    // whole snapshot predates an action that started a command. A view that is
+    // merely incomplete because another backend was preserved is not a
+    // generation change and must not erase this backend's rows.
     let keep_failed = !failed.is_empty() && !(generation_stale && mode == Mode::Updates);
     // Failed backends keep their error and unvisited backends get a preserved
     // statistic, so neither is fresh for a view that includes it. The
@@ -132,9 +127,13 @@ pub(super) fn refresh_and_cache(
         keep_failed,
         |pkg| !app.manager.allows(&pkg.backend),
         &result.stats,
-        &generation,
+        generation,
     )?
     .total;
+    Ok((fresh, total))
+}
+
+fn log_refresh_summary(app: &App, mode: Mode, fresh: usize, total: usize, started: Instant) {
     let total_ms = started.elapsed().as_millis() as u64;
     let preserved = total.saturating_sub(fresh);
     if preserved == 0 {
@@ -153,6 +152,40 @@ pub(super) fn refresh_and_cache(
             crate::util::count_label(preserved, "row", "rows")
         ));
     }
+}
+
+pub(super) fn refresh_and_cache(
+    app: &App,
+    mode: Mode,
+    policy: RefreshPolicy,
+) -> Result<RefreshSummary> {
+    ensure_refresh_allowed(app)?;
+    let _root_lock = acquire_refresh_lock()?;
+    // Reap crash-left markers before capturing the token, so this refresh is
+    // not immediately stale relative to the generation bump from reaping.
+    cache::reap_dead_action_markers();
+    // Record the generation this refresh observed: an action that bumps it
+    // while the refresh is in flight makes this snapshot stale.
+    let generation = cache::generation();
+    let generation_stale = cache::generation_is_stale(mode);
+    let started = Instant::now();
+    app.out.info(format!(
+        "Building {} cache from {}…",
+        mode.name(),
+        app.manager.labels().join(", ")
+    ));
+
+    let requests = root_refresh_requests(app, mode);
+    let root_refreshed = refresh_roots(app, policy, &requests);
+
+    let mut result = app.manager.refresh_blocking(mode);
+    annotate_stats(app, mode, &mut result.stats, &requests, &root_refreshed);
+    for error in &result.errors {
+        app.out.warn(crate::util::one_line(error));
+    }
+
+    let (fresh, total) = persist_refresh(app, mode, result, &generation, generation_stale)?;
+    log_refresh_summary(app, mode, fresh, total, started);
     Ok(RefreshSummary { fresh, total })
 }
 
@@ -193,16 +226,16 @@ pub(super) fn no_cache_error(app: &App, mode: Mode) -> AppError {
 /// was given. "Empty" is measured against the enabled backends, so a filter
 /// that leaves no visible rows still receives the explicit refresh policy.
 /// Other implicit rebuilds stay rootless.
-pub(super) fn refresh_policy_for(app: &App, mode: Mode) -> RefreshPolicy {
+pub(super) fn refresh_policy_for(app: &App, mode: Mode) -> Result<RefreshPolicy> {
     if app.opts.no_refresh {
-        return RefreshPolicy::Automatic;
+        return Ok(RefreshPolicy::Automatic);
     }
-    let empty = !cache::has_index(mode) || super::visible_index(app, mode).is_empty();
-    if mode == Mode::Updates && empty {
+    let empty = !cache::has_index(mode) || super::visible_index(app, mode)?.is_empty();
+    Ok(if mode == Mode::Updates && empty {
         RefreshPolicy::Explicit
     } else {
         RefreshPolicy::Automatic
-    }
+    })
 }
 
 /// Record how fresh each backend's data is after the refresh.
@@ -214,60 +247,56 @@ fn annotate_stats(
     root_refreshed: &HashSet<String>,
 ) {
     for stat in stats {
-        let id = BackendId::parse(&stat.backend);
-        if let Some(id) = &id
-            && let Some(note) = app.manager.metadata_note(id, mode)
-        {
-            stat.note = Some(note);
-        }
-        let root_fresh = root_refreshed.contains(&stat.backend);
-        if root_fresh {
-            stat.note = Some(refresh_note(&stat.backend));
-        }
-        if !root_fresh
-            && id
-                .as_ref()
-                .is_some_and(|id| app.manager.metadata_failed(id, mode))
-        {
-            stat.metadata_stale = true;
-            if stat.note.is_none() {
-                stat.note = Some("metadata not refreshed (failed)".to_string());
-            }
-        }
-        if requests
-            .iter()
-            .any(|request| request.backend.as_str() == stat.backend)
-            && !root_fresh
-        {
-            stat.metadata_stale = true;
-            let note = "metadata not refreshed (needs sudo or failed)";
-            stat.note = Some(match stat.note.take() {
-                Some(existing) => format!("{existing}; {note}"),
-                None => note.to_string(),
-            });
-        }
-        if stat.error.is_some() {
-            stat.note = None;
-        }
+        let Some(id) = BackendId::parse(&stat.backend) else {
+            annotate_unknown_stat(stat, requests, root_refreshed);
+            continue;
+        };
+        let built = crate::stat::build_stat(crate::stat::StatInput {
+            backend: id.clone(),
+            count: stat.count,
+            duration_ms: stat.duration_ms,
+            error: stat.error.clone(),
+            note: app.manager.metadata_note(&id, mode),
+            metadata_failed: app.manager.metadata_failed(&id, mode),
+            needs_root_refresh: requests
+                .iter()
+                .any(|request| request.backend.as_str() == stat.backend),
+            root_refreshed: root_refreshed.contains(&stat.backend),
+        });
+        stat.note = built.note;
+        stat.metadata_stale = built.metadata_stale;
     }
 }
 
-fn refresh_note(backend: &str) -> String {
-    match backend {
-        "pacman" => "fresh via pacman -Sy (sudo)",
-        "apt" => "fresh via apt-get update (sudo)",
-        "dnf" => "fresh via dnf makecache --refresh (sudo)",
-        _ => "fresh via a privileged metadata refresh",
+/// Apply the refresh notes to a statistic whose backend name is not a built-in
+/// id. It cannot carry backend metadata, but it may still belong to a requested
+/// privileged refresh or be a failed listing.
+fn annotate_unknown_stat(
+    stat: &mut crate::model::BackendStat,
+    requests: &[RefreshRequest],
+    root_refreshed: &HashSet<String>,
+) {
+    let root_fresh = root_refreshed.contains(&stat.backend);
+    if root_fresh {
+        stat.note = Some(crate::stat::refresh_note_for(&stat.backend));
     }
-    .to_string()
+    if !root_fresh
+        && requests
+            .iter()
+            .any(|request| request.backend.as_str() == stat.backend)
+    {
+        stat.metadata_stale = true;
+        let suffix = "metadata not refreshed (needs sudo or failed)";
+        stat.note = Some(match stat.note.take() {
+            Some(existing) => format!("{existing}; {suffix}"),
+            None => suffix.to_string(),
+        });
+    }
 }
 
 /// Explain why an explicit refresh is about to ask for sudo, authenticate
 /// once, and then run the privileged metadata refreshes.
-fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut HashSet<String>) {
-    if requests.is_empty() {
-        return;
-    }
+fn announce_root_refresh(app: &App, requests: &[RefreshRequest]) {
     let labels: Vec<&str> = requests
         .iter()
         .map(|request| request.backend.label())
@@ -276,7 +305,11 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
         "Refreshing {} metadata requires administrator privileges. Without sudo, fzpm can only use the metadata your system last refreshed, which may be out of date.",
         labels.join(", ")
     ));
+}
 
+/// Authenticate once for every root-requiring request. Returns false when the
+/// privileged refreshes must be skipped.
+fn authenticate_root_refresh(app: &App, requests: &[RefreshRequest]) -> bool {
     let needs_sudo = requests
         .iter()
         .any(|request| request.needs_root && sudo::required(&app.config));
@@ -286,14 +319,17 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
     {
         app.out
             .warn(format!("skipping the privileged metadata refresh: {err}"));
-        return;
+        return false;
     }
+    true
+}
 
-    // Resolve every request first, keeping request order. Backends that must
-    // be skipped become warnings in the same position.
+/// Resolve every request first, keeping request order. Backends that must be
+/// skipped become warnings in the same position.
+fn resolve_refresh_actions(app: &App, requests: &[RefreshRequest]) -> Vec<RefreshAction> {
     let mut actions = Vec::new();
     for request in requests {
-        if request.needs_root && !is_root() && app.config.no_sudo {
+        if request.needs_root && !is_root() && app.config.global.no_sudo {
             actions.push(RefreshAction::Skip(format!(
                 "skipping {} metadata refresh because sudo is disabled (FZPM_NO_SUDO)",
                 request.backend.label()
@@ -311,33 +347,36 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
             argv,
         }));
     }
+    actions
+}
 
-    let command_count = actions
-        .iter()
-        .filter(|action| matches!(action, RefreshAction::Run(_)))
-        .count();
-
-    // The common case is a single root-requiring backend. Keep its output
-    // live and inherited instead of buffering it.
-    if command_count <= 1 {
-        for action in actions {
-            match action {
-                RefreshAction::Skip(message) => app.out.warn(message),
-                RefreshAction::Run(command) => match execute_refresh(app, &command) {
-                    Ok(()) => {
-                        refreshed.insert(command.backend.as_str().to_string());
-                    }
-                    Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
-                },
-            }
+fn run_refresh_actions_serially(
+    app: &App,
+    actions: Vec<RefreshAction>,
+    refreshed: &mut HashSet<String>,
+) {
+    for action in actions {
+        match action {
+            RefreshAction::Skip(message) => app.out.warn(message),
+            RefreshAction::Run(command) => match execute_refresh(app, &command) {
+                Ok(()) => {
+                    refreshed.insert(command.backend.as_str().to_string());
+                }
+                Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
+            },
         }
-        return;
     }
+}
 
+fn run_refresh_actions_parallel(
+    app: &App,
+    actions: &[RefreshAction],
+    refreshed: &mut HashSet<String>,
+) {
     // Show every skipped backend and every command up front, then run the
     // commands concurrently and replay their captured output in request order.
     // Different package managers use different locks, so they do not contend.
-    for action in &actions {
+    for action in actions {
         if let RefreshAction::Skip(message) = action {
             app.out.warn(message);
         }
@@ -375,6 +414,28 @@ fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut Ha
             }
             Err(err) => app.out.warn(format!("{}: {err}", command.backend.label())),
         }
+    }
+}
+
+fn run_root_refreshes(app: &App, requests: &[RefreshRequest], refreshed: &mut HashSet<String>) {
+    if requests.is_empty() {
+        return;
+    }
+    announce_root_refresh(app, requests);
+    if !authenticate_root_refresh(app, requests) {
+        return;
+    }
+    let actions = resolve_refresh_actions(app, requests);
+    let command_count = actions
+        .iter()
+        .filter(|action| matches!(action, RefreshAction::Run(_)))
+        .count();
+    // The common case is a single root-requiring backend. Keep its output live
+    // and inherited instead of buffering it.
+    if command_count <= 1 {
+        run_refresh_actions_serially(app, actions, refreshed);
+    } else {
+        run_refresh_actions_parallel(app, &actions, refreshed);
     }
 }
 

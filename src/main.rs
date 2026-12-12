@@ -11,7 +11,7 @@ use fzpm::backend::Config;
 use fzpm::cache::Mode;
 use fzpm::cli::{CacheCmd, Cli, Cmd};
 use fzpm::error::{AppError, Result};
-use fzpm::flow::{App, ListKind, Options};
+use fzpm::flow::{App, Options};
 use fzpm::model::BackendId;
 use fzpm::outln;
 use fzpm::{flow, preview, terminal};
@@ -266,8 +266,8 @@ fn run(cli: Cli) -> Result<i32> {
             refresh,
             limit,
         } => {
-            let kind = list_kind(available, installed, updates)?;
-            flow::list(&app, kind, refresh, limit)
+            let mode = list_mode(available, installed, updates)?;
+            flow::list(&app, mode, refresh, limit)
         }
         Cmd::Search {
             query,
@@ -276,8 +276,8 @@ fn run(cli: Cli) -> Result<i32> {
             refresh,
             limit,
         } => {
-            let kind = search_kind(installed, updates)?;
-            flow::search(&app, &query, kind, refresh, limit)
+            let mode = search_mode(installed, updates)?;
+            flow::search(&app, &query, mode, refresh, limit)
         }
         Cmd::Cache { command } => match command {
             CacheCmd::Refresh { mode } => {
@@ -317,7 +317,7 @@ fn apply_backend_filter(values: &[String], config: &mut Config) -> Result<()> {
         if value.is_empty() {
             continue;
         }
-        match BackendId::parse(value).filter(|id| id.is_builtin()) {
+        match BackendId::parse(value) {
             Some(id) => ids.push(id),
             None => {
                 return Err(AppError::usage(format!(
@@ -326,29 +326,29 @@ fn apply_backend_filter(values: &[String], config: &mut Config) -> Result<()> {
             }
         }
     }
-    config.enabled = Some(ids);
+    config.global.enabled = Some(ids);
     Ok(())
 }
 
-fn list_kind(available: bool, installed: bool, updates: bool) -> Result<ListKind> {
+fn list_mode(available: bool, installed: bool, updates: bool) -> Result<Mode> {
     match (available, installed, updates) {
         (_, true, true) | (true, true, _) | (true, _, true) => Err(AppError::usage(
             "choose only one of --available, --installed or --updates",
         )),
-        (_, _, true) => Ok(ListKind::Updates),
-        (_, true, _) => Ok(ListKind::Installed),
-        _ => Ok(ListKind::Available),
+        (_, _, true) => Ok(Mode::Updates),
+        (_, true, _) => Ok(Mode::Installed),
+        _ => Ok(Mode::Available),
     }
 }
 
-fn search_kind(installed: bool, updates: bool) -> Result<ListKind> {
+fn search_mode(installed: bool, updates: bool) -> Result<Mode> {
     match (installed, updates) {
         (true, true) => Err(AppError::usage(
             "choose only one of --installed or --updates",
         )),
-        (_, true) => Ok(ListKind::Updates),
-        (true, _) => Ok(ListKind::Installed),
-        _ => Ok(ListKind::Available),
+        (_, true) => Ok(Mode::Updates),
+        (true, _) => Ok(Mode::Installed),
+        _ => Ok(Mode::Available),
     }
 }
 
@@ -361,14 +361,14 @@ fn cache_modes(values: &[String]) -> Result<Vec<Mode>> {
         }
         match value {
             "all" => modes.extend(Mode::all()),
-            "available" | "install" => modes.push(Mode::Available),
-            "installed" | "remove" => modes.push(Mode::Installed),
-            "updates" | "update" => modes.push(Mode::Updates),
-            other => {
-                return Err(AppError::usage(format!(
-                    "unknown cache mode '{other}' (expected available, installed, updates or all)"
-                )));
-            }
+            other => match Mode::from_cli_alias(other) {
+                Some(mode) => modes.push(mode),
+                None => {
+                    return Err(AppError::usage(format!(
+                        "unknown cache mode '{other}' (expected available, installed, updates or all)"
+                    )));
+                }
+            },
         }
     }
     if modes.is_empty() {

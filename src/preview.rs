@@ -2,7 +2,7 @@
 
 use std::process::Output;
 
-use crate::backend::{Action, Config, Manager, Plan};
+use crate::backend::{Action, Config, Manager, Plan, Preview};
 use crate::cache;
 use crate::model::{BackendId, Package};
 use crate::sudo;
@@ -25,10 +25,14 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     }
     let mode = std::env::var("FZPM_PICKER_MODE")
         .ok()
-        .and_then(|value| crate::util::parse_mode_name(&value));
-    let pkg = mode
-        .and_then(|mode| cache::lookup_in_mode(mode, key))
-        .or_else(|| cache::lookup(key));
+        .and_then(|value| crate::cache::Mode::from_name(&value));
+    let mut pkg = None;
+    if let Some(mode) = mode {
+        pkg = cache::lookup_in_mode(mode, key).map_err(|err| err.message)?;
+    }
+    if pkg.is_none() {
+        pkg = cache::lookup(key).map_err(|err| err.message)?;
+    }
     let Some(pkg) = pkg else {
         crate::outln!("Package details are not available yet.");
         crate::outln!("Key: {key}");
@@ -36,9 +40,8 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     };
     // This command is also a direct diagnostic path. The picker never offers
     // keys from unavailable backends, so only an explicit filter hides a
-    // built-in backend here; a missing helper can still print its own
-    // explanation. Custom records have no backend filter or manager stanza.
-    if pkg.backend.is_builtin() && !cfg.allows(&pkg.backend) {
+    // backend here; a missing helper can still print its own explanation.
+    if !cfg.allows(&pkg.backend) {
         crate::outln!(
             "Package details are hidden because the {} backend is not enabled for this invocation.",
             pkg.backend.label()
@@ -49,90 +52,18 @@ pub fn render(cfg: &Config, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Ask the manager for this package's own info stanza and print it as-is.
+/// Ask the owning backend for this package's info card.
 ///
 /// Like omarchy, install/update previews use the sync stanza (`-Sii`) while
 /// the remove picker shows what is installed (`-Qi`).
 fn show_stanza(cfg: &Config, pkg: &Package, installed: bool) {
-    if pkg.backend == BackendId::Flatpak
-        && (installed || matches!(pkg.status, crate::model::Status::Upgrade { .. }))
-    {
-        print_installed_flatpak(pkg);
-        return;
-    }
-    let scratch = if pkg.backend == BackendId::Pacman && !installed {
-        crate::backend::pacman::fresh_sync_db(&cfg.checkupdates_cmd)
-    } else {
-        None
-    };
-    let name = pkg.name.clone();
-    let (program, args) = match pkg.backend {
-        BackendId::Pacman => {
-            let mut args = vec![if installed { "-Qi" } else { "-Sii" }.to_string()];
-            if let Some(dbpath) = &scratch {
-                args.push("--dbpath".into());
-                args.push(dbpath.path().display().to_string());
-            }
-            args.push(name);
-            (cfg.pacman_cmd.clone(), args)
-        }
-        BackendId::Aur => match &cfg.aur_helper {
-            Some(helper) => (
-                helper.clone(),
-                vec![if installed { "-Qi" } else { "-Siia" }.to_string(), name],
-            ),
-            None => {
-                crate::outln!("No AUR helper is available.");
-                crate::outln!("AUR URL : https://aur.archlinux.org/packages/{name}");
-                return;
-            }
+    match crate::backend::preview_for(cfg, pkg, installed) {
+        Preview::Text(text) => crate::util::safe_print(&text),
+        Preview::Command(spec) => match run_capture(&spec.program, &spec.args) {
+            Ok(output) => print_output(&spec.program, &spec.args, &output),
+            Err(err) => crate::outln!("{err}"),
         },
-        BackendId::Flatpak => (cfg.flatpak_cmd.clone(), vec!["search".to_string(), name]),
-        BackendId::Apt => (cfg.apt_list.clone(), vec!["show".to_string(), name]),
-        BackendId::Dnf => (cfg.dnf_cmd.clone(), vec!["info".to_string(), name]),
-        BackendId::Custom(_) => {
-            crate::outln!("No preview is available for {}.", pkg.name);
-            return;
-        }
-    };
-    match run_capture(&program, &args) {
-        Ok(output) => print_output(&program, &args, &output),
-        Err(err) => crate::outln!("{err}"),
-    }
-}
-
-fn print_installed_flatpak(pkg: &Package) {
-    let branch = pkg
-        .extra
-        .iter()
-        .find(|(key, _)| key == "Branch")
-        .map(|(_, value)| value.as_str())
-        .unwrap_or("");
-    let installation = if pkg.scope.is_empty() {
-        "system"
-    } else {
-        &pkg.scope
-    };
-    if let Some((name, _)) = pkg.description.split_once(" · ")
-        && !name.is_empty()
-        && name != pkg.name
-    {
-        crate::outln!("Name            : {name}");
-    }
-    crate::outln!("Application ID  : {}", pkg.name);
-    if matches!(pkg.status, crate::model::Status::Upgrade { .. }) {
-        if let Some(installed) = &pkg.installed_version {
-            crate::outln!("Installed Version : {installed}");
-        }
-        crate::outln!("Available Version : {}", pkg.version);
-    } else {
-        crate::outln!("Version         : {}", pkg.version);
-    }
-    crate::outln!("Origin          : {}", pkg.repo);
-    crate::outln!("Installation    : {installation}");
-    if !branch.is_empty() {
-        crate::outln!("Branch          : {branch}");
-        crate::outln!("Ref             : {}/{}/{}", pkg.name, pkg.arch, branch);
+        Preview::None => crate::outln!("No preview is available for {}.", pkg.name),
     }
 }
 
@@ -177,7 +108,13 @@ fn all_card_text(manager: &Manager) -> String {
         "Covers each enabled and available backend's full upgrade."
     );
     let _ = writeln!(text);
-    let packages = cache::cached_updates();
+    let packages = match cache::cached_updates() {
+        Ok(packages) => packages,
+        Err(err) => {
+            let _ = writeln!(text, "Could not read the update cache: {err}");
+            return text;
+        }
+    };
     let plans = match manager.plans(Action::Update, &packages, true, false) {
         Ok(plans) => plans,
         Err(err) => {

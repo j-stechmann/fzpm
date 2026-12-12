@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::pacman;
-use super::{Action, Backend, Config, Plan};
+use super::{Action, AurConfig, Backend, BackendError, CommandSpec, Plan, Preview};
 use crate::cache::Mode;
 use crate::model::{BackendId, Package, Status};
-use crate::util::{count_label, run_capture_env};
+use crate::util::run_capture_env;
 
 pub struct Aur {
-    cfg: Config,
+    cfg: AurConfig,
     helper: String,
     /// A compatibility fallback that listed from the helper's local name
     /// cache because its live listing failed. It is cleared by a later live
@@ -24,7 +24,7 @@ struct FallbackListing {
 }
 
 impl Aur {
-    pub fn new(cfg: Config) -> Self {
+    pub fn new(cfg: AurConfig) -> Self {
         let helper = cfg.aur_helper.clone().unwrap_or_else(|| "paru".to_string());
         Self {
             cfg,
@@ -43,7 +43,10 @@ impl Aur {
         pacman::installed_versions(&self.cfg.pacman_db)
     }
 
-    fn list_available(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_available(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         let installed = self.installed();
         let (output, names_only) = match super::run_text(&self.helper, &["-Sl", "aur"]) {
             Ok(output) => {
@@ -85,11 +88,14 @@ impl Aur {
     // AUR helper builds normal pacman packages), so they are listed by the
     // pacman backend. Listing them again here would make the remove picker try
     // to remove the same package twice.
-    fn list_installed(&self, _sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_installed(
+        &self,
+        _sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, String> {
         Ok(0)
     }
 
-    fn list_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
+    fn collect_updates(&self, sink: &mut dyn FnMut(Package)) -> std::result::Result<usize, String> {
         let installed = self.installed();
         let owned: Vec<String> = vec!["-Qua".to_string()];
         let raw = run_capture_env(
@@ -211,6 +217,103 @@ pub fn parse_updates_output(output: &str, installed: &HashMap<String, String>) -
     packages
 }
 
+impl Aur {
+    fn collect_plans(
+        &self,
+        action: Action,
+        packages: &[Package],
+        all: bool,
+        remove_deps: bool,
+    ) -> std::result::Result<Vec<Plan>, String> {
+        let names = super::unique_names(packages);
+        let helper = self.helper.clone();
+        let helper_name = self.cfg.aur_helper_name().unwrap_or_else(|| helper.clone());
+
+        // Only force the AUR source when every selected package is a known AUR
+        // entry; unresolved pass-through names must be allowed to resolve to a
+        // repository package first.
+        let all_known_aur = !names.is_empty() && packages.iter().all(|p| p.repo == "aur");
+
+        let (label, argv) = match action {
+            Action::Install => {
+                let Some(selected) = super::require_names(&names) else {
+                    return Ok(Vec::new());
+                };
+                let label = format!(
+                    "{} from the AUR",
+                    super::plan_label(
+                        &helper_name,
+                        "install",
+                        selected.len(),
+                        "package",
+                        "packages"
+                    )
+                );
+                let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
+                if all_known_aur {
+                    argv.push("--aur".into());
+                }
+                argv.extend(["--needed".into(), "--noconfirm".into(), "--".into()]);
+                argv.extend(selected.iter().cloned());
+                (label, argv)
+            }
+            Action::Update if all => (
+                format!("{} — full system upgrade (repos + AUR)", helper_name),
+                vec![
+                    helper,
+                    "-Syu".into(),
+                    "--sudoloop".into(),
+                    "--noconfirm".into(),
+                ],
+            ),
+            Action::Update => {
+                let Some(selected) = super::require_names(&names) else {
+                    return Ok(Vec::new());
+                };
+                let label = super::plan_label(
+                    &helper_name,
+                    "update",
+                    selected.len(),
+                    "AUR package",
+                    "AUR packages",
+                );
+                let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
+                if all_known_aur {
+                    argv.push("--aur".into());
+                }
+                argv.extend(["--noconfirm".into(), "--".into()]);
+                argv.extend(selected.iter().cloned());
+                (label, argv)
+            }
+            Action::Remove => {
+                let Some(selected) = super::require_names(&names) else {
+                    return Ok(Vec::new());
+                };
+                let label = super::plan_label(
+                    &helper_name,
+                    "remove",
+                    selected.len(),
+                    "package",
+                    "packages",
+                );
+                let mut argv = vec![
+                    helper,
+                    if remove_deps { "-Rs" } else { "-R" }.into(),
+                    "--sudoloop".into(),
+                    "--noconfirm".into(),
+                    "--".into(),
+                ];
+                argv.extend(selected.iter().cloned());
+                (label, argv)
+            }
+        };
+
+        // AUR helpers run as the user but invoke sudo for the install phase.
+        let plan = Plan::new(BackendId::Aur, label, argv).requiring_auth();
+        Ok(vec![plan])
+    }
+}
+
 impl Backend for Aur {
     fn id(&self) -> BackendId {
         BackendId::Aur
@@ -220,15 +323,40 @@ impl Backend for Aur {
         crate::util::command_exists(&self.helper)
     }
 
-    fn list(
+    fn list_available(
         &self,
-        mode: Mode,
         sink: &mut dyn FnMut(Package),
-    ) -> std::result::Result<usize, String> {
-        match mode {
-            Mode::Available => self.list_available(sink),
-            Mode::Installed => self.list_installed(sink),
-            Mode::Updates => self.list_updates(sink),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_available(sink).map_err(BackendError::from)
+    }
+
+    fn list_installed(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_installed(sink).map_err(BackendError::from)
+    }
+
+    fn list_updates(
+        &self,
+        sink: &mut dyn FnMut(Package),
+    ) -> std::result::Result<usize, BackendError> {
+        self.collect_updates(sink).map_err(BackendError::from)
+    }
+
+    fn preview(&self, package: &Package, installed: bool) -> Preview {
+        match &self.cfg.aur_helper {
+            Some(helper) => Preview::Command(CommandSpec::new(
+                helper.clone(),
+                vec![
+                    if installed { "-Qi" } else { "-Siia" }.to_string(),
+                    package.name.clone(),
+                ],
+            )),
+            None => Preview::Text(format!(
+                "No AUR helper is available.\nAUR URL : https://aur.archlinux.org/packages/{}\n",
+                package.name
+            )),
         }
     }
 
@@ -251,83 +379,8 @@ impl Backend for Aur {
         packages: &[Package],
         all: bool,
         remove_deps: bool,
-    ) -> std::result::Result<Vec<Plan>, String> {
-        let names = super::unique_names(packages);
-        let helper = self.helper.clone();
-        let helper_name = self.cfg.aur_helper_name().unwrap_or_else(|| helper.clone());
-
-        // Only force the AUR source when every selected package is a known AUR
-        // entry; unresolved pass-through names must be allowed to resolve to a
-        // repository package first.
-        let all_known_aur = !names.is_empty() && packages.iter().all(|p| p.repo == "aur");
-
-        let (label, argv) = match action {
-            Action::Install => {
-                if names.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let label = format!(
-                    "{} — install {} from the AUR",
-                    helper_name,
-                    count_label(names.len(), "package", "packages")
-                );
-                let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
-                if all_known_aur {
-                    argv.push("--aur".into());
-                }
-                argv.extend(["--needed".into(), "--noconfirm".into(), "--".into()]);
-                argv.extend(names);
-                (label, argv)
-            }
-            Action::Update if all => (
-                format!("{} — full system upgrade (repos + AUR)", helper_name),
-                vec![
-                    helper,
-                    "-Syu".into(),
-                    "--sudoloop".into(),
-                    "--noconfirm".into(),
-                ],
-            ),
-            Action::Update => {
-                if names.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let label = format!(
-                    "{} — update {}",
-                    helper_name,
-                    count_label(names.len(), "AUR package", "AUR packages")
-                );
-                let mut argv = vec![helper, "-S".into(), "--refresh".into(), "--sudoloop".into()];
-                if all_known_aur {
-                    argv.push("--aur".into());
-                }
-                argv.extend(["--noconfirm".into(), "--".into()]);
-                argv.extend(names);
-                (label, argv)
-            }
-            Action::Remove => {
-                if names.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let label = format!(
-                    "{} — remove {}",
-                    helper_name,
-                    count_label(names.len(), "package", "packages")
-                );
-                let mut argv = vec![
-                    helper,
-                    if remove_deps { "-Rs" } else { "-R" }.into(),
-                    "--sudoloop".into(),
-                    "--noconfirm".into(),
-                    "--".into(),
-                ];
-                argv.extend(names);
-                (label, argv)
-            }
-        };
-
-        // AUR helpers run as the user but invoke sudo for the install phase.
-        let plan = Plan::new(BackendId::Aur, label, argv).requiring_auth();
-        Ok(vec![plan])
+    ) -> std::result::Result<Vec<Plan>, BackendError> {
+        self.collect_plans(action, packages, all, remove_deps)
+            .map_err(BackendError::from)
     }
 }
