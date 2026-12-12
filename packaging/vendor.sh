@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Create a vendored copy of the source tree for offline packaging (Debian,
-# Fedora and archive builds). Flatpak uses cargo-sources.json instead.
+# Fedora and archive builds).
 #
 # The archive contains a top-level fzpm-<version> directory, matching the
 # layout both dpkg-source and rpmbuild expect.

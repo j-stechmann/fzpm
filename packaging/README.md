@@ -3,7 +3,9 @@
 fzpm is packaged for the package managers it drives. The two sides are
 reviewed together: a backend without a package leaves users of that manager
 unable to install fzpm, and a package without a backend ships a frontend that
-cannot drive the manager it was installed with.
+cannot drive the manager it was installed with. The flatpak backend and the
+crate package are the documented exceptions; they are explained under
+"Adding a backend or a package" below.
 
 | Manager | Ecosystem | Packaging | Baseline |
 | --- | --- | --- | --- |
@@ -11,7 +13,6 @@ cannot drive the manager it was installed with.
 | AUR | Arch Linux | `packaging/arch/PKGBUILD` (stable), `packaging/aur/fzpm-git/PKGBUILD` (VCS) | Rolling release; paru or yay |
 | apt | Debian, Ubuntu | `debian/` at the repository root | Debian unstable/sid, Ubuntu 26.10+ |
 | dnf | Fedora | `packaging/fedora/fzpm.spec` | Fedora 43+ |
-| flatpak | Flathub-compatible remotes | `packaging/flatpak/` | Freedesktop 25.08 + rust-stable, bundled fzf 0.75 |
 | cargo | crates.io | `Cargo.toml` (crate package) | rustc >= 1.88; fzf >= 0.71 installed separately |
 
 The release workflow builds the stable native packages from the `v<version>`
@@ -23,10 +24,9 @@ they are intentionally not listed as supported apt targets. Use Debian
 unstable/sid or Ubuntu 26.10+ (or provide a newer fzf);
 `debian/control` encodes both requirements as `rustc (>= 1.88)` and
 `fzf (>= 0.71)`. `packaging/check-versions.sh` keeps the Arch and AUR
-PKGBUILDs/`.SRCINFO`, the Fedora spec, the Debian changelog and the Flatpak
-tag/metainfo release in step with `Cargo.toml`, and checks that the Flatpak's
-bundled fzf tag matches the version it builds; the packaging test runs it, and
-the release workflow runs it with the release tag.
+PKGBUILDs/`.SRCINFO`, the Fedora spec and the Debian changelog in step with
+`Cargo.toml`; the packaging test runs it, and the release workflow runs it
+with the release tag.
 
 ## Assets installed by the native packages
 
@@ -99,63 +99,6 @@ the packaging workflow instead vendors them into the source RPM so the Copr
 job can build offline. A Fedora/EPEL submission should use the
 `rust2rpm`/vendored-crate workflow all the same.
 
-### Flatpak
-
-```sh
-flatpak-builder --user --install --force-clean \
-    --install-deps-from=flathub build-dir \
-    packaging/flatpak/io.github.j_stechmann.fzpm.yml
-```
-
-`packaging/flatpak/cargo-sources.json` is generated from `Cargo.lock` with
-`flatpak-cargo-generator` from
-[flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools) and
-committed. Regenerate it whenever the lock file changes:
-
-```sh
-python3 flatpak-cargo-generator.py Cargo.lock \
-    -o packaging/flatpak/cargo-sources.json
-```
-
-The generator writes the Cargo source-replacement file as `cargo/config`. The
-committed list uses `cargo/config.toml`, which newer Cargo prefers; rename the
-inline entry after regenerating if your generator still emits the legacy name.
-
-`packaging/flatpak/fzf-sources.json` and `modules.txt` vendor fzf's Go modules
-the same way, using `flatpak-go-mod` from the same tools repository. They are
-checked in so the module build needs no network access and does not ship a
-prebuilt fzf binary. Regenerate both when bumping fzf:
-
-```sh
-flatpak-go-mod ./fzf
-# copy the generated source list to packaging/flatpak/fzf-sources.json and
-# modules.txt next to it
-```
-
-The Flatpak is a documented exception to the backend/packaging rule. A
-sandbox cannot run the host's pacman, apt or dnf, or read their databases
-without fragile host-spawn wrappers, so the manifest sets
-`FZPM_BACKENDS=flatpak` and reaches the host's Flatpak installation through
-`flatpak-spawn --host flatpak` (or the host `sudo` for system actions). It
-also bundles fzf so the picker and its preview stay inside the sandbox. For
-full multi-manager support, use the native package; run the Flatpak from a
-terminal:
-
-```sh
-flatpak run io.github.j_stechmann.fzpm install
-flatpak run io.github.j_stechmann.fzpm update
-flatpak run io.github.j_stechmann.fzpm remove
-```
-
-The app ID is `io.github.j_stechmann.fzpm`. Flathub's code-hosting convention
-maps the underscore back to the hyphen in the `j-stechmann` GitHub account, so
-the linter computes `https://github.com/j-stechmann/fzpm`. The repository must
-be public before Flathub can verify the ID; the Flathub publish script refuses
-to run while it is private.
-
-System-scope Flatpak actions go through the host `sudo`, which the wrapper in
-the manifest invokes.
-
 ### crates.io
 
 The crate is published to crates.io as `fzpm`, so it can be installed with:
@@ -173,10 +116,10 @@ builds the same binary from a checkout.
 package carries `src/`, the manifests, the README and the license; the release
 archive and the native packages use the full tree.
 
-crates.io is the second documented exception to the backend/packaging rule.
-fzpm has no cargo backend because cargo keeps no local database of available
-packages and updates for a backend to list and plan against. The crate is a
-way to install fzpm, not a manager it can drive.
+The crate is a documented exception to the backend/packaging rule. fzpm has
+no cargo backend because cargo keeps no local database of available packages
+and updates for a backend to list and plan against. The crate is a way to
+install fzpm, not a manager it can drive.
 
 The crates.io publish job runs `cargo publish --locked` from the release tag
 when `CARGO_REGISTRY_TOKEN` is set. Without the secret, publish the tagged
@@ -194,7 +137,7 @@ cargo publish --locked
 `README.md`, `src/`, `tests/packaging.sh`, `tests/packaging/` or the workflow
 itself. On a published GitHub Release it builds every target from the release
 tag and attaches the built `.pkg.tar.zst`, `.crate`, `.deb` (with
-`.changes`/`.buildinfo`), `.rpm` (with `.src.rpm`) and `.flatpak` artifacts to
+`.changes`/`.buildinfo`) and `.rpm` (with `.src.rpm`) artifacts to
 the release. The `fzpm-git` VCS package is built as a test but is not a release
 artifact; on a release its failure remains visible without blocking the other
 packages from being attached. The `publish` job is gated on
@@ -205,8 +148,8 @@ each target's artifacts to `DIR/<target>/`, including the `fzpm-git` package
 for local inspection. The workflow sets this automatically and uploads only
 the release packages.
 
-The workflow also has optional jobs for crates.io, the AUR, Copr, a Launchpad
-PPA and a Flathub PR. Each publish step is skipped when its secrets are absent,
+The workflow also has optional jobs for crates.io, the AUR, Copr and a
+Launchpad PPA. Each publish step is skipped when its secrets are absent,
 so a release stays green before those accounts are configured; the GitHub
 Release assets are always attached. Until the external repositories are
 configured, use the release assets or build from the recipes above.
@@ -225,17 +168,14 @@ add them under **Settings → Secrets and variables → Actions**.
 | `PPA_GPG_KEY_ID` | Launchpad PPA | Key ID or fingerprint of the signing key |
 | `PPA_TARGET` | Launchpad PPA | `dput` target, for example `ppa:user/fzpm` |
 | `PPA_SERIES` | Launchpad PPA | Ubuntu series for the changelog, for example `stonking` (26.10) |
-| `FLATHUB_TOKEN` | Flathub | GitHub token that can fork the Flathub app repository and open a pull request |
-| `FLATHUB_REPO` | Flathub | Optional; defaults to `flathub/io.github.j_stechmann.fzpm` |
 | `CARGO_REGISTRY_TOKEN` | crates.io | crates.io API token that may publish the `fzpm` crate |
 
 Prerequisites and behavior:
 
-- The source repository must be publicly reachable. AUR downloads the
-  `v<version>` archive and Flathub fetches the git source anonymously, so a
-  private repository cannot serve those source packages; the AUR and Flathub
-  jobs fail early with an explanatory message instead of publishing a recipe
-  that cannot be built.
+- The source repository must be publicly reachable. The AUR job downloads
+  the `v<version>` archive anonymously, so a private repository cannot serve
+  that source package; the job fails early with an explanatory message instead
+  of publishing a recipe that cannot be built.
 - The AUR `fzpm` package must already exist. The job computes the checksum of
   the `v<version>` archive, updates `PKGBUILD`/`.SRCINFO`, and pushes only when
   the contents changed.
@@ -248,17 +188,12 @@ Prerequisites and behavior:
   `PPA_SERIES` to an Ubuntu series whose rustc meets the 1.88 MSRV and whose
   fzf meets the 0.71 minimum (26.10 / `stonking` or newer; 26.04 ships fzf
   0.67).
-- The Flathub app repository must already exist and use a YAML manifest. The
-  job forks it, pins the release tag and commit in the manifest, updates the
-  Cargo and fzf source lists and the metainfo, and opens or updates a pull
-  request. It never pushes directly to Flathub.
 - A crates.io version cannot be replaced or removed once it is published; it
   can only be yanked. The job publishes from the release tag with
   `cargo publish --locked` and skips a version that is already on crates.io,
   so a repeated release run does not fail.
 - Missing secrets skip the corresponding publish steps; the release and its
-  GitHub assets still succeed. The Flathub step also skips when the app
-  repository does not exist yet; the AUR package, Copr project and PPA are
+  GitHub assets still succeed. The AUR package, Copr project and PPA are
   expected to exist once their secrets are configured.
 
 ## Adding a backend or a package
@@ -269,8 +204,16 @@ Backends and packaging are added together:
   `packaging/` or `debian/` for that manager's ecosystem, install the same
   binary and desktop assets, and add the matching package-build test.
 - **New packaging** (a manager fzpm can be installed with): add the matching
-  backend, or document why the package cannot drive that manager. The Flatpak
-  sandbox and the crates.io crate are the documented exceptions.
+  backend, or document why the package cannot drive that manager.
+
+Two exceptions are documented instead of being filled in:
+
+- The flatpak backend has no package. A sandboxed fzpm could not drive the
+  host's pacman, apt or dnf; it could only reach the host's Flatpak
+  installation through host-spawn wrappers. The native packages and the crate
+  install the backend instead.
+- The crate package has no cargo backend, for the reason given under
+  crates.io above.
 
 A pull request that adds only one half is incomplete. Update the table above,
 the backend table in `README.md`, `CONTRIBUTING.md`, and the packaging layer
@@ -282,16 +225,13 @@ in `tests/README.md` in the same change.
    `packaging/arch/PKGBUILD` and `packaging/aur/fzpm-git/PKGBUILD`, then
    regenerate both `.SRCINFO` files with `makepkg --printsrcinfo`. Bump
    `Version` in `packaging/fedora/fzpm.spec` and add a matching `%changelog`
-   entry; add a `debian/changelog` entry. Update the `tag` in the Flatpak
-   manifest and the `<releases>` entry in its metainfo, and regenerate
-   `cargo-sources.json` if the lock file changed.
+   entry; add a `debian/changelog` entry.
 2. Run `packaging/check-versions.sh` and `tests/packaging.sh` (or the full
    `tests/suite.sh`) and attach the evidence to the pull request.
 3. Merge the release branch into `master`, create the annotated `v<version>`
    tag there, and publish the GitHub Release from that tag as described in
    `CONTRIBUTING.md`. The packaging workflow builds the release and attaches
-   the package artifacts; the Flathub publish job adds the release commit to
-   the manifest it opens.
+   the package artifacts.
 4. Once the tag is reachable, optionally run
    `packaging/update-checksums.sh` to refresh the committed Arch checksum and
    both `.SRCINFO` files (`packaging/arch/.SRCINFO` and
@@ -302,6 +242,6 @@ in `tests/README.md` in the same change.
    `Cargo.toml` and the git history; its `pkgver` variable and `.SRCINFO`
    still carry the release version so `check-versions.sh` keeps them in step.
 5. Optional: configure the publishing secrets below. Without them the
-   crates.io, AUR, Copr, PPA and Flathub publish steps skip and the release
-   still succeeds; publish the crate by hand as described above so that
+   crates.io, AUR, Copr and PPA publish steps skip and the release still
+   succeeds; publish the crate by hand as described above so that
    `cargo install fzpm` installs the released version.

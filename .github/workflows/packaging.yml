@@ -48,7 +48,6 @@ jobs:
           - crates
           - debian
           - fedora
-          - flatpak
     steps:
       - uses: actions/checkout@v5
         with:
@@ -64,18 +63,6 @@ jobs:
           key: packaging-cache-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             packaging-cache-${{ matrix.target }}-
-
-      # The Freedesktop SDK/runtime download dominates the Flatpak job. Keep it
-      # across runs. Bump the key suffix if the installed refs change (for
-      # example if the install command stops using --no-related).
-      - name: Restore Flatpak runtimes
-        if: matrix.target == 'flatpak'
-        uses: actions/cache@v4
-        with:
-          path: target/packaging-cache/flatpak-system
-          key: packaging-flatpak-system-v1-${{ hashFiles('packaging/flatpak/io.github.j_stechmann.fzpm.yml') }}
-          restore-keys: |
-            packaging-flatpak-system-v1-
 
       - name: Verify release version
         if: github.event_name == 'release'
@@ -255,23 +242,3 @@ jobs:
             PPA_TARGET="$PPA_TARGET" \
             PPA_SERIES="$PPA_SERIES" \
             packaging/publish/ppa.sh
-
-  flathub:
-    name: Update Flathub
-    if: github.event_name == 'release'
-    needs: build
-    runs-on: ubuntu-latest
-    env:
-      FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
-      FLATHUB_REPO: ${{ secrets.FLATHUB_REPO }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      RELEASE_COMMIT: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Open or update the Flathub PR
-        if: env.FLATHUB_TOKEN != ''
-        run: packaging/publish/flathub.sh
