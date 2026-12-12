@@ -24,22 +24,21 @@ inputs:
 runs:
   using: composite
   steps:
-    # Keep the exact action refs the workflows used before: `stable` for the
-    # normal jobs and the pinned MSRV for the msrv job.
-    - name: Install stable Rust
-      if: inputs.toolchain == 'stable'
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: ${{ inputs.components }}
-        targets: ${{ inputs.targets }}
-
+    # Third-party actions are pinned to a full commit hash, so the code that
+    # runs cannot change without a change in this repository. The version
+    # after the hash is the release the hash belonged to when it was pinned.
+    #
+    # A pinned ref of the toolchain action carries no toolchain name, unlike
+    # `@stable` or `@1.88.0`, so the name is passed explicitly. The pinned
+    # commit is the head of the action's `master` branch, which is the branch
+    # its own guidance asks to pin a commit from.
     - name: Install Rust ${{ inputs.toolchain }}
-      if: inputs.toolchain == '1.88.0'
-      uses: dtolnay/rust-toolchain@1.88.0
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
       with:
+        toolchain: ${{ inputs.toolchain }}
         components: ${{ inputs.components }}
         targets: ${{ inputs.targets }}
 
     - name: Restore cargo cache
       if: inputs.cache == 'true'
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
