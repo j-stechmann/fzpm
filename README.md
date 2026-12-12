@@ -996,7 +996,8 @@ Cached 147412 packages in 2134ms (available).   # pacman + AUR + flatpak, parall
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the Git flow, the mandatory
 pre-commit test suite, testing expectations, clarity standards and the
-independent review requirement.
+independent review requirement. Security reports follow the process in
+[SECURITY.md](SECURITY.md).
 
 ## License
 
