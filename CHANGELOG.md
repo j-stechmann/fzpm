@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-16
+
 This release adds the project changelog and tightens the release packaging
 checks. The command line, JSON output, exit codes, cache format, backends and
 package-manager commands are unchanged.
@@ -22,9 +24,9 @@ package-manager commands are unchanged.
 
 ### Changed
 
-- The Arch recipe carries the SHA-256 checksum of the release archive once the
-  tag is public. A version bump restores the `SKIP` placeholder, and the release
-  checklist records the checksum after the tag exists.
+- The release process records the release archive checksum in the Arch recipe
+  once the tag is public; a version bump restores the `SKIP` placeholder until
+  then.
 
 ## [0.6.2] - 2026-12-16
 
@@ -230,7 +232,8 @@ The first published version.
 - Test coverage across CLI and end-to-end flows, fuzz regressions, libFuzzer
   targets, LLVM coverage and a Podman distro matrix.
 
-[Unreleased]: https://github.com/j-stechmann/fzpm/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/j-stechmann/fzpm/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/j-stechmann/fzpm/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/j-stechmann/fzpm/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/j-stechmann/fzpm/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/j-stechmann/fzpm/compare/v0.5.0...v0.6.0
