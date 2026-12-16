@@ -347,9 +347,34 @@ fn pty_hold_exits_on_any_key() {
         return;
     }
     let env = TestEnv::new();
-    let output = pty_run_any_key(&env, "--hold cache path", "x");
-    assert_success(&output);
-    let text = format!("{}{}", stdout(&output), stderr(&output));
+    let text = pty_hold(&env, "--hold cache path", None, "x");
+    assert!(text.contains("Press any key to close."), "{text}");
+}
+
+#[test]
+fn pty_hold_ignores_keys_typed_before_the_prompt() {
+    if !has_program("script") {
+        eprintln!("skipping: `script` is not available for the pty test");
+        return;
+    }
+    let env = TestEnv::new();
+    env.pacman_script();
+    // Refresh slowly enough that the `x` typed at launch is already in the pty
+    // input queue long before fzpm reaches the hold prompt.
+    env.script(
+        "checkupdates",
+        r#"#!/bin/sh
+echo "checkupdates $*" >> "$FZPM_TEST_LOG"
+sleep 0.3
+mkdir -p "$CHECKUPDATES_DB"
+ln -sfn "$FZPM_TEST_DB/local" "$CHECKUPDATES_DB/local"
+ln -sfn "$FZPM_TEST_DB/sync" "$CHECKUPDATES_DB/sync"
+exit 2
+"#,
+    );
+    // The `x` is queued while the refresh runs and must be discarded, so only
+    // the `q` written after the prompt closes the window.
+    let text = pty_hold(&env, "--hold cache refresh --mode updates", Some("x"), "q");
     assert!(text.contains("Press any key to close."), "{text}");
 }
 

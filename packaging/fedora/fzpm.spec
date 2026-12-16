@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           fzpm
-Version:        0.6.1
+Version:        0.6.2
 Release:        1%{?dist}
 Summary:        Instant, automation-friendly fzf frontend for package managers
 License:        GPL-2.0-only
@@ -63,6 +63,9 @@ install -Dm644 assets/desktop/fzpm.png \
 %doc README.md
 
 %changelog
+* Wed Dec 16 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.6.2-1
+- Release 0.6.2 with a hold prompt that ignores keys typed during the action.
+
 * Sat Dec 12 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.6.1-1
 - Release 0.6.1 with crates.io packaging and without the Flatpak package.
 

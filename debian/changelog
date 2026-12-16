@@ -1,3 +1,9 @@
+fzpm (0.6.2-1) unstable; urgency=medium
+
+  * Release 0.6.2 with a hold prompt that ignores keys typed during the action.
+
+ -- Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>  Wed, 16 Dec 2026 19:58:51 +0000
+
 fzpm (0.6.1-1) unstable; urgency=medium
 
   * Release 0.6.1 with crates.io packaging and without the Flatpak package.
