@@ -78,6 +78,8 @@ the locking and cache fixes below.
   reports the error instead of running without cross-process locking. Mounts
   without working locking, such as NFS without `lockd` or `rpc.statd`, now fail
   loudly; provide working file locking or use a filesystem with advisory locks.
+  `cache clear` still proceeds unlocked on filesystems without advisory locking,
+  keeping its warning, so the command stays usable on those mounts.
 - `cache info` keeps a backend's metadata note when its listing failed, so the
   human-readable note appears next to the error as it does in the picker.
 - Picker and cache robustness fixes: fzf is reaped when picker setup fails, the

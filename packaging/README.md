@@ -81,6 +81,10 @@ dpkg-buildpackage -b -us -uc
 sudo apt install ../fzpm_<version>-1_<arch>.deb
 ```
 
+The Debian package installs the upstream changelog as
+`/usr/share/doc/fzpm/changelog.gz`, as Debian policy expects, alongside
+`changelog.Debian.gz` for `debian/changelog`.
+
 A local build with network access lets cargo fetch the locked dependencies.
 Launchpad builders have no network access, so `packaging/publish/ppa.sh`
 vendors the crates into the source package before uploading it. For a manual
@@ -238,8 +242,9 @@ in `tests/README.md` in the same change.
    regenerate both `.SRCINFO` files with `makepkg --printsrcinfo`. Bump
    `Version` in `packaging/fedora/fzpm.spec` and add a matching `%changelog`
    entry; add a `debian/changelog` entry. In `CHANGELOG.md`, move the
-   `Unreleased` entries into a new `## [<version>] - <YYYY-MM-DD>` section and
-   leave a fresh empty `Unreleased` section.
+   `Unreleased` entries into a new `## [<version>] - <YYYY-MM-DD>` section,
+   leave a fresh empty `Unreleased` section, add the new version's reference
+   link, and point `[Unreleased]` at `HEAD`.
 2. Run `packaging/check-versions.sh` and `tests/packaging.sh` (or the full
    `tests/suite.sh`) and attach the evidence to the pull request.
 3. Merge the release branch into `master`, create the annotated `v<version>`

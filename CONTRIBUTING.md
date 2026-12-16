@@ -80,7 +80,8 @@ by itself is not a release and must not be treated as one.
 - Record every notable change in `CHANGELOG.md` following
   [Keep a Changelog](https://keepachangelog.com/en/2.0.0/). Keep the newest
   entries under `Unreleased`; at release time move them into the version
-  section with that release's date and leave a fresh `Unreleased` section.
+  section with that release's date, leave a fresh `Unreleased` section, add the
+  new version's reference link, and point `[Unreleased]` at `HEAD`.
 - Write the release notes from the version's `CHANGELOG.md` section, around
   user-visible changes, breaking changes and anything users must do to upgrade.
 - Never move or delete a published release tag. Publish a new patch release
