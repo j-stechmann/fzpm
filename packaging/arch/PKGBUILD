@@ -27,7 +27,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # packaging/update-checksums.sh records the checksum of the release archive
 # once the tag is public. A version bump puts the SKIP placeholder back,
 # because the archive of the new version does not exist before its tag.
-sha256sums=('SKIP')
+sha256sums=('283422994ab2cd670252072dd70990462a4fc96384bcf5c5e610d811e462a98e')
 
 build() {
     cd "$pkgname-$pkgver"
