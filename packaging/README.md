@@ -33,7 +33,7 @@ with the release tag.
 - `fzpm` in `/usr/bin`
 - `fzpm-install.desktop`, `fzpm-update.desktop`, `fzpm-remove.desktop`
 - the `fzpm` icon under `hicolor/512x512/apps`
-- the license and the README
+- the license, the README and `CHANGELOG.md`
 
 `fzf` 0.71+ and the hicolor icon theme are hard runtime dependencies.
 `xdg-terminal-exec` 0.13+ is an optional dependency used by the desktop
@@ -81,6 +81,10 @@ dpkg-buildpackage -b -us -uc
 sudo apt install ../fzpm_<version>-1_<arch>.deb
 ```
 
+The Debian package installs the upstream changelog as
+`/usr/share/doc/fzpm/changelog.gz`, as Debian policy expects, alongside
+`changelog.Debian.gz` for `debian/changelog`.
+
 A local build with network access lets cargo fetch the locked dependencies.
 Launchpad builders have no network access, so `packaging/publish/ppa.sh`
 vendors the crates into the source package before uploading it. For a manual
@@ -117,8 +121,8 @@ builds the same binary from a checkout.
 
 `Cargo.toml` lists the directories that stay out of the crate package. The
 package carries `src/`, the manifests, the license and the top-level
-documentation files such as the README; the release archive and the native
-packages use the full tree.
+documentation files such as the README and `CHANGELOG.md`; the release archive
+and the native packages use the full tree.
 
 The crate is a documented exception to the backend/packaging rule. fzpm has
 no cargo backend because cargo keeps no local database of available packages
@@ -138,7 +142,7 @@ cargo publish --locked
 
 `.github/workflows/packaging.yml` runs `tests/packaging.sh` for changes under
 `packaging/`, `debian/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
-`README.md`, `src/`, `tests/packaging.sh`, `tests/packaging/` or the workflow
+`CHANGELOG.md`, `tests/packaging.sh`, `tests/packaging/` or the workflow
 itself. On a published GitHub Release it builds every target from the release
 tag and attaches the built `.pkg.tar.zst`, `.crate`, `.deb` (with
 `.changes`/`.buildinfo`) and `.rpm` (with `.src.rpm`) artifacts to
@@ -237,12 +241,16 @@ in `tests/README.md` in the same change.
    `sha256sums=('SKIP')` placeholder back in `packaging/arch/PKGBUILD`, then
    regenerate both `.SRCINFO` files with `makepkg --printsrcinfo`. Bump
    `Version` in `packaging/fedora/fzpm.spec` and add a matching `%changelog`
-   entry; add a `debian/changelog` entry.
+   entry; add a `debian/changelog` entry. In `CHANGELOG.md`, move the
+   `Unreleased` entries into a new `## [<version>] - <YYYY-MM-DD>` section,
+   leave a fresh empty `Unreleased` section, add the new version's reference
+   link, and point `[Unreleased]` at `HEAD`.
 2. Run `packaging/check-versions.sh` and `tests/packaging.sh` (or the full
    `tests/suite.sh`) and attach the evidence to the pull request.
 3. Merge the release branch into `master`, create the annotated `v<version>`
    tag there, and publish the GitHub Release from that tag as described in
-   `CONTRIBUTING.md`. The packaging workflow builds the release and attaches
+   `CONTRIBUTING.md`, using the version's `CHANGELOG.md` section as the source
+   of the release notes. The packaging workflow builds the release and attaches
    the package artifacts.
 4. Once the tag is reachable, run `packaging/update-checksums.sh` to record
    the checksum of the release archive in `packaging/arch/PKGBUILD`, and

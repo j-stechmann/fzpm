@@ -60,7 +60,7 @@ install -Dm644 assets/desktop/fzpm.png \
 %{_datadir}/applications/fzpm-remove.desktop
 %{_datadir}/icons/hicolor/512x512/apps/fzpm.png
 %license LICENSE
-%doc README.md
+%doc README.md CHANGELOG.md
 
 %changelog
 * Wed Dec 16 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.6.2-1

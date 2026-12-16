@@ -64,7 +64,8 @@ Official versions are published as
 carries an annotated `v<version>` tag and human-readable release notes; a bare
 Git tag is not a released version. Build from the tag that matches the version
 in `Cargo.toml`, and bump the packaging versions in the same release (see
-`packaging/README.md`).
+`packaging/README.md`). The full record of notable changes is in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Build
 
