@@ -16,6 +16,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "LICENSE"
+      - "CHANGELOG.md"
       - "tests/packaging.sh"
       - "tests/packaging/**"
       - ".github/workflows/packaging.yml"

@@ -77,8 +77,12 @@ by itself is not a release and must not be treated as one.
   released as `v0.1.0`.
 - Create the tag on the merge commit on `master`, then publish the GitHub
   Release from that tag.
-- Write the notes around user-visible changes, breaking changes and anything
-  users must do to upgrade.
+- Record every notable change in `CHANGELOG.md` following
+  [Keep a Changelog](https://keepachangelog.com/en/2.0.0/). Keep the newest
+  entries under `Unreleased`; at release time move them into the version
+  section with that release's date and leave a fresh `Unreleased` section.
+- Write the release notes from the version's `CHANGELOG.md` section, around
+  user-visible changes, breaking changes and anything users must do to upgrade.
 - Never move or delete a published release tag. Publish a new patch release
   instead.
 
@@ -104,8 +108,8 @@ CI runs formatting, clippy, tests, the declared 1.88 MSRV, the Podman distro
 matrix and the visual UX matrix on pull requests and branch pushes targeting
 `develop`, `master`, `release/**` or `hotfix/**`. The packaging workflow also
 builds every package for changes under `packaging/`, `debian/`, `assets/`,
-`Cargo.toml`, `Cargo.lock`, `LICENSE`, `README.md`, `src/`,
-`tests/packaging.sh` or `tests/packaging/`, and attaches the built packages to
+`Cargo.toml`, `Cargo.lock`, `LICENSE`, `CHANGELOG.md`, `tests/packaging.sh`,
+`tests/packaging/` or the workflow itself, and attaches the built packages to
 a published GitHub Release. It never publishes from a branch or pull request.
 Coverage needs LLVM tools and fuzzing needs `cargo-fuzz` on nightly; those two
 layers stay local, so the suite evidence in the pull request is how reviewers

@@ -34,7 +34,8 @@ Reviewer and link to the review:
 ## Release impact
 
 - [ ] No release is needed for this change
-- [ ] Release notes are needed and have been drafted
+- [ ] `CHANGELOG.md` is updated under `Unreleased` when the change is notable,
+      and release notes are drafted when a release is needed
 
 > A version is published only as a GitHub Release with an annotated `v<version>`
 > tag. A bare Git tag is not a release.

@@ -126,7 +126,10 @@ check_doc() {
     [ -f "/usr/share/doc/$pkgname/README.md" ] ||
         [ -f "/usr/share/doc/$pkgname/README.md.gz" ] ||
         fail "README.md is missing"
-    pass "README is installed"
+    [ -f "/usr/share/doc/$pkgname/CHANGELOG.md" ] ||
+        [ -f "/usr/share/doc/$pkgname/CHANGELOG.md.gz" ] ||
+        fail "CHANGELOG.md is missing"
+    pass "README and changelog are installed"
 }
 
 check_license() {
@@ -196,6 +199,11 @@ arch | aur)
         package_pattern="fzpm-$version-*.pkg.tar.*"
         srcdest="$work"
 
+        # makepkg also looks for sources in the recipe directory. Remove a
+        # downloaded release archive so the build always uses the tree that
+        # this test just copied.
+        rm -f "$pkgdir/$pkgname-$version.tar.gz"
+
         # A recorded checksum must belong to the archive that the recipe
         # names. The version bump puts the SKIP placeholder back, so a
         # download only happens once the release archive exists.
@@ -243,6 +251,10 @@ arch | aur)
     *"usr/share/doc/$pkgname/README.md"*) pass "README is packaged" ;;
     *) fail "README is missing from the package" ;;
     esac
+    case "$contents" in
+    *"usr/share/doc/$pkgname/CHANGELOG.md"*) pass "changelog is packaged" ;;
+    *) fail "CHANGELOG.md is missing from the package" ;;
+    esac
     pacman -U --noconfirm "$package" >/dev/null
     pass "pacman installed $(basename "$package")"
     cp "$package" "$artifacts/"
@@ -261,13 +273,13 @@ crates)
         -name "fzpm-$version.crate" | head -n 1)"
     [ -n "$crate" ] || fail "cargo package produced no .crate file"
     contents="$(tar -tf "$crate")"
-    for file in src/main.rs Cargo.toml Cargo.lock LICENSE README.md; do
+    for file in src/main.rs Cargo.toml Cargo.lock LICENSE README.md CHANGELOG.md; do
         case "$contents" in
         *"fzpm-$version/$file"*) ;;
         *) fail "the crate does not contain $file" ;;
         esac
     done
-    pass "the crate carries the sources, manifests, README and license"
+    pass "the crate carries the sources, manifests, README, changelog and license"
     # `cargo install` builds only the binary, so the directories that only the
     # repository needs stay out of the package that users download.
     for directory in .github assets debian docs fuzz packaging scripts tests; do
@@ -315,6 +327,10 @@ debian)
     case "$contents" in
     *usr/share/doc/fzpm/README.md*) pass "README is packaged" ;;
     *) fail "README is missing from the .deb" ;;
+    esac
+    case "$contents" in
+    *usr/share/doc/fzpm/changelog.gz*) pass "upstream changelog is packaged" ;;
+    *) fail "the upstream changelog is missing from the .deb" ;;
     esac
     case "$contents" in
     *usr/share/doc/fzpm/copyright*) pass "copyright is packaged" ;;
