@@ -133,22 +133,23 @@ the `ALL` layout is always exercised without masking a failure.
 `tests/packaging.sh` first runs `packaging/check-versions.sh`, then builds each
 package from the working tree in its native Podman image. The native packages
 are installed and the layer checks that `fzpm --version`, the desktop
-launchers, the icon, the README and the license are present (in the package or
-the installed tree; the Arch and Debian container images exclude
+launchers, the icon, the README, the changelog and the license are present (in
+the package or the installed tree; the Arch and Debian container images exclude
 `/usr/share/doc`), that each package declares its runtime dependencies
 (including `fzf >= 0.71` and the hicolor icon theme), that the distro's fzf
-meets that minimum, and that
-each Arch recipe's committed `.SRCINFO` matches `makepkg --printsrcinfo`. The
-Arch build runs `makepkg` as an unprivileged builder; the AUR target builds the
+meets that minimum, that each Arch recipe's committed `.SRCINFO` matches
+`makepkg --printsrcinfo`, and that a checksum recorded in the stable recipe
+matches the published release archive. The Arch build runs `makepkg` as an
+unprivileged builder; the AUR target builds the
 `fzpm-git` recipe from a temporary local Git repository; Debian and Fedora
 build with `dpkg-buildpackage` and `rpmbuild`, with the Fedora source RPM
 carrying vendored crates for offline Copr builds. The `crates` target packages
 the crate with `cargo package`, checks that it contains the sources, manifests,
-README and license and none of the test, fuzzing, packaging or workflow
-directories, and installs the packaged sources with `cargo install`. Package
-recipes run their own test phase by default; this layer disables it with
-`--nocheck`/`nocheck` because the unit and end-to-end layers already exercise
-the same tests.
+README, changelog and license and none of the test, fuzzing, packaging or
+workflow directories, and installs the packaged sources with `cargo install`.
+Package recipes run their own test phase by default; this layer disables it
+with `--nocheck`/`nocheck` because the unit and end-to-end layers already
+exercise the same tests.
 
 The matrix is `arch aur crates debian fedora` by default. The `debian` target
 uses Debian sid; the Launchpad PPA job builds the same `debian/` packaging
@@ -157,7 +158,7 @@ against the configured Ubuntu series (26.10+). Select a subset with
 
 `.github/workflows/packaging.yml` runs this layer for changes under
 `packaging/`, `debian/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
-`README.md`, `src/`, `tests/packaging.sh`, `tests/packaging/` or the workflow
+`CHANGELOG.md`, `tests/packaging.sh`, `tests/packaging/` or the workflow
 itself, and attaches the built packages to a published GitHub Release. It never
 publishes from a branch or pull request. Set `FZPM_PACKAGING_ARTIFACTS=DIR` to
 write the artifacts to `DIR/<target>/` locally.

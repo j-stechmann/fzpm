@@ -2,7 +2,7 @@
 # Maintainer: Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>
 
 pkgname=fzpm-git
-pkgver=0.6.2
+pkgver=0.6.3
 pkgrel=1
 pkgdesc='An instant, automation-friendly fzf frontend for any package manager (VCS)'
 arch=('x86_64' 'aarch64')
@@ -59,4 +59,5 @@ package() {
         "$pkgdir/usr/share/icons/hicolor/512x512/apps/fzpm.png"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 CHANGELOG.md "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
 }

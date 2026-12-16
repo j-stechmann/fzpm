@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           fzpm
-Version:        0.6.2
+Version:        0.6.3
 Release:        1%{?dist}
 Summary:        Instant, automation-friendly fzf frontend for package managers
 License:        GPL-2.0-only
@@ -60,9 +60,12 @@ install -Dm644 assets/desktop/fzpm.png \
 %{_datadir}/applications/fzpm-remove.desktop
 %{_datadir}/icons/hicolor/512x512/apps/fzpm.png
 %license LICENSE
-%doc README.md
+%doc README.md CHANGELOG.md
 
 %changelog
+* Wed Dec 16 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.6.3-1
+- Add a Keep a Changelog changelog and verify the Arch source checksum in the packaging test.
+
 * Wed Dec 16 2026 Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com> - 0.6.2-1
 - Release 0.6.2 with a hold prompt that ignores keys typed during the action.
 
