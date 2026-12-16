@@ -72,10 +72,24 @@ fn main() {
     std::process::exit(code);
 }
 
+/// Drop keys typed while the package manager was running, so they cannot
+/// dismiss the hold prompt before the result is readable.
+#[cfg(unix)]
+fn discard_pending_input() {
+    // TCIFLUSH only: flushing output could drop the completion summary.
+    let _ = unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+}
+
+#[cfg(not(unix))]
+fn discard_pending_input() {}
+
 /// Wait for a single key press. The terminal is put in non-canonical mode so
 /// the window closes without requiring Enter; any failure falls back to a
 /// line read.
 fn pause_any_key() {
+    // Input typed during the action is already queued; discard it so the read
+    // below only sees a key pressed after the prompt appeared.
+    discard_pending_input();
     eprint!("\nPress any key to close. ");
     let _ = std::io::stderr().flush();
     #[cfg(unix)]

@@ -97,10 +97,12 @@ cache and notify you if the configured terminal changed, while `$TERMINAL` and
 `FZPM_TERMINAL` bypass it. Desktop launches add `--hold`, so the window stays
 open until a key is pressed and the picker result and manager output stay
 readable; pass `--hold` yourself when running an interactive flow directly in a
-terminal. Keep `~/.local/bin` on your session `PATH`, or use an absolute path in
-the `Exec=` lines. Most desktops pick up the icon immediately; run
-`gtk-update-icon-cache ~/.local/share/icons/hicolor` if yours caches icons and
-the theme has an `index.theme` there.
+terminal. Keys typed while the package manager runs are discarded before the
+prompt, so a key pressed during a long upgrade cannot close the window before
+you have read the result. Keep `~/.local/bin` on your session `PATH`, or use an
+absolute path in the `Exec=` lines. Most desktops pick up the icon immediately;
+run `gtk-update-icon-cache ~/.local/share/icons/hicolor` if yours caches icons
+and the theme has an `index.theme` there.
 
 Migrating from `fzpm-launch`: the script and the `FZPM_BIN`,
 `FZPM_LAUNCH_NO_PAUSE` and `FZPM_LAUNCH_INNER` variables are gone. Desktop
