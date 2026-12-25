@@ -28,7 +28,7 @@ pub(crate) struct UpdateCacheNotice {
     pub(crate) metadata_stale: bool,
     /// An enabled backend has no current error-free statistic.
     pub(crate) incomplete: bool,
-    /// The update cache exists but is not a coherent snapshot, so its table is
+    /// The update cache exists but is not a coherent snapshot, so its rows are
     /// hidden until the full upgrade or a refresh rebuilds it.
     pub(crate) unusable: bool,
 }

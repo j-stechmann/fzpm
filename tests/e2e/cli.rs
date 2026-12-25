@@ -359,7 +359,7 @@ fn model_status_labels_and_display_variants() {
 }
 
 #[test]
-fn dry_run_resolves_manager_details_for_the_table() {
+fn dry_run_resolves_manager_details_for_the_summary() {
     let env = TestEnv::new();
     env.script(
         "pacman",

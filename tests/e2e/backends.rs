@@ -2722,10 +2722,10 @@ exit 0
         &confirm_envs,
     );
     assert_success(&install);
-    let table = stdout(&install);
+    let summary = stdout(&install);
     assert!(
-        table.contains("2.0") && !table.contains(" 1.0 "),
-        "the install table must show the remote candidate:\n{table}"
+        summary.contains("2.0") && !summary.contains(" 1.0 "),
+        "the install summary must show the remote candidate:\n{summary}"
     );
 
     let list = env.run_with_env(&["--no-refresh", "list", "--installed", "--json"], &envs);

@@ -1108,8 +1108,8 @@ fn full_upgrade_warns_when_the_cached_update_list_is_stale() {
     env.add_update("foo", "1.0-1", "1.1-1");
     refresh(&env, "updates");
 
-    // A successful action invalidates the update rows, so the table must be
-    // empty. The lead-in must not claim there were no cached rows: the rows
+    // A successful action invalidates the update rows, so the summary must not
+    // show them. The lead-in must not claim there were no cached rows: the rows
     // still exist, they are merely stale.
     let bumped = env.run(&["--yes", "install", "pacman:foo"]);
     assert_success(&bumped);
