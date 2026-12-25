@@ -23,7 +23,6 @@ pub use paths::{
     CACHE_VERSION, has_cache_data, has_index, index_path, meta_path, mode_dir, pacman_sync_dir,
     records_dir, root,
 };
-pub(crate) use read::cached_updates;
 pub use read::{
     IndexEntry, Snapshot, Validation, is_coherent, load_coherent, load_current_index, load_index,
     load_index_coherent, load_packages, load_update_snapshot, lookup, lookup_in_mode,

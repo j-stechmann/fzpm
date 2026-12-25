@@ -8,7 +8,7 @@ use super::backend::{BackendId, Status};
 use super::{LIST_SEP, Package};
 
 impl Package {
-    /// How the version is shown in lists and the confirmation table.
+    /// How the version is shown in lists and the confirmation summary.
     ///
     /// Updates render as `old → new`; an unknown version renders as `?`.
     pub fn version_label(&self) -> String {
@@ -74,7 +74,7 @@ impl Package {
         }
     }
 
-    /// Human readable list line (used by the selection table and `fzpm list`).
+    /// Human readable list line (used by the selection list and `fzpm list`).
     pub fn display(&self) -> String {
         if self.is_all_marker() {
             return format!(
@@ -92,6 +92,19 @@ impl Package {
         let desc = truncate(&self.description, 88);
         let version = pad(&truncate(&self.version_label(), 28), 28);
         format!("{marker} {name}  {version}  {source}  {desc}")
+    }
+
+    /// Compact one-line summary used by the ALL preview and confirmation list.
+    ///
+    /// Every field is sanitized so a package manager's metadata cannot inject
+    /// tabs, line breaks or terminal control sequences into either view.
+    pub fn summary_line(&self) -> String {
+        format!(
+            "  {}  {}  [{}]",
+            sanitize_field(&self.name),
+            sanitize_field(&self.version_label()),
+            sanitize_field(&self.source_label())
+        )
     }
 
     /// The line piped into fzf: `<name>\t<key>`. Only the name is shown;

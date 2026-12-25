@@ -162,7 +162,7 @@ Line references are against `70bbb92`.
 | 14 | `plans()` repeats `unique_names` + empty check + label formatting for every action arm. | `pacman.rs:605`, `apt.rs:280`, `dnf.rs:267`, `aur.rs:248`, `flatpak.rs:684` |
 | 15 | `root_refresh` guard and request construction repeated; only strings differ. | `pacman.rs:678-691`, `apt.rs:372-383`, `dnf.rs:346-360` |
 | 16 | Mode names and aliases are parsed in four places, and `ListKind` is a 1:1 clone of `Mode`. | `cache.rs:29-41`, `util.rs:11-18`, `main.rs:333-382`, `flow/commands.rs:18-33` |
-| 17 | Version display (`from -> to`, `?`) computed in both `Package::display` and `selection_table`. | `model.rs:357-395`, `picker.rs:831-851` |
+| 17 | Version display (`from -> to`, `?`) computed in both `Package::display` and `selection_list`. | `model.rs:357-395`, `picker.rs:831-851` |
 | 18 | Flatpak branch and App ID are retrieved by scanning `extra` string keys in three modules. | `model.rs:311-314`, `backend/flatpak.rs:869-875`, `preview.rs:104-110` |
 | 19 | Package cache keys are built and parsed ad hoc across modules. | `flow.rs:1245-1288`, `cache.rs:1657-1668`, `backend/mod.rs:357-364`, `pacman.rs:484`, `flatpak.rs:42-47`, `backend/mod.rs:661-671` |
 | 20 | Atomic write logic duplicated in `terminal.rs` instead of reusing the cache writer. | `terminal.rs:223-240` vs `cache.rs:1209-1252` |
@@ -321,7 +321,7 @@ Rules for every item:
 |----|-----------------|------|
 | 1.1 | `ListKind`, `parse_mode_name`, `cache_modes`, alias drift. | `Mode: Display + FromStr + ValueEnum`; one alias table preserving `install/remove/update`; delete `ListKind`; `main.rs` uses `Mode`. |
 | 1.2 | Ad-hoc key parsing in `flow`, `cache`, `Manager`, backends. | Add `domain::key` helpers (`parse_key`, `key_backend`, `key_name`, `flatpak_key_parts`, `make_key`, `make_flatpak_key`) and migrate call sites. A `PackageKey` newtype can follow if tests allow. |
-| 1.3 | Version label and `extra` key scans. | `Package::version_label()`, `branch()`, `app_id()`, `installation()`; use in `display`, `selection_table`, preview and flatpak. |
+| 1.3 | Version label and `extra` key scans. | `Package::version_label()`, `branch()`, `app_id()`, `installation()`; use in `display`, `selection_list`, preview and flatpak. |
 | 1.4 | Duplicate freshness/metadata logic. | `domain::stat::CacheHealth` with `is_fresh`, `metadata_is_stale`, `coverage`, `is_stale_for`; migrate `Manager`, `flow`, `picker`, `cache`. |
 | 1.5 | Four snapshot readers and five loaders. | `cache::Snapshot::load(mode, Validation)` and `Snapshot::update()`; preserve every validation rule. |
 | 1.6 | Multiple output channels. | Route human output through `Out`; add `Out::json_mode()`; keep streams and schemas identical. |

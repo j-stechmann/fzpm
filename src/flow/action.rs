@@ -12,10 +12,12 @@ use crate::error::{AppError, Result};
 use crate::model::{BackendId, Package};
 use crate::picker;
 use crate::sudo;
-use crate::util::{count_label, render_argv};
+use crate::util::{color_enabled, count_label, paint, render_argv};
 
+use crate::updates::UpdateCacheNotice;
+
+use super::App;
 use super::report::{JsonCommand, JsonResult, cap};
-use super::{App, UpdateCacheNotice};
 
 /// Finish a command that had nothing to change, including in `--json` mode.
 ///
@@ -134,7 +136,7 @@ fn empty_packages_message(app: &App, action: Action) -> &'static str {
 fn prepare_packages(app: &App, action: Action, all: bool, packages: &mut [Package]) {
     // Update rows already carry the manager's old/new versions and source.
     // Re-querying `pacman -Si` for every one was the main reason an update with
-    // many packages crawled before the confirmation table. Installs still
+    // many packages crawled before the confirmation summary. Installs still
     // resolve names in one batched call per backend.
     if action == Action::Install {
         crate::backend::resolve_install_details(&app.config, packages);
@@ -247,48 +249,38 @@ fn describe_selection(
     update_notice: Option<UpdateCacheNotice>,
     remove_deps: bool,
 ) {
-    if !all {
-        let verb = match action {
-            Action::Install => "installed",
-            Action::Update => "updated",
-            Action::Remove => "removed",
+    let show_summary = confirmation_enabled(app);
+    if show_summary {
+        let heading = if !all {
+            let verb = match action {
+                Action::Install => "installed",
+                Action::Update => "updated",
+                Action::Remove => "removed",
+            };
+            format!(
+                "The following {} will be {}:",
+                count_label(packages.len(), "package", "packages"),
+                verb
+            )
+        } else if packages.is_empty() {
+            "Running a full upgrade so the package managers can refresh their metadata and apply anything new:".to_string()
+        } else {
+            format!(
+                "Starting a full upgrade with the following {} currently cached as upgradable:",
+                count_label(packages.len(), "available update", "available updates")
+            )
         };
-        app.out.essential(format!(
-            "The following {} will be {}:",
-            count_label(packages.len(), "package", "packages"),
-            verb
-        ));
-    } else if packages.is_empty() {
-        app.out.essential(
-            "Running a full upgrade so the package managers can refresh their metadata and apply anything new:",
-        );
-    } else {
-        app.out.essential(format!(
-            "Starting a full upgrade; the table shows the {} currently cached as upgradable:",
-            count_label(packages.len(), "available update", "available updates")
-        ));
+        app.out
+            .essential(paint(color_enabled(), "1", heading.trim_end()));
     }
-    if all && let Some(notice) = update_notice {
-        if notice.unusable {
-            app.out.warn(
-                "The cached update list is unusable or incomplete; the full upgrade refreshes metadata itself.",
-            );
-        } else if notice.stale {
-            app.out.warn(
-                "The cached update list is stale because a package action changed the system since it was built; the full upgrade refreshes metadata itself.",
-            );
-        } else if notice.incomplete {
-            app.out.warn(
-                "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
-            );
-        } else if notice.metadata_stale {
-            app.out.warn(
-                "The cached update list may be out of date because a backend's metadata refresh was skipped or failed; the full upgrade refreshes metadata itself.",
-            );
-        }
+    if all
+        && let Some(notice) = update_notice
+        && let Some(warning) = notice.warning()
+    {
+        app.out.warn(warning);
     }
-    if !packages.is_empty() {
-        app.out.essential(picker::selection_table(packages));
+    if show_summary && !packages.is_empty() {
+        app.out.essential(picker::selection_list(packages));
         app.out.essential("");
     }
     if action == Action::Remove && remove_deps {
@@ -405,10 +397,16 @@ fn completion_message(action: Action, all: bool, package_count: usize) -> String
     }
 }
 
+/// Whether the interactive confirmation prompt (and its selection summary)
+/// will be shown for this invocation.
+fn confirmation_enabled(app: &App) -> bool {
+    app.config.global.confirm && !app.opts.yes
+}
+
 fn confirm(app: &App, action: Action) -> Result<bool> {
     // Actions run straight through by default. `FZPM_CONFIRM` opts back
     // into the interactive prompt, which `--yes` can still skip.
-    if !app.config.global.confirm || app.opts.yes {
+    if !confirmation_enabled(app) {
         return Ok(true);
     }
     if !std::io::stdin().is_terminal() {

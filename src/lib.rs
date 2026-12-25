@@ -26,4 +26,5 @@ pub mod preview;
 pub mod stat;
 pub mod sudo;
 pub mod terminal;
+pub(crate) mod updates;
 pub mod util;

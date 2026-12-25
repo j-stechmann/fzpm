@@ -110,18 +110,6 @@ pub fn load_coherent(mode: Mode) -> Result<Option<Snapshot>> {
     Snapshot::load(mode, Validation::Records)
 }
 
-/// Packages from the update cache used to plan a full upgrade.
-///
-/// Stale rows predate an action that started a command and may name packages that are
-/// already gone. Callers that display them must first check the manager-aware
-/// freshness rule; the planner itself only uses rows from the backends it
-/// handles.
-pub(crate) fn cached_updates() -> Result<Vec<Package>> {
-    Ok(load_update_snapshot()?
-        .map(|snapshot| snapshot.packages)
-        .unwrap_or_default())
-}
-
 /// Load an index only when the snapshot was built under the current
 /// generation. Cross-mode ownership decisions use this so a stale installed
 /// row cannot authorize an install/update after an action.
@@ -249,7 +237,7 @@ pub(super) fn load_packages_with_manifest(
 }
 
 /// Read the update metadata, generation token and records under one shared
-/// lock so the table and its warnings describe the same snapshot.
+/// lock so the summary and its warnings describe the same snapshot.
 pub fn load_update_snapshot() -> Result<Option<Snapshot>> {
     let Some(mut snapshot) = Snapshot::load(Mode::Updates, Validation::Records)? else {
         return Ok(None);

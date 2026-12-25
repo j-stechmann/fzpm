@@ -196,7 +196,7 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 `--backend` can be repeated or comma separated (`--backend pacman,aur`) and
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
 `paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
-`list`/`search` output, the full-upgrade table and the `ALL` preview card to
+`list`/`search` output, the full-upgrade summary and the `ALL` preview card to
 the selected backends. An explicit name that the cache identifies as belonging
 only to a disabled backend, or that is pinned to a backend that is not
 available, is rejected with an explanation instead of being handed to a
@@ -206,7 +206,7 @@ installed evidence exists and does not contain the name, fzpm refuses instead
 of assuming the package is installed. A canonical backend prefix (`apt:name`)
 is an explicit pass-through override for that check. The AUR helper's
 full sysupgrade always includes repository packages, so an AUR-filtered
-`update --all` still updates both, as the `ALL` card explains.
+`update --all` still updates both, as the `ALL` card's planned command shows.
 Package names may be prefixed with a backend to disambiguate duplicates:
 `fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`. Apt
 installed rows are keyed by the dpkg package name; multiarch stanzas that
@@ -227,16 +227,16 @@ pins apt and passes `flatpak:amd64` as the package name.
 2. The fzf picker opens instantly with everything already in the cache; new
    results (for example a slow AUR index) stream in while you type.
 3. Select one or more packages with `TAB`, confirm with `ENTER`.
-4. fzpm prints the selected packages with backend, version and source.
-5. By default it proceeds immediately. With `FZPM_CONFIRM=1`, it asks
-   `Proceed with installation? [y/N]`.
-6. If proceeding, it authenticates with sudo **only if** a selected backend needs
+4. By default it proceeds immediately without a prompt or selection summary.
+   With `FZPM_CONFIRM=1`, fzpm prints the selected packages one per row with
+   their version and source, then asks `Proceed with installation? [y/N]`.
+5. If proceeding, it authenticates with sudo **only if** a selected backend needs
    root, then runs each backend without asking again. When root is already
    needed, fzpm first refreshes that manager's metadata if the manager does not
    do it itself (`pacman -Sy` then `-S --needed --noconfirm`, `apt-get update`,
    `dnf --refresh`, `flatpak` resolving against the remote). The
    package-manager output is shown live.
-7. When `FZPM_CONFIRM=1` and the prompt is declined, it prints
+6. When `FZPM_CONFIRM=1` and the prompt is declined, it prints
    `Installation declined. Nothing was installed.` and exits without touching
    the system.
 
@@ -251,8 +251,9 @@ pins apt and passes `flatpak:amd64` as the package name.
    updates every backend (including a full `paru -Syu` when an AUR helper is
    available).
 3. Select updates (or `ALL`); with `FZPM_CONFIRM=1`, confirm. The confirmation
-   table uses the old/new versions and source already recorded from the
-   manager's update query; fzpm does not run `pacman -Si` once per update.
+   summary lists the selected packages one per row with the old/new versions
+   and source already recorded from the manager's update query; fzpm does not
+   run `pacman -Si` once per update.
 4. As with install, sudo is requested once after acceptance and every backend is
    run non-interactively. Selective pacman updates refresh the real database
    first (`pacman -Sy`), so they are still a partial upgrade; `ALL` uses the
@@ -324,9 +325,10 @@ package-manager action keeps receiving it.
   the application ID, version, origin, installation, branch and full ref,
   because that is what distinguishes two installed branches/installations. The
   available view always runs `flatpak search`, even when the app is already
-  installed. The synthetic `ALL` entry is instead a
-  short card built on demand from the same plans the action runs, including the
-  sudo wrapper when one is needed. fzpm does not colorize either view.
+  installed. The synthetic `ALL` entry is instead a short card built on demand
+  from the same plans the action runs, including the sudo wrapper when one is
+  needed; when commands are planned it also lists the cached packages currently
+  recorded as upgradable. fzpm does not colorize either view.
 - Cached lines are written to fzf before the network/backends are touched. New
   packages found by the refresh are appended to the same fzf input stream as
   they arrive, so the picker updates without a disruptive reload. The final
@@ -375,9 +377,9 @@ Backend details that matter for correctness:
   `pacman -Qu` and, on an explicit refresh, offers to run `pacman -Sy` with
   sudo instead.
   `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
-  database with `--dbpath`, so the list, confirmation table and preview agree.
+  database with `--dbpath`, so the list, confirmation summary and preview agree.
   Update rows take their repository from the sync databases while refreshing,
-  so the table does not need a `pacman -Si` per package. Installs resolve their
+  so the summary does not need a `pacman -Si` per package. Installs resolve their
   selected names with one batched `pacman -Si` call per 50 names instead of one
   process per package. The cache holds one row per name; fzpm does not apply
   repository precedence, repository-row deduplication, or version comparison.
@@ -515,7 +517,7 @@ $XDG_CACHE_HOME/fzpm/v11/
   the mode's package count still equals the sum of its backend counts, and a
   preserved statistic keeps the previous error so the reason is not lost.
   Re-enabling one of the preserved backends makes the cache stale, so its old
-  rows are rebuilt before they are trusted again. A full-upgrade table still
+  rows are rebuilt before they are trusted again. A full-upgrade summary still
   shows known rows from backends that refreshed successfully and warns when
   the list is incomplete or was invalidated by a later action.
 - A cache whose index, metadata and record shards do not agree (for example
@@ -754,6 +756,7 @@ src/
   cli.rs         command-line interface definitions
   key.rs         cache-key syntax (generic and Flatpak refs)
   stat.rs        CacheHealth, staleness rules and refresh-stat builder
+  updates.rs     cached update view shared by the summary and ALL card
   flow.rs        install/update/remove orchestration and picker cache prep
   flow/
     action.rs    ActionRunner, confirmation, execution and JSON action results
@@ -768,7 +771,7 @@ src/
       list.rs search.rs cache_cmd.rs
     refresh.rs   cache rebuild and root-refresh policy
     report.rs    JSON action result objects
-  picker.rs      picker orchestration and selection table
+  picker.rs      picker orchestration and selection list
   picker/
     fzf.rs       FzfProcess, command line and selection reading
     reload.rs    ReloadController and the --listen socket
@@ -919,7 +922,7 @@ Covered end to end:
   process groups; a test checks that a slow helper is gone after the picker
   returns, so metadata downloads cannot overlap the action;
 - concurrent refreshes serialize `checkupdates` through a lock file;
-- update tables use cached old/new versions and the sync database's repository,
+- update summaries use cached old/new versions and the sync database's repository,
   with no per-update `pacman -Si`; installs batch their detail lookup;
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;
@@ -931,15 +934,18 @@ Covered end to end:
   `pacman -S --needed --noconfirm -- <pkg>`;
 - accepting with `y` in a pty runs the install when `FZPM_CONFIRM=1`;
 - declining with `n` in a pty prints the decline message and invokes nothing;
-- by default actions proceed without a confirmation prompt;
-- with `FZPM_CONFIRM=1`, a non-interactive session without `--yes` exits with
-  code 2;
+- by default actions proceed without a confirmation prompt or selection
+  summary;
+- with `FZPM_CONFIRM=1`, the compact one-row-per-package selection summary is
+  printed with version and source, and a non-interactive session without
+  `--yes` exits with code 2;
 - remove executes `pacman -Rs --noconfirm -- <pkg>` by default and
   `pacman -R` with `--no-autoremove`; Flatpak schedules `uninstall --unused`
   by default and skips it with `--no-autoremove`;
 - only updatable packages are listed; specific and `--all` updates use the
   expected commands;
-- the picker's `ALL` entry updates everything;
+- the picker's `ALL` entry updates everything and its card lists the planned
+  commands and cached package updates only when a command will run;
 - sudo is primed once and wraps root backends, but never wraps paru;
 - backend output is shown live and captured in `--json`;
 - fzf matching is name-only: `extra` matches only package names containing

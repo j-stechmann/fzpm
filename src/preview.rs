@@ -2,10 +2,11 @@
 
 use std::process::Output;
 
-use crate::backend::{Action, Config, Manager, Plan, Preview};
+use crate::backend::{Action, Config, Manager, Preview};
 use crate::cache;
-use crate::model::{BackendId, Package};
+use crate::model::Package;
 use crate::sudo;
+use crate::updates::update_cache_state;
 use crate::util::{render_argv, run_capture};
 
 /// Render the fzf preview for `key` to stdout.
@@ -90,9 +91,10 @@ fn print_output(program: &str, args: &[String], output: &Output) {
 
 /// Build the `ALL` preview card from the manager's full-upgrade plans.
 ///
-/// Only commands from enabled and detected backends are shown, using the same
-/// planner and final argv the action will execute. Rendering this on demand
-/// keeps the picker startup path free of package-manager queries.
+/// Only packages and commands from enabled and detected backends are shown,
+/// using the same planner and final argv the action will execute. Rendering
+/// this on demand keeps the picker startup path free of package-manager
+/// queries.
 fn print_all_card(manager: &Manager) {
     crate::util::safe_print(&all_card_text(manager));
 }
@@ -103,13 +105,8 @@ fn all_card_text(manager: &Manager) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "ALL — update everything");
     let _ = writeln!(text);
-    let _ = writeln!(
-        text,
-        "Covers each enabled and available backend's full upgrade."
-    );
-    let _ = writeln!(text);
-    let packages = match cache::cached_updates() {
-        Ok(packages) => packages,
+    let (packages, notice) = match update_cache_state(manager) {
+        Ok(state) => (state.packages, state.notice),
         Err(err) => {
             let _ = writeln!(text, "Could not read the update cache: {err}");
             return text;
@@ -133,40 +130,33 @@ fn all_card_text(manager: &Manager) -> String {
             "No upgrade commands are needed for the enabled backends."
         );
     } else {
-        if manager.has(&BackendId::Aur) {
-            if manager.has(&BackendId::Pacman) {
-                let _ = writeln!(
-                    text,
-                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
-                );
-            } else {
-                let _ = writeln!(
-                    text,
-                    "The AUR helper upgrades repository packages as well as AUR packages."
-                );
-            }
+        // The warning promises that the full upgrade refreshes metadata, so
+        // only show it when a plan will actually run.
+        if let Some(warning) = notice.warning() {
+            let _ = writeln!(text, "{warning}");
+            let _ = writeln!(text);
         }
-        let _ = writeln!(
-            text,
-            "The following non-interactive commands make up the full upgrade:"
-        );
-        let _ = writeln!(text);
+        let _ = writeln!(text, "Commands to run:");
         for plan in &plans {
             let command = render_argv(&sudo::final_argv(&manager.config, plan));
             let _ = writeln!(text, "  {command}");
         }
-        if plans.iter().any(Plan::needs_credentials) && sudo::required(&manager.config) {
-            let _ = writeln!(text);
-            let _ = writeln!(
-                text,
-                "A real run asks for administrator credentials once when needed."
-            );
-        }
         let _ = writeln!(text);
-        let _ = writeln!(
-            text,
-            "The package list refreshes in the background when refresh is enabled."
-        );
+    }
+    // The cached rows are not a promise that anything will run: for example,
+    // a Flatpak cache can outlive an installation removed outside fzpm. Avoid
+    // listing packages under "No upgrade commands are needed", and call the
+    // remaining rows cached so a stale or incomplete snapshot is not mistaken
+    // for the full set of updates.
+    if !plans.is_empty() {
+        if packages.is_empty() {
+            let _ = writeln!(text, "No current cached package updates.");
+        } else {
+            let _ = writeln!(text, "Cached packages to update ({}):", packages.len());
+            for pkg in &packages {
+                let _ = writeln!(text, "{}", pkg.summary_line());
+            }
+        }
     }
     text
 }
