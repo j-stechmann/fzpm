@@ -258,11 +258,11 @@ fn missing_cache_with_no_refresh_and_no_backends() {
     }
 
     // A full upgrade does not need an update cache: the sysupgrade refreshes
-    // metadata itself. It still needs confirmation when FZPM_CONFIRM=1.
+    // metadata itself.
     let all = env.run(&["--yes", "--no-refresh", "update", "--all"]);
     assert_success(&all);
     assert!(
-        stdout(&all).contains("Running a full upgrade so the package managers"),
+        stdout(&all).contains("==> pacman") && stdout(&all).contains("Full upgrade complete."),
         "{}",
         stdout(&all)
     );
@@ -1113,7 +1113,7 @@ fn full_upgrade_warns_when_the_cached_update_list_is_stale() {
     // still exist, they are merely stale.
     let bumped = env.run(&["--yes", "install", "pacman:foo"]);
     assert_success(&bumped);
-    let dry = env.run(&["--yes", "--dry-run", "update", "--all"]);
+    let dry = env.run_with_env(&["--dry-run", "update", "--all"], &[("FZPM_CONFIRM", "1")]);
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
@@ -1126,12 +1126,19 @@ fn full_upgrade_warns_when_the_cached_update_list_is_stale() {
     );
     assert!(
         !text.contains("1.0 → 1.1"),
-        "the stale update table must not be shown:\n{text}"
+        "the stale update summary must not be shown:\n{text}"
     );
     assert!(
         stderr(&dry).contains("stale"),
         "the full upgrade must explain why the cached rows are missing:\n{}",
         stderr(&dry)
+    );
+    let card = env.run_with_env(&["__preview", "__all__"], &[("FZPM_BACKENDS", "pacman")]);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        !card_text.contains("1.0 → 1.1") && card_text.contains("No cached package updates."),
+        "the ALL card must not present stale update rows as current:\n{card_text}"
     );
 }
 
@@ -1148,6 +1155,7 @@ fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
         ("FZPM_BACKENDS", "pacman,aur"),
         ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
         ("HOME", no_home.to_str().unwrap()),
+        ("FZPM_CONFIRM", "1"),
     ];
     let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
     assert_success(&refreshed);
@@ -1158,16 +1166,15 @@ fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
     assert_eq!(json_array(&failed)["stale"]["updates"], true);
 
     // The AUR refresh failed, but pacman's update row is still known and must
-    // be shown in the table.
-    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &both);
+    // be shown in the confirmation summary.
+    let dry = env.run_with_env(&["--dry-run", "update", "--all"], &both);
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
         text.contains("Starting a full upgrade")
-            && text.contains("pacman")
             && text.contains("foo")
             && text.contains("1.0-1 → 1.1-1"),
-        "the full-upgrade table hid a successful backend's cached update:\n{text}"
+        "the full-upgrade summary hid a successful backend's cached update:\n{text}"
     );
     assert!(
         stderr(&dry).contains("incomplete"),
@@ -1199,6 +1206,7 @@ exit 0
         ("FZPM_BACKENDS", "pacman,aur"),
         ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
         ("HOME", no_home.to_str().unwrap()),
+        ("FZPM_CONFIRM", "1"),
     ];
     let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
     assert_success(&refreshed);
@@ -1220,15 +1228,14 @@ exit 0
     );
     assert_success(&filtered);
 
-    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &both);
+    let dry = env.run_with_env(&["--dry-run", "update", "--all"], &both);
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
         text.contains("Starting a full upgrade")
-            && text.contains("pacman")
             && text.contains("foo")
             && text.contains("1.0-1 → 1.1-1"),
-        "the table lost the successfully refreshed backend's row:\n{text}"
+        "the summary lost the successfully refreshed backend's row:\n{text}"
     );
     assert!(
         stderr(&dry).contains("incomplete"),
@@ -1421,7 +1428,7 @@ exit 0
     let text = stdout(&dry);
     assert!(
         !text.contains("slow-aur"),
-        "the full-upgrade table showed a row from an unavailable backend:\n{text}"
+        "the full-upgrade summary showed a row from an unavailable backend:\n{text}"
     );
     assert!(text.contains("pacman -Syu --noconfirm"), "{text}");
 }

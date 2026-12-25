@@ -189,8 +189,9 @@ fn updates_come_from_pacman_qu() {
     let all = env.run(&["--yes", "update", "--all"]);
     assert_success(&all);
     assert!(
-        stdout(&all).contains("Running a full upgrade so the package managers"),
-        "{}",
+        stdout(&all).contains("==> pacman")
+            && !stdout(&all).contains("Running a full upgrade so the package managers"),
+        "non-confirming actions must show the command without the selection summary:\n{}",
         stdout(&all)
     );
     let log = env.log_contents();

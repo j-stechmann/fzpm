@@ -8,7 +8,7 @@ use super::backend::{BackendId, Status};
 use super::{LIST_SEP, Package};
 
 impl Package {
-    /// How the version is shown in lists and the confirmation table.
+    /// How the version is shown in lists and the confirmation summary.
     ///
     /// Updates render as `old → new`; an unknown version renders as `?`.
     pub fn version_label(&self) -> String {
@@ -92,6 +92,16 @@ impl Package {
         let desc = truncate(&self.description, 88);
         let version = pad(&truncate(&self.version_label(), 28), 28);
         format!("{marker} {name}  {version}  {source}  {desc}")
+    }
+
+    /// Compact one-line summary used by the ALL preview and confirmation list.
+    pub fn summary_line(&self) -> String {
+        format!(
+            "  {}  {}  [{}]",
+            self.name,
+            self.version_label(),
+            self.source_label()
+        )
     }
 
     /// The line piped into fzf: `<name>\t<key>`. Only the name is shown;

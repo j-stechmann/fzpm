@@ -196,7 +196,7 @@ Global options: `-y/--yes`, `--dry-run`, `--json`, `-q/--quiet`,
 `--backend` can be repeated or comma separated (`--backend pacman,aur`) and
 accepts the same aliases as `FZPM_BACKENDS`, case-insensitively (`arch`,
 `paru`/`yay`, `debian`/`apt-get`, `fedora`/`rpm`). It limits the picker list,
-`list`/`search` output, the full-upgrade table and the `ALL` preview card to
+`list`/`search` output, the full-upgrade summary and the `ALL` preview card to
 the selected backends. An explicit name that the cache identifies as belonging
 only to a disabled backend, or that is pinned to a backend that is not
 available, is rejected with an explanation instead of being handed to a
@@ -206,7 +206,7 @@ installed evidence exists and does not contain the name, fzpm refuses instead
 of assuming the package is installed. A canonical backend prefix (`apt:name`)
 is an explicit pass-through override for that check. The AUR helper's
 full sysupgrade always includes repository packages, so an AUR-filtered
-`update --all` still updates both, as the `ALL` card explains.
+`update --all` still updates both, as the `ALL` card's planned command shows.
 Package names may be prefixed with a backend to disambiguate duplicates:
 `fzpm install aur:yay-bin`, `fzpm remove flatpak:org.example.App`. Apt
 installed rows are keyed by the dpkg package name; multiarch stanzas that
@@ -375,7 +375,7 @@ Backend details that matter for correctness:
   `pacman -Qu` and, on an explicit refresh, offers to run `pacman -Sy` with
   sudo instead.
   `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
-  database with `--dbpath`, so the list, confirmation table and preview agree.
+  database with `--dbpath`, so the list, confirmation summary and preview agree.
   Update rows take their repository from the sync databases while refreshing,
   so the table does not need a `pacman -Si` per package. Installs resolve their
   selected names with one batched `pacman -Si` call per 50 names instead of one
@@ -515,7 +515,7 @@ $XDG_CACHE_HOME/fzpm/v11/
   the mode's package count still equals the sum of its backend counts, and a
   preserved statistic keeps the previous error so the reason is not lost.
   Re-enabling one of the preserved backends makes the cache stale, so its old
-  rows are rebuilt before they are trusted again. A full-upgrade table still
+  rows are rebuilt before they are trusted again. A full-upgrade summary still
   shows known rows from backends that refreshed successfully and warns when
   the list is incomplete or was invalidated by a later action.
 - A cache whose index, metadata and record shards do not agree (for example

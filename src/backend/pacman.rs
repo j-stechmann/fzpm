@@ -167,7 +167,7 @@ impl Pacman {
         names.sort();
         names.dedup();
 
-        // Descriptive metadata for the list/cache. The confirmation table and
+        // Descriptive metadata for the list/cache. The confirmation summary and
         // preview ask the same scratch database with `-Si`/`-Sii`.
         let (mut entries, errors) = self.sync_entries(dbpath.as_deref());
 
@@ -247,7 +247,7 @@ impl Pacman {
             return Ok(0);
         }
 
-        // Fill the repository for the confirmation table from the same sync
+        // Fill the repository for the confirmation summary from the same sync
         // databases pacman used. This avoids a `pacman -Si` per update just to
         // label its source; the version still comes from `-Qu`.
         let (sync_entries, _) = self.sync_entries(dbpath.as_deref());
