@@ -22,7 +22,7 @@ fn preview_all_unknown_aur_missing_and_errors() {
     assert_success(&all);
     assert!(stdout(&all).contains("ALL — update everything"));
     assert!(
-        stdout(&all).contains("The following non-interactive commands make up the full upgrade"),
+        stdout(&all).contains("Commands to run:"),
         "{}",
         stdout(&all)
     );
@@ -32,23 +32,26 @@ fn preview_all_unknown_aur_missing_and_errors() {
         stdout(&all)
     );
     assert!(
+        !stdout(&all).contains("Covers each enabled")
+            && !stdout(&all).contains("administrator credentials")
+            && !stdout(&all).contains("refreshes in the background"),
+        "the ALL card must not explain backend or runtime details:\n{}",
+        stdout(&all)
+    );
+    assert!(
         !stdout(&all).contains("flatpak"),
         "the ALL card must not advertise an undetected backend:\n{}",
         stdout(&all)
     );
 
     // The card and the action share `sudo::final_argv`, so a plan that needs
-    // root must show the wrapper as well as the credentials explanation.
+    // root must show the wrapper.
     let sudo_card = env.run_with_env(&["__preview", "__all__"], &[("FZPM_NO_SUDO", "")]);
     assert_success(&sudo_card);
     let sudo_text = stdout(&sudo_card);
     assert!(
         sudo_text.contains("sudo -- ") && sudo_text.contains("pacman -Syu --noconfirm"),
         "the ALL card must show the executed sudo wrapper:\n{sudo_text}"
-    );
-    assert!(
-        sudo_text.contains("A real run asks for administrator credentials once when needed."),
-        "the ALL card must explain the credentials prompt:\n{sudo_text}"
     );
 
     // An enabled-but-unavailable backend must be excluded by detection, not
@@ -78,10 +81,6 @@ fn preview_all_unknown_aur_missing_and_errors() {
     let both_all = env.run_with_env(&["__preview", "__all__"], &both);
     assert_success(&both_all);
     let both_text = stdout(&both_all);
-    assert!(
-        both_text.contains("The AUR helper upgrades repositories and AUR packages"),
-        "the card must explain why pacman is not listed separately:\n{both_text}"
-    );
     assert!(both_text.contains("paru"), "{both_text}");
     assert!(
         both_text.contains("-Syu --sudoloop --noconfirm"),
@@ -91,10 +90,7 @@ fn preview_all_unknown_aur_missing_and_errors() {
         !both_text.contains("pacman -Syu"),
         "an available AUR helper must replace the pacman sysupgrade:\n{both_text}"
     );
-    assert!(
-        both_text.contains("pacman is not listed separately"),
-        "the card must explain why pacman has no command of its own:\n{both_text}"
-    );
+    assert!(!both_text.contains("AUR helper upgrades"), "{both_text}");
     assert!(!both_text.contains("flatpak"), "{both_text}");
 
     let aur_only = env.run_with_env(
@@ -106,9 +102,8 @@ fn preview_all_unknown_aur_missing_and_errors() {
     );
     assert_success(&aur_only);
     assert!(
-        stdout(&aur_only)
-            .contains("The AUR helper upgrades repository packages as well as AUR packages"),
-        "an AUR-only full upgrade must disclose the repository packages it also updates:\n{}",
+        stdout(&aur_only).contains("paru") && stdout(&aur_only).contains("Commands to run:"),
+        "an AUR-only full upgrade must still show its planned command:\n{}",
         stdout(&aur_only)
     );
 
@@ -1210,6 +1205,17 @@ exit 0
     assert_success(&card);
     let card_text = stdout(&card);
     assert!(
+        card_text.contains("Packages to update (1):")
+            && card_text
+                .lines()
+                .any(|line| line.starts_with("  org.example.App  ") && line.contains("2.0")),
+        "the ALL card must list the cached package update:\n{card_text}"
+    );
+    assert!(
+        card_text.find("Commands to run:").unwrap() < card_text.find("Packages to update").unwrap(),
+        "the ALL card must keep commands visible above a long package list:\n{card_text}"
+    );
+    assert!(
         card_text.contains("--installation=custom"),
         "the ALL card must address the named installation by its id:\n{card_text}"
     );
@@ -1849,16 +1855,16 @@ exit 0
         stdout(&dry)
     );
 
+    let confirm_envs = [envs[0], envs[1], ("FZPM_CONFIRM", "1")];
     let both_refs = env.run_with_env(
         &[
             "--no-refresh",
-            "--yes",
             "--dry-run",
             "remove",
             "flatpak:org.example.App/x86_64/stable",
             "flatpak:org.example.App/x86_64/beta",
         ],
-        &envs,
+        &confirm_envs,
     );
     assert_success(&both_refs);
     let text = stdout(&both_refs);
@@ -1869,7 +1875,7 @@ exit 0
     );
     assert!(
         text.contains("(system, stable)") && text.contains("(system, beta)"),
-        "the confirmation table must distinguish installed refs:\n{text}"
+        "the confirmation summary must distinguish installed refs:\n{text}"
     );
 
     let missing_ref = env.run_with_env(
@@ -2655,15 +2661,10 @@ exit 0
         assert_success(&refreshed);
     }
 
+    let confirm_envs = [envs[0], envs[1], ("FZPM_CONFIRM", "1")];
     let install = env.run_with_env(
-        &[
-            "--no-refresh",
-            "--yes",
-            "--dry-run",
-            "install",
-            "org.example.App",
-        ],
-        &envs,
+        &["--no-refresh", "--dry-run", "install", "org.example.App"],
+        &confirm_envs,
     );
     assert_success(&install);
     let table = stdout(&install);

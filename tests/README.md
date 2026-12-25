@@ -119,7 +119,7 @@ Ubuntu 26.10 and Fedora, installs each distro's own `fzf` and `tmux`, and drives
 the real picker through a pty. It checks the full-screen layout, name-only
 list, below-the-list preview with the manager's stanza, bottom key-hint label,
 inherited `FZF_DEFAULT_OPTS` foreground color, search and no-match states, `alt-p`
-preview toggling, the confirmation table, cancellation exit codes, the update
+preview toggling, the confirmation summary, cancellation exit codes, the update
 `ALL` card, and an 80x24 terminal. Plain-text and ANSI screen captures are
 written to `target/visual-artifacts/<slug>/` (for example
 `target/visual-artifacts/archlinux_latest/`); see `tests/visual/README.md` for

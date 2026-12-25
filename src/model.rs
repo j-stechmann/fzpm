@@ -199,6 +199,13 @@ mod tests {
     }
 
     #[test]
+    fn summary_line_is_compact_and_single_line() {
+        let pkg = sample();
+        assert_eq!(pkg.summary_line(), "  neovim  0.12.5-1 → 0.12.6-1  [extra]");
+        assert_eq!(pkg.summary_line().lines().count(), 1);
+    }
+
+    #[test]
     fn display_keeps_columns_aligned_for_long_values() {
         let mut short = sample();
         short.name = "x".into();

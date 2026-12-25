@@ -2,9 +2,9 @@
 
 use std::process::Output;
 
-use crate::backend::{Action, Config, Manager, Plan, Preview};
+use crate::backend::{Action, Config, Manager, Preview};
 use crate::cache;
-use crate::model::{BackendId, Package};
+use crate::model::Package;
 use crate::sudo;
 use crate::util::{render_argv, run_capture};
 
@@ -90,9 +90,10 @@ fn print_output(program: &str, args: &[String], output: &Output) {
 
 /// Build the `ALL` preview card from the manager's full-upgrade plans.
 ///
-/// Only commands from enabled and detected backends are shown, using the same
-/// planner and final argv the action will execute. Rendering this on demand
-/// keeps the picker startup path free of package-manager queries.
+/// Only packages and commands from enabled and detected backends are shown,
+/// using the same planner and final argv the action will execute. Rendering
+/// this on demand keeps the picker startup path free of package-manager
+/// queries.
 fn print_all_card(manager: &Manager) {
     crate::util::safe_print(&all_card_text(manager));
 }
@@ -103,13 +104,29 @@ fn all_card_text(manager: &Manager) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "ALL — update everything");
     let _ = writeln!(text);
-    let _ = writeln!(
-        text,
-        "Covers each enabled and available backend's full upgrade."
-    );
-    let _ = writeln!(text);
-    let packages = match cache::cached_updates() {
-        Ok(packages) => packages,
+    let packages = match cache::load_update_snapshot() {
+        Ok(Some(snapshot)) => {
+            let fresh: std::collections::HashSet<String> =
+                crate::stat::CacheHealth::from_snapshot(&snapshot)
+                    .fresh_set()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+            if snapshot.generation_stale || snapshot.generation != cache::generation() {
+                Vec::new()
+            } else {
+                snapshot
+                    .packages
+                    .into_iter()
+                    .filter(|pkg| {
+                        !pkg.is_all_marker()
+                            && manager.allows(&pkg.backend)
+                            && fresh.contains(pkg.backend.as_str())
+                    })
+                    .collect()
+            }
+        }
+        Ok(None) => Vec::new(),
         Err(err) => {
             let _ = writeln!(text, "Could not read the update cache: {err}");
             return text;
@@ -132,41 +149,24 @@ fn all_card_text(manager: &Manager) -> String {
             text,
             "No upgrade commands are needed for the enabled backends."
         );
-    } else {
-        if manager.has(&BackendId::Aur) {
-            if manager.has(&BackendId::Pacman) {
-                let _ = writeln!(
-                    text,
-                    "The AUR helper upgrades repositories and AUR packages; pacman is not listed separately."
-                );
-            } else {
-                let _ = writeln!(
-                    text,
-                    "The AUR helper upgrades repository packages as well as AUR packages."
-                );
-            }
+        if !packages.is_empty() {
+            let _ = writeln!(text);
         }
-        let _ = writeln!(
-            text,
-            "The following non-interactive commands make up the full upgrade:"
-        );
-        let _ = writeln!(text);
+    } else {
+        let _ = writeln!(text, "Commands to run:");
         for plan in &plans {
             let command = render_argv(&sudo::final_argv(&manager.config, plan));
             let _ = writeln!(text, "  {command}");
         }
-        if plans.iter().any(Plan::needs_credentials) && sudo::required(&manager.config) {
-            let _ = writeln!(text);
-            let _ = writeln!(
-                text,
-                "A real run asks for administrator credentials once when needed."
-            );
-        }
         let _ = writeln!(text);
-        let _ = writeln!(
-            text,
-            "The package list refreshes in the background when refresh is enabled."
-        );
+    }
+    if !packages.is_empty() {
+        let _ = writeln!(text, "Packages to update ({}):", packages.len());
+        for pkg in &packages {
+            let _ = writeln!(text, "{}", pkg.summary_line());
+        }
+    } else if !plans.is_empty() {
+        let _ = writeln!(text, "No cached package updates.");
     }
     text
 }

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The update picker's `ALL` card now lists the cached packages and the commands
+  that will run instead of explaining backend and runtime behavior. The
+  pre-action selection summary uses the same one-package-per-row format and is
+  only printed when confirmation is enabled.
+
 ## [0.6.3] - 2026-12-16
 
 This release adds the project changelog and tightens the release packaging

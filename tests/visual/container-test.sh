@@ -271,10 +271,9 @@ check_not_contains() {
 
 confirmation_has_package() {
     file="$1"
-    backend="$2"
-    name="$3"
-    awk -v backend="$backend" -v name="$name" '
-        $1 == backend && $2 == name { found = 1 }
+    name="$2"
+    awk -v name="$name" '
+        $1 == name { found = 1 }
         END { exit(found ? 0 : 1) }
     ' "$file"
 }
@@ -282,13 +281,12 @@ confirmation_has_package() {
 check_confirmation_package() {
     label="$1"
     file="$2"
-    backend="$3"
-    name="$4"
-    if ! confirmation_has_package "$file" "$backend" "$name"; then
+    name="$3"
+    if ! confirmation_has_package "$file" "$name"; then
         say "--- confirmation ($label) ---"
         cat "$file"
         say "--- expected row ---"
-        printf '%s %s\n' "$backend" "$name"
+        printf '%s\n' "$name"
         fail "$label"
     fi
     pass "$label"
@@ -586,12 +584,12 @@ capture install-preview-restored
 check_matches "alt-p restores the preview" "$ART/install-preview-restored.txt" "$PREVIEW_RE"
 
 # ---------------------------------------------------------------------------
-# Selection and confirmation table.
+# Selection and confirmation summary.
 # ---------------------------------------------------------------------------
-say "-- install picker: multi-select and confirmation table"
+say "-- install picker: multi-select and confirmation summary"
 # fzf's default layout puts the first input row at the bottom. TAB selects
 # that row and moves down (a no-op at the edge), so Up then TAB selects the
-# next row above it and the confirmation table gets two packages.
+# next row above it and the confirmation summary gets two packages.
 tmux send-keys -t "$SESS" Tab
 sleep 0.3
 tmux send-keys -t "$SESS" Up
@@ -605,41 +603,29 @@ if ! wait_for "Proceed with installation? [y/N]" 200; then
 fi
 capture install-confirm
 
-check_contains "confirmation shows the table header" "$ART/install-confirm.txt" "BACKEND"
-check_contains "confirmation shows the package column" "$ART/install-confirm.txt" "PACKAGE"
-check_contains "confirmation shows the version column" "$ART/install-confirm.txt" "VERSION"
-check_contains "confirmation shows the source column" "$ART/install-confirm.txt" "SOURCE"
-check_contains "confirmation uses the manager's backend name" "$ART/install-confirm.txt" "$MANAGER"
 check_contains "confirmation includes both selected packages" "$ART/install-confirm.txt" \
     "The following 2 packages will be installed:"
 check_confirmation_package "confirmation includes the first selected package" \
-    "$ART/install-confirm.txt" "$MANAGER" "$first"
+    "$ART/install-confirm.txt" "$first"
 check_confirmation_package "confirmation includes the second selected package" \
-    "$ART/install-confirm.txt" "$MANAGER" "$second"
+    "$ART/install-confirm.txt" "$second"
+check_not_contains "confirmation omits the old column header" "$ART/install-confirm.txt" "BACKEND"
 check_contains "confirmation asks before changing the system" "$ART/install-confirm.txt" \
     "Proceed with installation? [y/N]"
 if ! grep -Eq "${esc}\\[[0-9;]*m" "$ART/install-confirm.ansi" 2>/dev/null; then
-    fail "the confirmation table did not emit ANSI styling"
+    fail "the confirmation summary did not emit ANSI styling"
 fi
-pass "confirmation table carries ANSI styling"
+pass "confirmation summary carries ANSI styling"
 
-# The header and both selected rows must start at the same two-space indent, so
-# the package names sit under PACKAGE rather than shifting the columns.
-header_line="$(line_of "BACKEND" "$ART/install-confirm.txt")"
-header="$(sed -n "${header_line}p" "$ART/install-confirm.txt")"
-case "$header" in
-    "  BACKEND"*) ;;
-    *) fail "confirmation header is not indented consistently: $header" ;;
-esac
-for offset in 1 2; do
-    row_line=$((header_line + offset))
-    row="$(sed -n "${row_line}p" "$ART/install-confirm.txt")"
+# Both selected rows share the compact list's two-space gutter.
+for name in "$first" "$second"; do
+    row="$(awk -v name="$name" '$1 == name { print; exit }' "$ART/install-confirm.txt")"
     case "$row" in
         "  "*) ;;
-        *) fail "confirmation row $offset is not indented consistently: $row" ;;
+        *) fail "confirmation row for $name is not indented consistently: $row" ;;
     esac
 done
-pass "confirmation header and both selected rows share the same left gutter"
+pass "confirmation package rows share the same left gutter"
 
 tmux send-keys -t "$SESS" n
 tmux send-keys -t "$SESS" Enter
@@ -702,8 +688,8 @@ check_list_row "update picker shows update rows" "$ART/update-initial.txt" "$upd
 check_not_contains "update picker hides the first internal package key" "$ART/update-initial.txt" "$update_key"
 check_not_contains "update picker hides backend key prefixes" "$ART/update-initial.txt" "$MANAGER:"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
-check_contains "update picker explains the full upgrade" "$ART/update-initial.txt" \
-    "Covers each enabled and available backend's full upgrade."
+check_contains "update picker lists the packages the ALL action will update" \
+    "$ART/update-initial.txt" "Packages to update ($updates_total):"
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
@@ -727,7 +713,7 @@ expected_commands="$(printf '%s\n' "$dry" |
     sed -n 's/^\$ //p' |
     normalize_command |
     sort)"
-card_commands="$(sed -n '/The following non-interactive commands/,/The package list refreshes/p' \
+card_commands="$(sed -n '/Commands to run:/,/Packages to update/p' \
     /tmp/fzpm-visual-all-card.txt |
     sed -n 's/^.*│  \{2,\}\(.*[^ ]\) *│$/\1/p' |
     normalize_command |

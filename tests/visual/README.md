@@ -84,7 +84,7 @@ updates), then drives `fzpm` through tmux and captures the rendered pane:
   count is present, and search filters by name while a no-match query shows
   `0/<total>` without a stale row;
 - `alt-p` hides and restores the preview;
-- `TAB` + `ENTER` opens the BACKEND/PACKAGE/VERSION/SOURCE confirmation table
+- `TAB` + `ENTER` opens the compact one-row-per-package confirmation summary
   with both selected package names; declining prints the decline message and
   exits 0;
 - `ESC` cancels install, update and remove with exit 130 and the correct

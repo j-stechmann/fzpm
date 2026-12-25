@@ -13,7 +13,6 @@ use crate::cache::{self, Mode};
 use crate::cancel::CancelToken;
 use crate::error::{AppError, Result};
 use crate::model::Package;
-use crate::util::{color_enabled, pad};
 
 mod fzf;
 mod reload;
@@ -303,40 +302,13 @@ fn parse_selection(lines: &[String]) -> (Vec<String>, bool) {
     (selected_keys, all_selected)
 }
 
-/// Print a compact selection table used before the confirmation prompt.
-pub fn selection_table(packages: &[Package]) -> String {
-    let color = color_enabled();
-    let versions: Vec<String> = packages.iter().map(Package::version_label).collect();
-    let mut backend_width = 8;
-    let mut name_width = 8;
-    let mut version_width = 8;
-    let mut source_width = 8;
-    for (pkg, version) in packages.iter().zip(versions.iter()) {
-        backend_width = backend_width.max(pkg.backend.label().len());
-        name_width = name_width.max(pkg.name.chars().count());
-        version_width = version_width.max(version.chars().count());
-        source_width = source_width.max(pkg.source_label().chars().count());
-    }
-    let header = format!(
-        "  {}  {}  {}  {}",
-        pad("BACKEND", backend_width),
-        pad("PACKAGE", name_width),
-        pad("VERSION", version_width),
-        pad("SOURCE", source_width)
-    );
-    let mut out = String::new();
-    out.push_str(&crate::util::paint(color, "1", header.trim_end()));
-    out.push('\n');
-    for (pkg, version) in packages.iter().zip(versions.iter()) {
-        out.push_str(&format!(
-            "  {}  {}  {}  {}\n",
-            pad(pkg.backend.label(), backend_width),
-            pad(&pkg.name, name_width),
-            pad(version, version_width),
-            pad(&pkg.source_label(), source_width)
-        ));
-    }
-    out.trim_end().to_string()
+/// Print a compact selection list used before the confirmation prompt.
+pub fn selection_list(packages: &[Package]) -> String {
+    packages
+        .iter()
+        .map(Package::summary_line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(all(test, unix))]

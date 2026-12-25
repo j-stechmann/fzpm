@@ -381,7 +381,8 @@ esac
     env.add_update("foo", "0.9-1", "1.0-1");
     refresh(&env, "updates");
     env.clear_log();
-    let dry = env.run(&["--yes", "--dry-run", "update", "foo"]);
+    let confirm = [("FZPM_CONFIRM", "1")];
+    let dry = env.run_with_env(&["--dry-run", "update", "foo"], &confirm);
     assert_success(&dry);
     let text = stdout(&dry);
     // Update rows come from the update cache: the manager's old/new versions
@@ -426,7 +427,7 @@ esac
     let refreshed = install_env.run(&["cache", "refresh", "--mode", "available", "--json"]);
     assert_success(&refreshed);
     install_env.clear_log();
-    let install = install_env.run(&["--yes", "--dry-run", "install", "foo", "bar"]);
+    let install = install_env.run_with_env(&["--dry-run", "install", "foo", "bar"], &confirm);
     assert_success(&install);
     let text = stdout(&install);
     assert!(text.contains("9.9-1"), "{text}");
@@ -459,9 +460,14 @@ exit 0
         &envs,
     );
     assert_success(&refreshed);
+    let confirm_envs = [
+        ("FZPM_BACKENDS", envs[0].1),
+        ("FZPM_FLATPAK_CMD", envs[1].1),
+        ("FZPM_CONFIRM", "1"),
+    ];
     let dry = flatpak_env.run_with_env(
-        &["--yes", "--dry-run", "install", "flatpak:org.example.App"],
-        &envs,
+        &["--dry-run", "install", "flatpak:org.example.App"],
+        &confirm_envs,
     );
     assert_success(&dry);
     let text = stdout(&dry);

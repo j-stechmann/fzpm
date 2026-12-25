@@ -506,7 +506,7 @@ fn print_cancelled(app: &App, action: Action) -> Result<()> {
     Ok(())
 }
 
-/// A single read of the update cache used for both the full-upgrade table and
+/// A single read of the update cache used for both the full-upgrade summary and
 /// its warnings.
 ///
 /// Loading the metadata once keeps the displayed rows, the "stale" warning and
