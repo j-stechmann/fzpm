@@ -2,7 +2,7 @@
 # Maintainer: Jonathan Stechmann <69059260+j-stechmann@users.noreply.github.com>
 
 pkgname=fzpm
-pkgver=0.6.3
+pkgver=0.6.4
 pkgrel=1
 pkgdesc='An instant, automation-friendly fzf frontend for any package manager'
 arch=('x86_64' 'aarch64')
@@ -27,7 +27,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # packaging/update-checksums.sh records the checksum of the release archive
 # once the tag is public. A version bump puts the SKIP placeholder back,
 # because the archive of the new version does not exist before its tag.
-sha256sums=('b974934b8be8df2a39be2fbc6ce91a3f02c6f3d138d28c2db15834e4bd180d38')
+sha256sums=('SKIP')
 
 build() {
     cd "$pkgname-$pkgver"
