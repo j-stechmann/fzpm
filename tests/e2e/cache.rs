@@ -510,6 +510,15 @@ fn skipped_privileged_metadata_refresh_is_not_reported_as_no_updates() {
         );
     }
 
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("may be out of date")
+            && card_text.contains("No current cached package updates."),
+        "the ALL card must warn about skipped metadata:\n{card_text}"
+    );
+
     let available = env.run_with_env(
         &["cache", "refresh", "--mode", "available", "--json"],
         &envs,
@@ -1137,8 +1146,39 @@ fn full_upgrade_warns_when_the_cached_update_list_is_stale() {
     assert_success(&card);
     let card_text = stdout(&card);
     assert!(
-        !card_text.contains("1.0 → 1.1") && card_text.contains("No cached package updates."),
+        !card_text.contains("1.0 → 1.1")
+            && card_text.contains("cached update list is stale")
+            && card_text.contains("No current cached package updates."),
         "the ALL card must not present stale update rows as current:\n{card_text}"
+    );
+}
+
+#[test]
+fn all_card_warns_when_the_update_cache_is_unusable() {
+    let env = TestEnv::new();
+    env.pacman_script();
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_update("foo", "1.0-1", "1.1-1");
+    refresh(&env, "updates");
+
+    let records = env.cache.join("v11/updates/records");
+    let shard = fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("tsv"))
+        .expect("an update record shard");
+    fs::remove_file(&shard).unwrap();
+
+    let card = env.run_with_env(&["__preview", "__all__"], &[("FZPM_BACKENDS", "pacman")]);
+    assert_success(&card);
+    let text = stdout(&card);
+    assert!(
+        text.contains("cached update list is unusable or incomplete")
+            && !text.contains("1.0 → 1.1")
+            && text.contains("No current cached package updates."),
+        "the ALL card must warn about an unusable cache instead of hiding it:\n{text}"
     );
 }
 
@@ -1180,6 +1220,17 @@ fn full_upgrade_shows_successful_rows_when_another_backend_failed() {
         stderr(&dry).contains("incomplete"),
         "the action must say that the cached update list is incomplete:\n{}",
         stderr(&dry)
+    );
+
+    let card = env.run_with_env(&["__preview", "__all__"], &both);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("cached update list is incomplete")
+            && card_text.contains("Cached packages to update (1):")
+            && card_text.contains("foo")
+            && card_text.contains("1.0-1 → 1.1-1"),
+        "the ALL card must warn about the incomplete cache and keep the fresh rows:\n{card_text}"
     );
 }
 
@@ -1241,6 +1292,17 @@ exit 0
         stderr(&dry).contains("incomplete"),
         "the action must warn when a visible backend has no current statistics:\n{}",
         stderr(&dry)
+    );
+
+    let card = env.run_with_env(&["__preview", "__all__"], &both);
+    assert_success(&card);
+    let card_text = stdout(&card);
+    assert!(
+        card_text.contains("cached update list is incomplete")
+            && card_text.contains("Cached packages to update (1):")
+            && card_text.contains("foo")
+            && !card_text.contains("slow-aur"),
+        "the ALL card must warn about the unrefreshed backend and hide its rows:\n{card_text}"
     );
 }
 

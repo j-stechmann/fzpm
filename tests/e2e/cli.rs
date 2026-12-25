@@ -388,8 +388,15 @@ esac
     // Update rows come from the update cache: the manager's old/new versions
     // and the source already recorded during the refresh. A `pacman -Si` per
     // update would make large selections crawl.
-    assert!(text.contains("0.9-1 → 1.0-1"), "{text}");
-    assert!(text.contains("extra"), "{text}");
+    assert!(
+        text.contains("The following 1 package will be updated:")
+            && text
+                .lines()
+                .any(|line| line == "  foo  0.9-1 → 1.0-1  [extra]")
+            && !text.contains("BACKEND")
+            && !text.contains("PACKAGE"),
+        "the confirmation summary must use the compact one-row format:\n{text}"
+    );
     assert!(!text.contains("1.2.3-1"), "{text}");
     assert!(
         !env.log_contents().contains("pacman -Si"),

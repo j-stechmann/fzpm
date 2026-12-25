@@ -18,6 +18,9 @@ fuzz_target!(|data: &[u8]| {
         let _ = again.display();
         let _ = again.source_label();
         let _ = again.index_line();
+        let summary = again.summary_line();
+        assert_eq!(summary.lines().count(), 1, "{summary:?}");
+        assert!(!summary.chars().any(char::is_control), "{summary:?}");
         assert!(!again.is_all_marker() || again.key == "__all__");
     }
 

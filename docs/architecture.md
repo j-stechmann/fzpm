@@ -11,6 +11,7 @@ main.rs (clap)
   → flow.rs (ActionRunner, explicit-name resolution, commands)
       → backend/ (Backend trait, Manager, static registry)
       → cache/ (Snapshot, writers, locks, generation tokens)
+      → updates.rs (shared cached update view for summaries and the ALL card)
       → picker/ (fzf session, live refresh writer, reload, signals)
       → preview.rs (backend-owned info-card commands)
       → sudo.rs / cancel.rs / terminal.rs
@@ -38,6 +39,10 @@ with explicit locking and validation.
 - `flow/report.rs` — JSON action/command result objects.
 - `stat.rs` — `CacheHealth`, the one definition of fresh/stale coverage, and
   the shared refresh-stat builder used by synchronous refresh and the picker.
+- `updates.rs` — one locked read of the update cache for the full-upgrade
+  summary and the `ALL` preview card: filters rows to the enabled backends and
+  fresh snapshots, and reports stale, metadata-stale, incomplete or unusable
+  state to both consumers.
 - `key.rs` — cache-key syntax: generic `backend:repo:scope:name` and Flatpak
   installed/update refs (`flatpak:origin:installation:app:branch:arch`).
 - `backend/` — the `Backend` trait (`api.rs`), `Manager` and refresh

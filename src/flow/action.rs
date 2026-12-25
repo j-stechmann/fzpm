@@ -273,24 +273,11 @@ fn describe_selection(
         app.out
             .essential(paint(color_enabled(), "1", heading.trim_end()));
     }
-    if all && let Some(notice) = update_notice {
-        if notice.unusable {
-            app.out.warn(
-                "The cached update list is unusable or incomplete; the full upgrade refreshes metadata itself.",
-            );
-        } else if notice.stale {
-            app.out.warn(
-                "The cached update list is stale because a package action changed the system since it was built; the full upgrade refreshes metadata itself.",
-            );
-        } else if notice.incomplete {
-            app.out.warn(
-                "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
-            );
-        } else if notice.metadata_stale {
-            app.out.warn(
-                "The cached update list may be out of date because a backend's metadata refresh was skipped or failed; the full upgrade refreshes metadata itself.",
-            );
-        }
+    if all
+        && let Some(notice) = update_notice
+        && let Some(warning) = notice.warning()
+    {
+        app.out.warn(warning);
     }
     if show_summary && !packages.is_empty() {
         app.out.essential(picker::selection_list(packages));

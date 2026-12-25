@@ -688,8 +688,8 @@ check_list_row "update picker shows update rows" "$ART/update-initial.txt" "$upd
 check_not_contains "update picker hides the first internal package key" "$ART/update-initial.txt" "$update_key"
 check_not_contains "update picker hides backend key prefixes" "$ART/update-initial.txt" "$MANAGER:"
 check_contains "update picker explains the ALL action" "$ART/update-initial.txt" "ALL — update everything"
-check_contains "update picker lists the packages the ALL action will update" \
-    "$ART/update-initial.txt" "Packages to update ($updates_total):"
+check_contains "update picker lists the cached packages the ALL action will update" \
+    "$ART/update-initial.txt" "Cached packages to update ($updates_total):"
 # Inspect only the preview card: package rows are not backend commands and a
 # package name must not make an absence check fail by accident.
 sed -n '/ALL — update everything/,$p' "$ART/update-initial.txt" >/tmp/fzpm-visual-all-card.txt
@@ -713,7 +713,7 @@ expected_commands="$(printf '%s\n' "$dry" |
     sed -n 's/^\$ //p' |
     normalize_command |
     sort)"
-card_commands="$(sed -n '/Commands to run:/,/Packages to update/p' \
+card_commands="$(sed -n '/Commands to run:/,/Cached packages to update/p' \
     /tmp/fzpm-visual-all-card.txt |
     sed -n 's/^.*│  \{2,\}\(.*[^ ]\) *│$/\1/p' |
     normalize_command |

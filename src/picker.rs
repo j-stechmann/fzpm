@@ -302,7 +302,7 @@ fn parse_selection(lines: &[String]) -> (Vec<String>, bool) {
     (selected_keys, all_selected)
 }
 
-/// Print a compact selection list used before the confirmation prompt.
+/// Format the compact selection list used before the confirmation prompt.
 pub fn selection_list(packages: &[Package]) -> String {
     packages
         .iter()

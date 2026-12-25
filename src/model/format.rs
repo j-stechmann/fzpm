@@ -95,12 +95,15 @@ impl Package {
     }
 
     /// Compact one-line summary used by the ALL preview and confirmation list.
+    ///
+    /// Every field is sanitized so a package manager's metadata cannot inject
+    /// tabs, line breaks or terminal control sequences into either view.
     pub fn summary_line(&self) -> String {
         format!(
             "  {}  {}  [{}]",
-            self.name,
-            self.version_label(),
-            self.source_label()
+            sanitize_field(&self.name),
+            sanitize_field(&self.version_label()),
+            sanitize_field(&self.source_label())
         )
     }
 
