@@ -1,6 +1,6 @@
 pkgbase = fzpm-git
 	pkgdesc = An instant, automation-friendly fzf frontend for any package manager (VCS)
-	pkgver = 0.6.3
+	pkgver = 0.6.4
 	pkgrel = 1
 	url = https://github.com/j-stechmann/fzpm
 	arch = x86_64

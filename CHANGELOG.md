@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-25
+
+This release simplifies the update picker's `ALL` card and the pre-action
+selection summary. The command line, JSON output, exit codes, cache format,
+backends and package-manager commands are unchanged.
+
 ### Changed
 
 - The update picker's `ALL` card now lists the cached packages and the commands
@@ -239,7 +245,8 @@ The first published version.
 - Test coverage across CLI and end-to-end flows, fuzz regressions, libFuzzer
   targets, LLVM coverage and a Podman distro matrix.
 
-[Unreleased]: https://github.com/j-stechmann/fzpm/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/j-stechmann/fzpm/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/j-stechmann/fzpm/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/j-stechmann/fzpm/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/j-stechmann/fzpm/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/j-stechmann/fzpm/compare/v0.6.0...v0.6.1
