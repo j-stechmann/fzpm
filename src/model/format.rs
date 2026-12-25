@@ -74,7 +74,7 @@ impl Package {
         }
     }
 
-    /// Human readable list line (used by the selection table and `fzpm list`).
+    /// Human readable list line (used by the selection list and `fzpm list`).
     pub fn display(&self) -> String {
         if self.is_all_marker() {
             return format!(

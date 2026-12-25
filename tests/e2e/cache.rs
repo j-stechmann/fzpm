@@ -1371,7 +1371,10 @@ esac
 exit 0
 "#,
     );
-    env.add_sync("extra", "foo", "1.0-1", "foo");
+    env.add_sync("extra", "foo", "1.1-1", "foo");
+    env.add_installed("foo", "1.0-1", "foo");
+    env.add_installed("slow-aur", "1.0-1", "AUR package");
+    env.add_update("foo", "1.0-1", "1.1-1");
     let both = [
         ("FZPM_BACKENDS", "pacman,aur"),
         ("FZPM_AUR_HELPER", aur.to_str().unwrap()),
@@ -1423,18 +1426,21 @@ exit 0
         "the picker listed a row from an unavailable backend: {listed}"
     );
 
-    let dry = env.run_with_env(&["--yes", "--dry-run", "update", "--all"], &hidden);
+    let hidden_confirm = [hidden[0], hidden[1], ("FZPM_CONFIRM", "1")];
+    let dry = env.run_with_env(&["--dry-run", "update", "--all"], &hidden_confirm);
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
-        !text.contains("slow-aur"),
+        text.contains("Starting a full upgrade")
+            && text.contains("foo")
+            && !text.contains("slow-aur"),
         "the full-upgrade summary showed a row from an unavailable backend:\n{text}"
     );
     assert!(text.contains("pacman -Syu --noconfirm"), "{text}");
 }
 
 #[test]
-fn full_upgrade_table_hides_disabled_backends() {
+fn full_upgrade_summary_hides_disabled_backends() {
     let env = TestEnv::new();
     env.pacman_script();
     let aur = env.script(
@@ -1457,22 +1463,18 @@ exit 0
     let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &both);
     assert_success(&refreshed);
 
+    let confirm = [both[0], both[1], ("FZPM_CONFIRM", "1")];
     let dry = env.run_with_env(
-        &[
-            "--backend",
-            "pacman",
-            "--yes",
-            "--dry-run",
-            "update",
-            "--all",
-        ],
-        &both,
+        &["--backend", "pacman", "--dry-run", "update", "--all"],
+        &confirm,
     );
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
-        !text.contains("slow-aur"),
-        "the ALL table showed a disabled AUR row:\n{text}"
+        text.contains("Starting a full upgrade")
+            && text.contains("foo")
+            && !text.contains("slow-aur"),
+        "the full-upgrade summary showed a disabled AUR row:\n{text}"
     );
     assert!(text.contains("pacman -Syu --noconfirm"), "{text}");
 }

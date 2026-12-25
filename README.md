@@ -251,7 +251,7 @@ pins apt and passes `flatpak:amd64` as the package name.
    updates every backend (including a full `paru -Syu` when an AUR helper is
    available).
 3. Select updates (or `ALL`); with `FZPM_CONFIRM=1`, confirm. The confirmation
-   table uses the old/new versions and source already recorded from the
+   summary uses the old/new versions and source already recorded from the
    manager's update query; fzpm does not run `pacman -Si` once per update.
 4. As with install, sudo is requested once after acceptance and every backend is
    run non-interactively. Selective pacman updates refresh the real database
@@ -377,7 +377,7 @@ Backend details that matter for correctness:
   `pacman -Slq`, `-Qu`, `-Si`, and `-Sii` are pointed at the same scratch
   database with `--dbpath`, so the list, confirmation summary and preview agree.
   Update rows take their repository from the sync databases while refreshing,
-  so the table does not need a `pacman -Si` per package. Installs resolve their
+  so the summary does not need a `pacman -Si` per package. Installs resolve their
   selected names with one batched `pacman -Si` call per 50 names instead of one
   process per package. The cache holds one row per name; fzpm does not apply
   repository precedence, repository-row deduplication, or version comparison.
@@ -754,6 +754,7 @@ src/
   cli.rs         command-line interface definitions
   key.rs         cache-key syntax (generic and Flatpak refs)
   stat.rs        CacheHealth, staleness rules and refresh-stat builder
+  updates.rs     cached update view shared by the summary and ALL card
   flow.rs        install/update/remove orchestration and picker cache prep
   flow/
     action.rs    ActionRunner, confirmation, execution and JSON action results
@@ -768,7 +769,7 @@ src/
       list.rs search.rs cache_cmd.rs
     refresh.rs   cache rebuild and root-refresh policy
     report.rs    JSON action result objects
-  picker.rs      picker orchestration and selection table
+  picker.rs      picker orchestration and selection list
   picker/
     fzf.rs       FzfProcess, command line and selection reading
     reload.rs    ReloadController and the --listen socket
@@ -919,7 +920,7 @@ Covered end to end:
   process groups; a test checks that a slow helper is gone after the picker
   returns, so metadata downloads cannot overlap the action;
 - concurrent refreshes serialize `checkupdates` through a lock file;
-- update tables use cached old/new versions and the sync database's repository,
+- update summaries use cached old/new versions and the sync database's repository,
   with no per-update `pacman -Si`; installs batch their detail lookup;
 - the AUR list is used as given, `aur:<name>` forces the AUR build, and the
   preview runs the helper's `-Siia` stanza;

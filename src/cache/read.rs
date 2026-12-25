@@ -237,7 +237,7 @@ pub(super) fn load_packages_with_manifest(
 }
 
 /// Read the update metadata, generation token and records under one shared
-/// lock so the table and its warnings describe the same snapshot.
+/// lock so the summary and its warnings describe the same snapshot.
 pub fn load_update_snapshot() -> Result<Option<Snapshot>> {
     let Some(mut snapshot) = Snapshot::load(Mode::Updates, Validation::Records)? else {
         return Ok(None);

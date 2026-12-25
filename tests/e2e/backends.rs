@@ -1267,6 +1267,59 @@ exit 0
 }
 
 #[test]
+fn all_card_omits_cached_packages_when_no_upgrade_commands_are_planned() {
+    let env = TestEnv::new();
+    let flatpak = env.script(
+        "flatpak-stale-installations",
+        r#"#!/bin/sh
+case "$1" in
+  list)
+    case " $* " in
+      *" --columns=installation "*) printf 'system\n' ;;
+      *" --json "*) exit 0 ;;
+      *) printf 'org.example.App\tExample\t1.0\tflathub\tsystem\tstable\tx86_64\n' ;;
+    esac
+    ;;
+  remote-ls)
+    case " $* " in
+      *" --updates "*) printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n' ;;
+      *) printf 'org.example.App\tExample\t2.0\tflathub\tstable\tx86_64\n' ;;
+    esac
+    ;;
+esac
+exit 0
+"#,
+    );
+    let envs = [
+        ("FZPM_BACKENDS", "flatpak"),
+        ("FZPM_FLATPAK_CMD", flatpak.to_str().unwrap()),
+    ];
+    let refreshed = env.run_with_env(&["cache", "refresh", "--mode", "updates", "--json"], &envs);
+    assert_success(&refreshed);
+
+    let before = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&before);
+    assert!(
+        stdout(&before).contains("Packages to update (1):"),
+        "the cached update row must be listed while the app is installed:\n{}",
+        stdout(&before)
+    );
+
+    // The app was removed outside fzpm and the cache was not invalidated: no
+    // installation remains for Flatpak to upgrade.
+    env.script("flatpak-stale-installations", "#!/bin/sh\nexit 0\n");
+    let card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&card);
+    let text = stdout(&card);
+    assert!(
+        text.contains("No upgrade commands are needed for the enabled backends.")
+            && !text.contains("Packages to update")
+            && !text.contains("org.example.App"),
+        "the ALL card must not list packages when no command will run:\n{text}"
+    );
+}
+
+#[test]
 fn flatpak_enumeration_failure_is_reported_for_a_full_upgrade() {
     let env = TestEnv::new();
     let broken = env.script(
@@ -2150,14 +2203,16 @@ exit 0
         &envs,
     );
     assert_success(&refreshed);
+    let confirm_envs = [envs[0], envs[1], ("FZPM_CONFIRM", "1")];
     let dry = env.run_with_env(
-        &["--yes", "--dry-run", "install", "flatpak:org.example.App"],
-        &envs,
+        &["--dry-run", "install", "flatpak:org.example.App"],
+        &confirm_envs,
     );
     assert_success(&dry);
     let text = stdout(&dry);
     assert!(
-        !text.contains("flathub,flathub-beta")
+        text.contains("The following 1 package will be installed:")
+            && !text.contains("flathub,flathub-beta")
             && text.contains("install -y --noninteractive org.example.App"),
         "multiple remotes must be left for Flatpak to resolve:\n{text}"
     );

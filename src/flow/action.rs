@@ -14,8 +14,10 @@ use crate::picker;
 use crate::sudo;
 use crate::util::{color_enabled, count_label, paint, render_argv};
 
+use crate::updates::UpdateCacheNotice;
+
+use super::App;
 use super::report::{JsonCommand, JsonResult, cap};
-use super::{App, UpdateCacheNotice};
 
 /// Finish a command that had nothing to change, including in `--json` mode.
 ///

@@ -6,6 +6,7 @@ use crate::error::{AppError, Result};
 use crate::model::Package;
 use crate::output::Out;
 use crate::picker::{self, PickerOptions};
+use crate::updates::{UpdateCacheState, update_cache_state};
 use crate::util::{is_root, truncate};
 use std::collections::HashSet;
 
@@ -111,7 +112,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
         }
         // A full upgrade refreshes the managers' metadata itself. Rebuilding
         // the update cache first would only duplicate the mirror traffic.
-        let UpdateCacheState { packages, notice } = update_cache_state(app)?;
+        let UpdateCacheState { packages, notice } = update_cache_state(&app.manager)?;
         return ActionRunner::new(app, action)
             .all()
             .with_update_notice(notice)
@@ -125,7 +126,7 @@ pub fn update(app: &App, names: Vec<String>, all_flag: bool) -> Result<i32> {
                 if all {
                     // The cached rows are display-only here; the full upgrade
                     // asks the managers for fresh metadata.
-                    let UpdateCacheState { packages, notice } = update_cache_state(app)?;
+                    let UpdateCacheState { packages, notice } = update_cache_state(&app.manager)?;
                     return ActionRunner::new(app, action)
                         .all()
                         .with_update_notice(notice)
@@ -504,79 +505,6 @@ fn print_cancelled(app: &App, action: Action) -> Result<()> {
     result.exit_code = 130;
     app.out.print_json(&result)?;
     Ok(())
-}
-
-/// A single read of the update cache used for both the full-upgrade summary and
-/// its warnings.
-///
-/// Loading the metadata once keeps the displayed rows, the "stale" warning and
-/// the "incomplete" warning describing the same snapshot even if another
-/// process refreshes the cache concurrently.
-struct UpdateCacheState {
-    packages: Vec<Package>,
-    notice: UpdateCacheNotice,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct UpdateCacheNotice {
-    /// A later action invalidated the cached rows, so they are hidden.
-    stale: bool,
-    /// A backend was listed without its required privileged metadata refresh.
-    metadata_stale: bool,
-    /// An enabled backend has no current error-free statistic.
-    incomplete: bool,
-    /// The update cache exists but is not a coherent snapshot, so its table is
-    /// hidden until the full upgrade or a refresh rebuilds it.
-    unusable: bool,
-}
-
-/// Cached update rows limited to the backends the current invocation allows.
-///
-/// A generation mismatch means an action that started a command superseded the whole
-/// snapshot, so none of its rows are shown. A failed backend is different: its
-/// error statistic makes the view stale for retrying, but rows from the
-/// backends that did refresh successfully are still useful. The notice tells
-/// the caller which warning to print.
-fn update_cache_state(app: &App) -> Result<UpdateCacheState> {
-    let Some(snapshot) = cache::load_update_snapshot()? else {
-        return Ok(UpdateCacheState {
-            packages: Vec::new(),
-            notice: UpdateCacheNotice {
-                unusable: cache::has_cache_data(Mode::Updates),
-                ..UpdateCacheNotice::default()
-            },
-        });
-    };
-    let generation = snapshot.generation.clone();
-    let meta = snapshot
-        .meta
-        .expect("a coherent update snapshot has metadata");
-    // A generation mismatch always hides the rows, but a snapshot with no
-    // rows in the selected view has nothing to hide, so it does not warn.
-    let generation_stale = meta.generation != generation || generation != cache::generation();
-    let cached = snapshot.packages;
-    let stale = generation_stale && cached.iter().any(|pkg| app.manager.allows(&pkg.backend));
-    let ids = app.manager.ids();
-    let health = crate::stat::CacheHealth::new(true, true, generation_stale, Some(&meta));
-    let incomplete = !health.missing(&ids).is_empty();
-    let metadata_stale = health.any_metadata_stale(&ids);
-    let packages = if generation_stale {
-        Vec::new()
-    } else {
-        cached
-            .into_iter()
-            .filter(|pkg| app.manager.allows(&pkg.backend) && health.is_fresh(&pkg.backend))
-            .collect()
-    };
-    Ok(UpdateCacheState {
-        packages,
-        notice: UpdateCacheNotice {
-            stale,
-            metadata_stale,
-            incomplete,
-            unusable: false,
-        },
-    })
 }
 
 /// Cache index rows limited to the backends the current invocation handles.
