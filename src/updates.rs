@@ -33,6 +33,32 @@ pub(crate) struct UpdateCacheNotice {
     pub(crate) unusable: bool,
 }
 
+impl UpdateCacheNotice {
+    /// The warning shown by both the full-upgrade summary and the `ALL` card
+    /// when cached rows may be stale, partial or hidden.
+    pub(crate) fn warning(self) -> Option<&'static str> {
+        if self.unusable {
+            Some(
+                "The cached update list is unusable or incomplete; the full upgrade refreshes metadata itself.",
+            )
+        } else if self.stale {
+            Some(
+                "The cached update list is stale because a package action changed the system since it was built; the full upgrade refreshes metadata itself.",
+            )
+        } else if self.incomplete {
+            Some(
+                "The cached update list is incomplete because a backend failed or was not refreshed; the full upgrade refreshes metadata itself.",
+            )
+        } else if self.metadata_stale {
+            Some(
+                "The cached update list may be out of date because a backend's metadata refresh was skipped or failed; the full upgrade refreshes metadata itself.",
+            )
+        } else {
+            None
+        }
+    }
+}
+
 /// Cached update rows limited to the backends the manager allows.
 ///
 /// A generation mismatch means an action that started a command superseded the

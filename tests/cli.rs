@@ -448,8 +448,9 @@ fn actions_proceed_without_confirmation_by_default() {
         .expect("run fzpm");
     assert_success(&output);
     assert!(
-        !stdout(&output).contains("Proceed with installation?"),
-        "the default must not prompt:\n{}",
+        !stdout(&output).contains("Proceed with installation?")
+            && !stdout(&output).contains("The following 1 package will be installed:"),
+        "the default must not prompt or print a selection summary:\n{}",
         stdout(&output)
     );
     assert!(
@@ -489,6 +490,11 @@ fn fzpm_confirm_requires_yes_without_a_terminal() {
             .contains("pacman -S --needed --noconfirm -- neovim"),
         "--yes must skip the configured prompt:\n{}",
         env.log_contents()
+    );
+    assert!(
+        !stdout(&forced).contains("The following 1 package will be installed:"),
+        "--yes must skip the confirmation selection summary:\n{}",
+        stdout(&forced)
     );
 }
 

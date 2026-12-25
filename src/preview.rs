@@ -105,8 +105,8 @@ fn all_card_text(manager: &Manager) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "ALL — update everything");
     let _ = writeln!(text);
-    let packages = match update_cache_state(manager) {
-        Ok(state) => state.packages,
+    let (packages, notice) = match update_cache_state(manager) {
+        Ok(state) => (state.packages, state.notice),
         Err(err) => {
             let _ = writeln!(text, "Could not read the update cache: {err}");
             return text;
@@ -130,6 +130,12 @@ fn all_card_text(manager: &Manager) -> String {
             "No upgrade commands are needed for the enabled backends."
         );
     } else {
+        // The warning promises that the full upgrade refreshes metadata, so
+        // only show it when a plan will actually run.
+        if let Some(warning) = notice.warning() {
+            let _ = writeln!(text, "{warning}");
+            let _ = writeln!(text);
+        }
         let _ = writeln!(text, "Commands to run:");
         for plan in &plans {
             let command = render_argv(&sudo::final_argv(&manager.config, plan));
@@ -139,12 +145,14 @@ fn all_card_text(manager: &Manager) -> String {
     }
     // The cached rows are not a promise that anything will run: for example,
     // a Flatpak cache can outlive an installation removed outside fzpm. Avoid
-    // listing packages under "No upgrade commands are needed".
+    // listing packages under "No upgrade commands are needed", and call the
+    // remaining rows cached so a stale or incomplete snapshot is not mistaken
+    // for the full set of updates.
     if !plans.is_empty() {
         if packages.is_empty() {
-            let _ = writeln!(text, "No cached package updates.");
+            let _ = writeln!(text, "No current cached package updates.");
         } else {
-            let _ = writeln!(text, "Packages to update ({}):", packages.len());
+            let _ = writeln!(text, "Cached packages to update ({}):", packages.len());
             for pkg in &packages {
                 let _ = writeln!(text, "{}", pkg.summary_line());
             }

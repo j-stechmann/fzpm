@@ -1205,14 +1205,15 @@ exit 0
     assert_success(&card);
     let card_text = stdout(&card);
     assert!(
-        card_text.contains("Packages to update (1):")
+        card_text.contains("Cached packages to update (1):")
             && card_text
                 .lines()
                 .any(|line| line.starts_with("  org.example.App  ") && line.contains("2.0")),
         "the ALL card must list the cached package update:\n{card_text}"
     );
     assert!(
-        card_text.find("Commands to run:").unwrap() < card_text.find("Packages to update").unwrap(),
+        card_text.find("Commands to run:").unwrap()
+            < card_text.find("Cached packages to update").unwrap(),
         "the ALL card must keep commands visible above a long package list:\n{card_text}"
     );
     assert!(
@@ -1300,7 +1301,7 @@ exit 0
     let before = env.run_with_env(&["__preview", "__all__"], &envs);
     assert_success(&before);
     assert!(
-        stdout(&before).contains("Packages to update (1):"),
+        stdout(&before).contains("Cached packages to update (1):"),
         "the cached update row must be listed while the app is installed:\n{}",
         stdout(&before)
     );
@@ -1313,9 +1314,23 @@ exit 0
     let text = stdout(&card);
     assert!(
         text.contains("No upgrade commands are needed for the enabled backends.")
-            && !text.contains("Packages to update")
+            && !text.contains("Cached packages to update")
+            && !text.contains("cached update list")
             && !text.contains("org.example.App"),
-        "the ALL card must not list packages when no command will run:\n{text}"
+        "the ALL card must not list packages or promise a refresh when no command will run:\n{text}"
+    );
+
+    // A stale cache must not add a warning that the full upgrade will refresh
+    // metadata when there is still no command to run.
+    fs::write(env.cache.join("v11/generation"), "stale-generation").unwrap();
+    let stale_card = env.run_with_env(&["__preview", "__all__"], &envs);
+    assert_success(&stale_card);
+    let stale_text = stdout(&stale_card);
+    assert!(
+        stale_text.contains("No upgrade commands are needed for the enabled backends.")
+            && !stale_text.contains("cached update list")
+            && !stale_text.contains("Cached packages to update"),
+        "the ALL card must not promise a refresh when no command will run:\n{stale_text}"
     );
 }
 

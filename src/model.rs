@@ -203,6 +203,15 @@ mod tests {
         let pkg = sample();
         assert_eq!(pkg.summary_line(), "  neovim  0.12.5-1 → 0.12.6-1  [extra]");
         assert_eq!(pkg.summary_line().lines().count(), 1);
+
+        let mut unsafe_pkg = sample();
+        unsafe_pkg.name = "neo\nvim\t".into();
+        unsafe_pkg.repo = "ex\ttra".into();
+        unsafe_pkg.version = "0.12.6\n-1".into();
+        let line = unsafe_pkg.summary_line();
+        assert_eq!(line, "  neo vim  0.12.5-1 → 0.12.6 -1  [ex tra]");
+        assert_eq!(line.lines().count(), 1);
+        assert!(!line.chars().any(char::is_control));
     }
 
     #[test]

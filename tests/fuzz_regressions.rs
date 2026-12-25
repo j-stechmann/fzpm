@@ -95,6 +95,9 @@ fn exercise_all(data: &str) {
         let _ = again.display();
         let _ = again.index_line();
         let _ = again.source_label();
+        let summary = again.summary_line();
+        assert_eq!(summary.lines().count(), 1, "{summary:?}");
+        assert!(!summary.chars().any(char::is_control), "{summary:?}");
     }
     if let Some(status) = Status::parse(data) {
         assert_eq!(Status::parse(&status.code()), Some(status));
